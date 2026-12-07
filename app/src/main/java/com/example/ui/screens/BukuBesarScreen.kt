@@ -1,0 +1,651 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.UiState
+import com.example.domain.Formatters
+import com.example.ui.theme.TabularNumericStyle
+import com.example.viewmodel.AppViewModel
+import java.util.Calendar
+import java.util.Locale
+
+private data class CommodityBreakdown(
+    val commodityName: String,
+    val txCount: Int,
+    val totalGrossKg: Double,
+    val totalNetKg: Double,
+    val totalSacks: Long,
+    val totalValueRp: Double
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BukuBesarScreen(
+    appViewModel: AppViewModel,
+    onNavigateBack: () -> Unit
+) {
+    val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+
+    var selectedSeller by remember { mutableStateOf<String?>(null) }
+    var selectedCommodity by remember { mutableStateOf<String?>(null) }
+    var dateRangeStartMillis by remember { mutableStateOf<Long?>(null) }
+    var dateRangeEndMillis by remember { mutableStateOf<Long?>(null) }
+    var showDateRangeDialog by remember { mutableStateOf(false) }
+
+    val allTransactions = remember(transactionsState) {
+        (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
+    }
+
+    // Dynamic options populated strictly from saved transactions (NO "Semua" option)
+    val sellerOptions = remember(allTransactions) {
+        allTransactions
+            .map { it.sellerName.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedBy { it.lowercase(Locale("id", "ID")) }
+    }
+
+    val commodityOptions = remember(allTransactions) {
+        allTransactions
+            .map { it.commodityName.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sortedBy { it.lowercase(Locale("id", "ID")) }
+    }
+
+    val filteredTransactions = remember(
+        allTransactions,
+        selectedSeller,
+        selectedCommodity,
+        dateRangeStartMillis,
+        dateRangeEndMillis
+    ) {
+        allTransactions.filter { tx ->
+            val matchSeller = selectedSeller == null || tx.sellerName.equals(selectedSeller, ignoreCase = true)
+            val matchCommodity = selectedCommodity == null || tx.commodityName.equals(selectedCommodity, ignoreCase = true)
+            val matchStart = dateRangeStartMillis == null || tx.transactionDateMillis >= startOfDayMillis(dateRangeStartMillis!!)
+            val matchEnd = dateRangeEndMillis == null || tx.transactionDateMillis <= endOfDayMillis(dateRangeEndMillis!!)
+            matchSeller && matchCommodity && matchStart && matchEnd
+        }
+    }
+
+    val totalBrutoKg = remember(filteredTransactions) { filteredTransactions.sumOf { it.grossWeightKg } }
+    val totalNettoKg = remember(filteredTransactions) { filteredTransactions.sumOf { it.netWeightKg } }
+    val totalKarung = remember(filteredTransactions) { filteredTransactions.sumOf { it.sackCount } }
+    val totalNilaiRp = remember(filteredTransactions) { filteredTransactions.sumOf { it.totalPrice } }
+
+    val breakdowns = remember(filteredTransactions) {
+        filteredTransactions
+            .groupBy { it.commodityName }
+            .map { (commodity, list) ->
+                CommodityBreakdown(
+                    commodityName = commodity,
+                    txCount = list.size,
+                    totalGrossKg = list.sumOf { it.grossWeightKg },
+                    totalNetKg = list.sumOf { it.netWeightKg },
+                    totalSacks = list.sumOf { it.sackCount },
+                    totalValueRp = list.sumOf { it.totalPrice }
+                )
+            }
+            .sortedByDescending { it.totalValueRp }
+    }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "Buku Besar",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = "${filteredTransactions.size} transaksi terhitung",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("buku_besar_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali"
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            when (val state = transactionsState) {
+                UiState.Loading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+
+                is UiState.Error -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                is UiState.Success -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Filter Card
+                        item {
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                        MaterialTheme.shapes.large
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "FILTER DINAMIS BUKU BESAR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    // Dynamic Seller Dropdown + X reset icon beside it
+                                    DynamicFilterDropdownRow(
+                                        label = "Nama Penjual",
+                                        placeholder = "Pilih penjual tersimpan",
+                                        selectedValue = selectedSeller,
+                                        options = sellerOptions,
+                                        onSelect = { selectedSeller = it },
+                                        onClear = { selectedSeller = null },
+                                        testTagPrefix = "filter_seller"
+                                    )
+
+                                    // Dynamic Commodity Dropdown + X reset icon beside it
+                                    DynamicFilterDropdownRow(
+                                        label = "Jenis Barang",
+                                        placeholder = "Pilih barang tersimpan",
+                                        selectedValue = selectedCommodity,
+                                        options = commodityOptions,
+                                        onSelect = { selectedCommodity = it },
+                                        onClear = { selectedCommodity = null },
+                                        testTagPrefix = "filter_commodity"
+                                    )
+
+                                    // Date Range Picker Button + X reset icon beside it
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { showDateRangeDialog = true },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(50.dp)
+                                                .testTag("filter_date_range_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DateRange,
+                                                contentDescription = "Pilih Rentang Tanggal",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (dateRangeStartMillis != null && dateRangeEndMillis != null) {
+                                                    "${Formatters.formatDateShort(dateRangeStartMillis!!)} – ${Formatters.formatDateShort(dateRangeEndMillis!!)}"
+                                                } else if (dateRangeStartMillis != null) {
+                                                    "Mulai ${Formatters.formatDateShort(dateRangeStartMillis!!)}"
+                                                } else {
+                                                    "Filter Rentang Tanggal"
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        if (dateRangeStartMillis != null || dateRangeEndMillis != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    dateRangeStartMillis = null
+                                                    dateRangeEndMillis = null
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("clear_date_range_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Hapus Filter Tanggal",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4 Accumulated Summary Cards
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LedgerMetricCard(
+                                        title = "Total Berat Bruto",
+                                        value = Formatters.formatKg(totalBrutoKg),
+                                        icon = Icons.Filled.Scale,
+                                        accent = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                        tag = "metric_total_bruto"
+                                    )
+                                    LedgerMetricCard(
+                                        title = "Total Berat Netto",
+                                        value = Formatters.formatKg(totalNettoKg),
+                                        icon = Icons.Filled.TrendingUp,
+                                        accent = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
+                                        tag = "metric_total_netto"
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LedgerMetricCard(
+                                        title = "Total Karung",
+                                        value = "$totalKarung karung",
+                                        icon = Icons.Filled.Inventory2,
+                                        accent = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.weight(1f),
+                                        tag = "metric_total_karung"
+                                    )
+                                    LedgerMetricCard(
+                                        title = "Total Nilai Transaksi",
+                                        value = Formatters.formatRupiah(totalNilaiRp),
+                                        icon = Icons.Filled.AccountBalanceWallet,
+                                        accent = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
+                                        tag = "metric_total_nilai"
+                                    )
+                                }
+                            }
+                        }
+
+                        // Breakdown by Commodity Section
+                        item {
+                            Text(
+                                text = "REKAP PER JENIS BARANG",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+
+                        if (breakdowns.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.large,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AccountBalanceWallet,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Text(
+                                            text = if (allTransactions.isEmpty()) {
+                                                "Belum ada data Buku Besar"
+                                            } else {
+                                                "Tidak ada transaksi sesuai filter"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            text = if (allTransactions.isEmpty()) {
+                                                "Simpan transaksi di menu Nota Timbang untuk melihat akumulasi otomatis di sini."
+                                            } else {
+                                                "Tekan tombol silang (X) di samping filter untuk melonggarkan pencarian."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(breakdowns, key = { it.commodityName }) { row ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant,
+                                            MaterialTheme.shapes.medium
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = row.commodityName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = "${row.txCount} nota • Bruto ${Formatters.formatKg(row.totalGrossKg)} • ${row.totalSacks} krg",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = Formatters.formatRupiah(row.totalValueRp),
+                                                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "Netto ${Formatters.formatKg(row.totalNetKg)}",
+                                                style = TabularNumericStyle.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDateRangeDialog) {
+        val rangeState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = dateRangeStartMillis,
+            initialSelectedEndDateMillis = dateRangeEndMillis
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDateRangeDialog = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dateRangeStartMillis = rangeState.selectedStartDateMillis
+                        dateRangeEndMillis = rangeState.selectedEndDateMillis ?: rangeState.selectedStartDateMillis
+                        showDateRangeDialog = false
+                    }
+                ) {
+                    Text("Terapkan", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDateRangeDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = rangeState,
+                title = {
+                    Text(
+                        text = "Pilih Rentang Tanggal",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(start = 20.dp, top = 16.dp)
+                    )
+                },
+                modifier = Modifier.height(460.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DynamicFilterDropdownRow(
+    label: String,
+    placeholder: String,
+    selectedValue: String?,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    onClear: () -> Unit,
+    testTagPrefix: String
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { if (options.isNotEmpty()) expanded = it },
+            modifier = Modifier.weight(1f)
+        ) {
+            OutlinedTextField(
+                value = selectedValue.orEmpty(),
+                onValueChange = {},
+                readOnly = true,
+                enabled = options.isNotEmpty(),
+                label = { Text(label) },
+                placeholder = {
+                    Text(if (options.isEmpty()) "Belum ada data tersimpan" else placeholder)
+                },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, options.isNotEmpty())
+                    .testTag("${testTagPrefix}_dropdown")
+            )
+
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            onSelect(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+
+        if (selectedValue != null) {
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("${testTagPrefix}_clear_x")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Hapus filter $label",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LedgerMetricCard(
+    title: String,
+    value: String,
+    icon: ImageVector,
+    accent: Color,
+    tag: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .testTag(tag)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = TabularNumericStyle.copy(fontSize = 16.sp),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private fun startOfDayMillis(millis: Long): Long {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+private fun endOfDayMillis(millis: Long): Long {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = millis
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }
+    return cal.timeInMillis
+}

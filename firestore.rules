@@ -1,0 +1,224 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidBusinessProfile(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.businessName is string &&
+        data.businessName.size() <= 80 &&
+        (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 160)) &&
+        (!('businessPhone' in data) || (data.businessPhone is string && data.businessPhone.size() <= 30)) &&
+        (!('appsScriptUrl' in data) || (data.appsScriptUrl is string && data.appsScriptUrl.size() <= 300)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.transactionDateMillis is int &&
+        data.transactionDateMillis >= 0 &&
+        data.sellerName is string &&
+        data.sellerName.size() >= 1 &&
+        data.sellerName.size() <= 100 &&
+        data.commodityName is string &&
+        data.commodityName.size() >= 1 &&
+        data.commodityName.size() <= 80 &&
+        data.weights is list &&
+        data.weights.size() >= 1 &&
+        data.weights.size() <= 300 &&
+        data.weights[0] is number &&
+        data.weightCellIndices is list &&
+        data.weightCellIndices.size() == data.weights.size() &&
+        data.weightCellIndices.size() <= 300 &&
+        data.weightCellIndices[0] is int &&
+        data.grossWeightKg is number &&
+        data.grossWeightKg >= 0 &&
+        data.sackCount is int &&
+        data.sackCount >= 0 &&
+        data.sackCount <= 600 &&
+        data.deductionType is string &&
+        data.deductionType in ['PERCENT', 'KG'] &&
+        data.deductionValue is number &&
+        data.deductionValue >= 0 &&
+        data.deductionKg is number &&
+        data.deductionKg >= 0 &&
+        data.netWeightKg is number &&
+        data.netWeightKg >= 0 &&
+        data.pricePerKg is number &&
+        data.pricePerKg >= 0 &&
+        data.totalPrice is number &&
+        data.totalPrice >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCatalogEntry(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.entryType is string &&
+        data.entryType in ['SELLER', 'COMMODITY'] &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'businessName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId',
+          'businessName',
+          'businessAddress',
+          'businessPhone',
+          'appsScriptUrl',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidBusinessProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidBusinessProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName',
+          'businessAddress',
+          'businessPhone',
+          'appsScriptUrl',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(transactionId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'transactionDateMillis',
+            'sellerName',
+            'commodityName',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'deductionType',
+            'deductionValue',
+            'deductionKg',
+            'netWeightKg',
+            'pricePerKg',
+            'totalPrice',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'transactionDateMillis',
+            'sellerName',
+            'commodityName',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'deductionType',
+            'deductionValue',
+            'deductionKg',
+            'netWeightKg',
+            'pricePerKg',
+            'totalPrice',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidTransaction(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(transactionId) &&
+          isValidTransaction(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'transactionDateMillis',
+            'sellerName',
+            'commodityName',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'deductionType',
+            'deductionValue',
+            'deductionKg',
+            'netWeightKg',
+            'pricePerKg',
+            'totalPrice',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /catalog/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll(['userId', 'entryType', 'name', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'entryType', 'name', 'createdAt', 'updatedAt']) &&
+          isValidCatalogEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(entryId) &&
+          isValidCatalogEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['entryType', 'name', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+    }
+  }
+}

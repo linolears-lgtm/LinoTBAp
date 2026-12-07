@@ -1,0 +1,6 @@
+{
+  "name": "Nota Timbang",
+  "description": "Aplikasi pencatatan nota timbang hasil bumi 300 item, dikte suara Bahasa Indonesia, buku besar analitik, dan berbagi struk PNG ke WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

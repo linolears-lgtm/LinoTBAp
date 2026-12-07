@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Nota Timbang</string>
+    <string name="app_full_title">Nota Timbang &amp; Buku Besar</string>
+    <string name="app_subtitle">Pencatatan Timbangan Hasil Bumi &amp; Pembukuan Lapangan</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="sign_out">Keluar</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline (Mode Lokal)</string>
+    <string name="menu_nota_timbang">Nota Timbang</string>
+    <string name="menu_nota_desc">Catat hingga 300 timbangan, dikte suara &amp; kirim struk WA</string>
+    <string name="menu_buku_besar">Buku Besar</string>
+    <string name="menu_buku_besar_desc">Ringkasan total bruto, netto, karung &amp; nilai transaksi</string>
+    <string name="menu_riwayat">Riwayat Transaksi</string>
+    <string name="menu_riwayat_desc">Lihat detail nota tersimpan, kirim ulang WA &amp; status sinkron</string>
+    <string name="settings_business_title">Pengaturan Usaha &amp; Struk</string>
+    <string name="default_business_name">UD. Nota Timbang Hasil Bumi</string>
+</resources>
