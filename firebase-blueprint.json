@@ -2,119 +2,62 @@
   "entities": {
     "BusinessProfile": {
       "title": "BusinessProfile",
-      "description": "User business or spice warehouse profile displayed on shared PNG and text receipts, plus optional Google Apps Script webhook URL.",
+      "description": "User business profile, optional Google Apps Script webhook URL, and initial Cash & Bank ledger balances.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase Auth UID."
-        },
-        "businessName": {
-          "type": "string",
-          "description": "Editable business or warehouse name printed on receipts."
-        },
-        "businessAddress": {
-          "type": "string",
-          "description": "Optional short warehouse address or location."
-        },
-        "businessPhone": {
-          "type": "string",
-          "description": "Optional business phone or WhatsApp contact number."
-        },
-        "appsScriptUrl": {
-          "type": "string",
-          "description": "Optional Google Apps Script Web App URL for forwarding transactions to Google Sheets."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "businessName": { "type": "string", "description": "Editable business or warehouse name printed on receipts." },
+        "businessAddress": { "type": "string", "description": "Optional short warehouse address." },
+        "businessPhone": { "type": "string", "description": "Optional business phone or WhatsApp contact." },
+        "appsScriptUrl": { "type": "string", "description": "Optional Google Apps Script Web App URL." },
+        "initialCashBalance": { "type": "number", "description": "Initial cash-on-hand balance (Kas Tunai Awal) in Rupiah." },
+        "initialBankBalance": { "type": "number", "description": "Initial bank account balance (Kas Bank Awal) in Rupiah." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
-      "required": [
-        "userId",
-        "businessName",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["userId", "businessName", "createdAt", "updatedAt"]
+    },
+    "CommodityConfig": {
+      "title": "CommodityConfig",
+      "description": "Editable commodity master configuration with custom sack weight threshold and optional automatic sack tare deduction.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Commodity name (e.g., Cengkeh, Kopra)." },
+        "sackThresholdKg": { "type": "number", "description": "Weight threshold in kg for 1 sack (> threshold counts as 2 sacks)." },
+        "autoSackTareKg": { "type": "number", "description": "Optional automatic deduction per sack in kg (0 means disabled)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "sackThresholdKg", "autoSackTareKg", "createdAt", "updatedAt"]
     },
     "WeighingTransaction": {
       "title": "WeighingTransaction",
-      "description": "Agricultural commodity weighing slip with up to 300 entries, automatic sack calculation, deduction, net weight, and Rupiah total.",
+      "description": "Purchase weighing slip (10 or 300 boxes) with automatic sack count, optional auto sack tare, manual deduction, and cash/bank payment split.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase Auth UID."
-        },
-        "transactionDateMillis": {
-          "type": "integer",
-          "description": "Selected transaction date and time in epoch milliseconds."
-        },
-        "sellerName": {
-          "type": "string",
-          "description": "Seller or farmer customer name."
-        },
-        "commodityName": {
-          "type": "string",
-          "description": "Agricultural commodity name (e.g., Cengkeh, Kopra, Pala)."
-        },
-        "weights": {
-          "type": "array",
-          "description": "Non-zero weight values in kilograms (1 to 300 entries)."
-        },
-        "weightCellIndices": {
-          "type": "array",
-          "description": "1-based grid cell indices (1..300) matching weights array."
-        },
-        "grossWeightKg": {
-          "type": "number",
-          "description": "Total gross weight (Bruto) in kg."
-        },
-        "sackCount": {
-          "type": "integer",
-          "description": "Total automatic sack count calculated per commodity weight threshold."
-        },
-        "deductionType": {
-          "type": "string",
-          "enum": ["PERCENT", "KG"],
-          "description": "Deduction unit: percentage or fixed kilograms."
-        },
-        "deductionValue": {
-          "type": "number",
-          "description": "User-entered deduction input value."
-        },
-        "deductionKg": {
-          "type": "number",
-          "description": "Calculated deduction amount in kilograms."
-        },
-        "netWeightKg": {
-          "type": "number",
-          "description": "Net weight (Bruto minus deductionKg) in kilograms."
-        },
-        "pricePerKg": {
-          "type": "number",
-          "description": "Unit price per kilogram in Indonesian Rupiah."
-        },
-        "totalPrice": {
-          "type": "number",
-          "description": "Calculated total price (netWeightKg * pricePerKg) in Indonesian Rupiah."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "transactionDateMillis": { "type": "integer", "description": "Transaction timestamp in epoch milliseconds." },
+        "sellerName": { "type": "string", "description": "Seller or farmer customer name." },
+        "commodityName": { "type": "string", "description": "Commodity name." },
+        "weights": { "type": "array", "description": "Non-zero weight entries in kg (1..300)." },
+        "weightCellIndices": { "type": "array", "description": "1-based box indices matching weights." },
+        "grossWeightKg": { "type": "number", "description": "Total gross weight (Bruto) in kg." },
+        "sackCount": { "type": "integer", "description": "Calculated automatic sack count." },
+        "gridCapacity": { "type": "integer", "description": "Grid mode used (10 or 300)." },
+        "sackTarePerSackKg": { "type": "number", "description": "Auto sack tare applied per sack in kg (0 if disabled)." },
+        "autoSackDeductionKg": { "type": "number", "description": "Total automatic sack deduction (sackCount * sackTarePerSackKg)." },
+        "deductionType": { "type": "string", "enum": ["PERCENT", "KG"], "description": "Manual deduction unit." },
+        "deductionValue": { "type": "number", "description": "Manual deduction input value." },
+        "deductionKg": { "type": "number", "description": "Calculated manual deduction in kg." },
+        "netWeightKg": { "type": "number", "description": "Final net weight (Netto) in kg." },
+        "pricePerKg": { "type": "number", "description": "Purchase price per kg in Rupiah." },
+        "totalPrice": { "type": "number", "description": "Total purchase amount in Rupiah." },
+        "cashPaid": { "type": "number", "description": "Amount paid from Kas Tunai in Rupiah." },
+        "bankPaid": { "type": "number", "description": "Amount paid from Kas Bank in Rupiah." },
+        "unpaidAmount": { "type": "number", "description": "Remaining payable owed to seller (Hutang) in Rupiah." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": [
         "userId",
@@ -135,56 +78,83 @@
         "updatedAt"
       ]
     },
-    "CatalogEntry": {
-      "title": "CatalogEntry",
-      "description": "Saved seller or custom commodity autocomplete entry scoped to a user.",
+    "SalesTransaction": {
+      "title": "SalesTransaction",
+      "description": "Commodity sale record with reference stock sold (FIFO basis), actual weight sold, shrinkage/surplus variance, FIFO COGS, profit, and cash/bank receipt split.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Owner Firebase Auth UID."
-        },
-        "entryType": {
-          "type": "string",
-          "enum": ["SELLER", "COMMODITY"],
-          "description": "Catalog type: SELLER or COMMODITY."
-        },
-        "name": {
-          "type": "string",
-          "description": "Display name used in editable autocomplete dropdowns."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "saleDateMillis": { "type": "integer", "description": "Sale date and time in epoch milliseconds." },
+        "buyerName": { "type": "string", "description": "Buyer name (separate from sellers)." },
+        "commodityName": { "type": "string", "description": "Commodity sold." },
+        "stockSoldKg": { "type": "number", "description": "Warehouse net stock deducted for FIFO cost calculation." },
+        "actualSoldKg": { "type": "number", "description": "Actual net weight paid by buyer." },
+        "varianceKg": { "type": "number", "description": "actualSoldKg minus stockSoldKg (negative = shrinkage, positive = surplus)." },
+        "sellPricePerKg": { "type": "number", "description": "Selling price per kg in Rupiah." },
+        "totalRevenue": { "type": "number", "description": "actualSoldKg * sellPricePerKg in Rupiah." },
+        "fifoCostTotal": { "type": "number", "description": "FIFO cost of goods sold computed from oldest purchase layers." },
+        "fifoBreakdownSummary": { "type": "string", "description": "Human-readable FIFO batch breakdown." },
+        "profitAmount": { "type": "number", "description": "Net profit (totalRevenue - fifoCostTotal) in Rupiah." },
+        "cashReceived": { "type": "number", "description": "Amount received into Kas Tunai in Rupiah." },
+        "bankReceived": { "type": "number", "description": "Amount received into Kas Bank in Rupiah." },
+        "unpaidAmount": { "type": "number", "description": "Remaining receivable owed by buyer (Piutang) in Rupiah." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": [
         "userId",
-        "entryType",
-        "name",
+        "saleDateMillis",
+        "buyerName",
+        "commodityName",
+        "stockSoldKg",
+        "actualSoldKg",
+        "varianceKg",
+        "sellPricePerKg",
+        "totalRevenue",
+        "fifoCostTotal",
+        "fifoBreakdownSummary",
+        "profitAmount",
+        "cashReceived",
+        "bankReceived",
+        "unpaidAmount",
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CatalogEntry": {
+      "title": "CatalogEntry",
+      "description": "Saved seller, buyer, or custom commodity autocomplete entry scoped to a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "entryType": { "type": "string", "enum": ["SELLER", "BUYER", "COMMODITY"], "description": "Catalog type." },
+        "name": { "type": "string", "description": "Display name used in autocomplete dropdowns." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "entryType", "name", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/BusinessProfile" },
-      "description": "Per-user business header profile and optional Google Apps Script webhook URL."
+      "description": "Per-user business profile, Apps Script webhook URL, and initial Cash/Bank balances."
+    },
+    "/users/{userId}/commodities/{commodityId}": {
+      "schema": { "$ref": "#/entities/CommodityConfig" },
+      "description": "Per-user editable commodity rules (sack threshold and optional automatic sack tare)."
     },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/WeighingTransaction" },
-      "description": "Per-user weighing slip transactions synced via Firestore offline cache."
+      "description": "Per-user purchase weighing slip transactions (10-box and 300-box)."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SalesTransaction" },
+      "description": "Per-user commodity sales transactions with shrinkage variance and FIFO cost snapshots."
     },
     "/users/{userId}/catalog/{entryId}": {
       "schema": { "$ref": "#/entities/CatalogEntry" },
-      "description": "Per-user saved seller names and custom commodity names for autocomplete."
+      "description": "Per-user saved seller names, buyer names, and custom commodity names."
     }
   }
 }

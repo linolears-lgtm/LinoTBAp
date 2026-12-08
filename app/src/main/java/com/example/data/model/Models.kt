@@ -24,6 +24,7 @@ enum class DeductionType(val label: String) {
 
 enum class CatalogType {
     SELLER,
+    BUYER,
     COMMODITY;
 
     companion object {
@@ -41,6 +42,20 @@ data class BusinessProfile(
     val businessAddress: String = "",
     val businessPhone: String = "",
     val appsScriptUrl: String = "",
+    val initialCashBalance: Double = 0.0,
+    val initialBankBalance: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CommodityConfig(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val sackThresholdKg: Double = 90.0,
+    val autoSackTareKg: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -57,12 +72,18 @@ data class WeighingTransaction(
     val weightCellIndices: List<Long> = emptyList(),
     val grossWeightKg: Double = 0.0,
     val sackCount: Long = 0L,
+    val gridCapacity: Long = 300L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
     val deductionType: String = DeductionType.PERCENT.name,
     val deductionValue: Double = 0.0,
     val deductionKg: Double = 0.0,
     val netWeightKg: Double = 0.0,
     val pricePerKg: Double = 0.0,
     val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -71,6 +92,34 @@ data class WeighingTransaction(
 
 data class SyncedTransaction(
     val transaction: WeighingTransaction,
+    val pendingSync: Boolean
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SalesTransaction(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val saleDateMillis: Long = System.currentTimeMillis(),
+    val buyerName: String = "",
+    val commodityName: String = "",
+    val stockSoldKg: Double = 0.0,
+    val actualSoldKg: Double = 0.0,
+    val varianceKg: Double = 0.0,
+    val sellPricePerKg: Double = 0.0,
+    val totalRevenue: Double = 0.0,
+    val fifoCostTotal: Double = 0.0,
+    val fifoBreakdownSummary: String = "",
+    val profitAmount: Double = 0.0,
+    val cashReceived: Double = 0.0,
+    val bankReceived: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class SyncedSale(
+    val sale: SalesTransaction,
     val pendingSync: Boolean
 )
 

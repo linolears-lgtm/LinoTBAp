@@ -28,18 +28,25 @@ import com.example.data.FirestoreProvider
 import com.example.data.NotaRepository
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BukuBesarScreen
+import com.example.ui.screens.CommodityManagerScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.NotaTimbangScreen
 import com.example.ui.screens.RiwayatScreen
+import com.example.ui.screens.SalesScreen
 import com.example.ui.theme.NotaTimbangTheme
 import com.example.util.NetworkMonitor
 import com.example.viewmodel.AppViewModel
+import com.example.viewmodel.NotaUiState
 import com.example.viewmodel.NotaViewModel
+import com.example.viewmodel.SalesViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
 private const val ROUTE_DASHBOARD = "dashboard"
-private const val ROUTE_NOTA_TIMBANG = "nota_timbang"
+private const val ROUTE_NOTA_TIMBANG_10 = "nota_timbang_10"
+private const val ROUTE_NOTA_TIMBANG_300 = "nota_timbang_300"
+private const val ROUTE_PENJUALAN = "penjualan"
+private const val ROUTE_KELOLA_BARANG = "kelola_barang"
 private const val ROUTE_BUKU_BESAR = "buku_besar"
 private const val ROUTE_RIWAYAT = "riwayat"
 
@@ -106,10 +113,24 @@ private fun AuthenticatedAppNav(
         }
     )
 
-    val notaViewModel: NotaViewModel = viewModel(
-        key = "nota_vm_$currentUserId",
+    val nota10ViewModel: NotaViewModel = viewModel(
+        key = "nota10_vm_$currentUserId",
         factory = viewModelFactory {
-            initializer { NotaViewModel() }
+            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_10) }
+        }
+    )
+
+    val nota300ViewModel: NotaViewModel = viewModel(
+        key = "nota300_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
+        }
+    )
+
+    val salesViewModel: SalesViewModel = viewModel(
+        key = "sales_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { SalesViewModel() }
         }
     )
 
@@ -122,9 +143,12 @@ private fun AuthenticatedAppNav(
                 appViewModel = appViewModel,
                 userDisplayName = userDisplayName,
                 userEmail = userEmail,
-                onNavigateToNota = { navController.navigate(ROUTE_NOTA_TIMBANG) },
+                onNavigateToNota10 = { navController.navigate(ROUTE_NOTA_TIMBANG_10) },
+                onNavigateToNota300 = { navController.navigate(ROUTE_NOTA_TIMBANG_300) },
+                onNavigateToSales = { navController.navigate(ROUTE_PENJUALAN) },
                 onNavigateToBukuBesar = { navController.navigate(ROUTE_BUKU_BESAR) },
                 onNavigateToRiwayat = { navController.navigate(ROUTE_RIWAYAT) },
+                onNavigateToCommodities = { navController.navigate(ROUTE_KELOLA_BARANG) },
                 onSignOutConfirmed = {
                     signOutFromApp(
                         credentialManager = credentialManager,
@@ -134,10 +158,35 @@ private fun AuthenticatedAppNav(
             )
         }
 
-        composable(ROUTE_NOTA_TIMBANG) {
+        composable(ROUTE_NOTA_TIMBANG_10) {
             NotaTimbangScreen(
                 appViewModel = appViewModel,
-                notaViewModel = notaViewModel,
+                notaViewModel = nota10ViewModel,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenCommodityManager = { navController.navigate(ROUTE_KELOLA_BARANG) }
+            )
+        }
+
+        composable(ROUTE_NOTA_TIMBANG_300) {
+            NotaTimbangScreen(
+                appViewModel = appViewModel,
+                notaViewModel = nota300ViewModel,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenCommodityManager = { navController.navigate(ROUTE_KELOLA_BARANG) }
+            )
+        }
+
+        composable(ROUTE_PENJUALAN) {
+            SalesScreen(
+                appViewModel = appViewModel,
+                salesViewModel = salesViewModel,
+                onNavigateBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(ROUTE_KELOLA_BARANG) {
+            CommodityManagerScreen(
+                appViewModel = appViewModel,
                 onNavigateBack = { navController.popBackStack() }
             )
         }

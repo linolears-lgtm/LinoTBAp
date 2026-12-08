@@ -12,25 +12,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,37 +34,38 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.BusinessProfile
-import com.example.data.model.DeductionType
+import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.UiState
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
+import com.example.ui.screens.riwayat.SaleDetailDialog
+import com.example.ui.screens.riwayat.TransactionDetailDialog
 import com.example.ui.theme.TabularNumericStyle
-import com.example.ui.theme.WhatsAppGreen
 import com.example.util.ReceiptExporter
 import com.example.viewmodel.AppViewModel
 
@@ -82,47 +77,72 @@ fun RiwayatScreen(
 ) {
     val context = LocalContext.current
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
 
-    var selectedDetail by remember { mutableStateOf<SyncedTransaction?>(null) }
-    var pendingDelete by remember { mutableStateOf<WeighingTransaction?>(null) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedPurchaseDetail by remember { mutableStateOf<SyncedTransaction?>(null) }
+    var pendingDeletePurchase by remember { mutableStateOf<WeighingTransaction?>(null) }
+    var selectedSaleDetail by remember { mutableStateOf<SyncedSale?>(null) }
+    var pendingDeleteSale by remember { mutableStateOf<SalesTransaction?>(null) }
+
+    val purchaseCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
+    val saleCount = (salesState as? UiState.Success)?.data?.size ?: 0
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Riwayat Transaksi",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        val count = (transactionsState as? UiState.Success)?.data?.size ?: 0
-                        Text(
-                            text = "$count nota tersimpan (terbaru di atas)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("riwayat_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Riwayat Transaksi",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "$purchaseCount pembelian • $saleCount penjualan",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("riwayat_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali"
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+                PrimaryTabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Pembelian ($purchaseCount)") },
+                        modifier = Modifier.testTag("riwayat_tab_purchases")
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("Penjualan ($saleCount)") },
+                        modifier = Modifier.testTag("riwayat_tab_sales")
+                    )
+                }
+            }
         }
     ) { innerPadding ->
         Box(
@@ -131,72 +151,82 @@ fun RiwayatScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
-            when (val state = transactionsState) {
-                UiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-
-                is UiState.Success -> {
-                    if (state.data.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Belum Ada Riwayat Transaksi",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Nota timbang yang Anda simpan akan muncul otomatis di daftar ini.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            if (selectedTab == 0) {
+                when (val state = transactionsState) {
+                    UiState.Loading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
                         }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .widthIn(max = 680.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = state.data,
-                                key = { item -> item.transaction.id.ifBlank { "${item.transaction.transactionDateMillis}_${item.transaction.sellerName}" } }
-                            ) { syncedItem ->
-                                TransactionHistoryCard(
-                                    item = syncedItem,
-                                    onClick = { selectedDetail = syncedItem },
-                                    onDeleteClick = { pendingDelete = syncedItem.transaction }
-                                )
+                    }
+
+                    is UiState.Error -> {
+                        ErrorCenteredBox(state.message)
+                    }
+
+                    is UiState.Success -> {
+                        if (state.data.isEmpty()) {
+                            EmptyRiwayatState(
+                                title = "Belum Ada Riwayat Pembelian",
+                                subtitle = "Nota timbang 10 atau 300 yang Anda simpan akan muncul di sini."
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = 680.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    items = state.data,
+                                    key = { item -> item.transaction.id.ifBlank { "${item.transaction.transactionDateMillis}_${item.transaction.sellerName}" } }
+                                ) { syncedItem ->
+                                    TransactionHistoryCard(
+                                        item = syncedItem,
+                                        onClick = { selectedPurchaseDetail = syncedItem },
+                                        onDeleteClick = { pendingDeletePurchase = syncedItem.transaction }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                when (val state = salesState) {
+                    UiState.Loading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> {
+                        ErrorCenteredBox(state.message)
+                    }
+
+                    is UiState.Success -> {
+                        if (state.data.isEmpty()) {
+                            EmptyRiwayatState(
+                                title = "Belum Ada Riwayat Penjualan",
+                                subtitle = "Transaksi penjualan yang Anda catat di menu Penjualan akan muncul di sini."
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = 680.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(
+                                    items = state.data,
+                                    key = { item -> item.sale.id.ifBlank { "${item.sale.saleDateMillis}_${item.sale.buyerName}" } }
+                                ) { syncedSale ->
+                                    SaleHistoryCard(
+                                        item = syncedSale,
+                                        onClick = { selectedSaleDetail = syncedSale },
+                                        onDeleteClick = { pendingDeleteSale = syncedSale.sale }
+                                    )
+                                }
                             }
                         }
                     }
@@ -205,42 +235,52 @@ fun RiwayatScreen(
         }
     }
 
-    // Detail Modal Dialog
-    val detailItem = selectedDetail
-    if (detailItem != null) {
+    val detailPurchase = selectedPurchaseDetail
+    if (detailPurchase != null) {
         TransactionDetailDialog(
-            item = detailItem,
+            item = detailPurchase,
             profile = businessProfile,
-            onDismiss = { selectedDetail = null },
+            onDismiss = { selectedPurchaseDetail = null },
             onSharePng = {
-                ReceiptExporter.shareReceiptPngToWhatsApp(context, detailItem.transaction, businessProfile)
+                ReceiptExporter.shareReceiptPngToWhatsApp(context, detailPurchase.transaction, businessProfile)
             },
             onShareText = {
-                ReceiptExporter.shareTextToWhatsApp(context, detailItem.transaction, businessProfile)
+                ReceiptExporter.shareTextToWhatsApp(context, detailPurchase.transaction, businessProfile)
             },
             onDeleteClick = {
-                selectedDetail = null
-                pendingDelete = detailItem.transaction
+                selectedPurchaseDetail = null
+                pendingDeletePurchase = detailPurchase.transaction
             }
         )
     }
 
-    // Delete Confirmation Dialog
-    val toDelete = pendingDelete
-    if (toDelete != null) {
+    val detailSale = selectedSaleDetail
+    if (detailSale != null) {
+        SaleDetailDialog(
+            item = detailSale,
+            onDismiss = { selectedSaleDetail = null },
+            onDeleteClick = {
+                selectedSaleDetail = null
+                pendingDeleteSale = detailSale.sale
+            }
+        )
+    }
+
+    val toDeletePurchase = pendingDeletePurchase
+    if (toDeletePurchase != null) {
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("Hapus Transaksi Permanen?") },
+            onDismissRequest = { pendingDeletePurchase = null },
+            title = { Text("Hapus Pembelian Permanen?") },
             text = {
                 Text(
-                    "Nota milik ${toDelete.sellerName} (${toDelete.commodityName}, ${Formatters.formatRupiah(toDelete.totalPrice)}) akan dihapus permanen dari perangkat dan cloud."
+                    "Nota milik ${toDeletePurchase.sellerName} (${toDeletePurchase.commodityName}, ${Formatters.formatRupiah(toDeletePurchase.totalPrice)}) akan dihapus permanen dari perangkat dan cloud."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        appViewModel.deleteTransaction(toDelete.id)
-                        pendingDelete = null
+                        appViewModel.deleteTransaction(toDeletePurchase.id)
+                        pendingDeletePurchase = null
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -252,10 +292,81 @@ fun RiwayatScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text("Batal")
-                }
+                TextButton(onClick = { pendingDeletePurchase = null }) { Text("Batal") }
             }
+        )
+    }
+
+    val toDeleteSale = pendingDeleteSale
+    if (toDeleteSale != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSale = null },
+            title = { Text("Hapus Penjualan Permanen?") },
+            text = {
+                Text(
+                    "Penjualan ke ${toDeleteSale.buyerName} (${toDeleteSale.commodityName}, ${Formatters.formatRupiah(toDeleteSale.totalRevenue)}) akan dihapus permanen."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        appViewModel.deleteSale(toDeleteSale.id)
+                        pendingDeleteSale = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_sale_button")
+                ) {
+                    Text("Hapus Permanen")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSale = null }) { Text("Batal") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ErrorCenteredBox(message: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+}
+
+@Composable
+private fun EmptyRiwayatState(title: String, subtitle: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = Icons.Filled.History,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(48.dp)
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(text = title, style = MaterialTheme.typography.titleLarge)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -288,39 +399,33 @@ private fun TransactionHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = Formatters.formatDateTime(tx.transactionDateMillis),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = Formatters.formatDateTime(tx.transactionDateMillis),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = "Nota ${tx.gridCapacity}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = syncColor.copy(alpha = 0.14f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (item.pendingSync) Icons.Filled.CloudSync else Icons.Filled.CloudDone,
-                                contentDescription = if (item.pendingSync) "Antre Sinkron" else "Tersinkron",
-                                tint = syncColor,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (item.pendingSync) "Antre Sinkron" else "Tersinkron",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = syncColor
-                            )
-                        }
-                    }
-
+                    SyncStatusBadge(pendingSync = item.pendingSync, syncColor = syncColor)
                     IconButton(
                         onClick = onDeleteClick,
                         modifier = Modifier
@@ -346,23 +451,30 @@ private fun TransactionHistoryCard(
                     Text(
                         text = tx.sellerName,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${tx.commodityName} • ${tx.weights.size} kotak • ${tx.sackCount} karung",
+                        text = "${tx.commodityName} • ${tx.weights.size} kotak • ${tx.sackCount} krg",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
                 }
 
-                Text(
-                    text = Formatters.formatRupiah(tx.totalPrice),
-                    style = TabularNumericStyle.copy(fontSize = 16.sp),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = Formatters.formatRupiah(tx.totalPrice),
+                        style = TabularNumericStyle.copy(fontSize = 16.sp),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (tx.unpaidAmount > 0.5) {
+                        Text(
+                            text = "Hutang ${Formatters.formatRupiah(tx.unpaidAmount)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -392,190 +504,146 @@ private fun TransactionHistoryCard(
 }
 
 @Composable
-private fun TransactionDetailDialog(
-    item: SyncedTransaction,
-    profile: BusinessProfile,
-    onDismiss: () -> Unit,
-    onSharePng: () -> Unit,
-    onShareText: () -> Unit,
+private fun SaleHistoryCard(
+    item: SyncedSale,
+    onClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    val tx = item.transaction
+    val sale = item.sale
+    val syncColor = if (item.pendingSync) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(
-                    text = tx.sellerName,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = "${tx.commodityName} • ${Formatters.formatDateTime(tx.transactionDateMillis)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .testTag("sale_history_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        DetailRow("Berat Bruto", Formatters.formatKg(tx.grossWeightKg))
-                        DetailRow("Jumlah Karung", "${tx.sackCount} karung")
-                        val dedLabel = if (tx.resolvedDeductionType() == DeductionType.PERCENT) {
-                            "Potongan (${Formatters.formatWeightPlain(tx.deductionValue)}%)"
-                        } else {
-                            "Potongan (Kg)"
-                        }
-                        DetailRow(dedLabel, "- ${Formatters.formatKg(tx.deductionKg)}")
-                        DetailRow("Berat Netto", Formatters.formatKg(tx.netWeightKg), highlight = true)
-                        DetailRow("Harga / Kg", Formatters.formatRupiah(tx.pricePerKg))
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                        DetailRow(
-                            "TOTAL HARGA",
-                            Formatters.formatRupiah(tx.totalPrice),
-                            highlight = true,
-                            valueColor = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
                 Text(
-                    text = "Rincian ${tx.weights.size} Kotak Timbangan:",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = Formatters.formatDateTime(sale.saleDateMillis),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                val entries = tx.weights.indices.map { i ->
-                    val cellNo = tx.weightCellIndices.getOrElse(i) { (i + 1).toLong() }
-                    "#${cellNo}: ${Formatters.formatWeightPlain(tx.weights[i])} kg"
-                }
-                entries.chunked(3).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SyncStatusBadge(pendingSync = item.pendingSync, syncColor = syncColor)
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("delete_sale_item_button")
                     ) {
-                        rowItems.forEach { text ->
-                            Surface(
-                                shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = text,
-                                    style = TabularNumericStyle.copy(fontSize = 11.sp),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                        repeat(3 - rowItems.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Hapus Penjualan",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
-
-                Button(
-                    onClick = onSharePng,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = WhatsAppGreen,
-                        contentColor = Color(0xFF042612)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("detail_share_png_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Image,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Bagikan Gambar Nota ke WA", fontWeight = FontWeight.Bold)
-                }
-
-                OutlinedButton(
-                    onClick = onShareText,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .testTag("detail_share_text_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Kirim Ringkasan Teks ke WA")
-                }
-
-                if (profile.businessName.isNotBlank()) {
-                    Text(
-                        text = "Header struk: ${profile.businessName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Tutup")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDeleteClick,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Hapus")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = sale.buyerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${sale.commodityName} • Stok ${Formatters.formatKg(sale.stockSoldKg)} → Asli ${Formatters.formatKg(sale.actualSoldKg)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = Formatters.formatRupiah(sale.totalRevenue),
+                        style = TabularNumericStyle.copy(fontSize = 15.sp),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Laba ${Formatters.formatRupiah(sale.profitAmount)}",
+                        style = TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = if (sale.profitAmount >= 0.0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Selisih: ${Formatters.formatSignedKg(sale.varianceKg)}",
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = when {
+                        sale.varianceKg < -0.0001 -> MaterialTheme.colorScheme.error
+                        sale.varianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Text(
+                    text = "Modal FIFO: ${Formatters.formatRupiah(sale.fifoCostTotal)}",
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
-    )
+    }
 }
 
 @Composable
-private fun DetailRow(
-    label: String,
-    value: String,
-    highlight: Boolean = false,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface
+private fun SyncStatusBadge(
+    pendingSync: Boolean,
+    syncColor: androidx.compose.ui.graphics.Color
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = syncColor.copy(alpha = 0.14f)
     ) {
-        Text(
-            text = label,
-            style = if (highlight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = TabularNumericStyle.copy(
-                fontSize = if (highlight) 14.sp else 13.sp,
-                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = valueColor
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (pendingSync) Icons.Filled.CloudSync else Icons.Filled.CloudDone,
+                contentDescription = if (pendingSync) "Antre Sinkron" else "Tersinkron",
+                tint = syncColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = if (pendingSync) "Antre Sinkron" else "Tersinkron",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = syncColor
+            )
+        }
     }
 }

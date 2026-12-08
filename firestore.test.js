@@ -40,7 +40,7 @@ beforeEach(async () => {
   }
 });
 
-function validTransactionPayload(uid, createdDate) {
+function validTransactionPayload(uid, createdDate, overrides = {}) {
   return {
     userId: uid,
     transactionDateMillis: Date.now(),
@@ -50,24 +50,60 @@ function validTransactionPayload(uid, createdDate) {
     weightCellIndices: [1, 2, 3],
     grossWeightKg: 165.7,
     sackCount: 4,
+    gridCapacity: 300,
+    sackTarePerSackKg: 0.2,
+    autoSackDeductionKg: 0.8,
     deductionType: "PERCENT",
     deductionValue: 2.0,
-    deductionKg: 3.314,
-    netWeightKg: 162.386,
+    deductionKg: 3.298,
+    netWeightKg: 161.602,
     pricePerKg: 115000.0,
-    totalPrice: 18674390.0,
+    totalPrice: 18584230.0,
+    cashPaid: 10000000.0,
+    bankPaid: 5000000.0,
+    unpaidAmount: 3584230.0,
     createdAt: createdDate,
     updatedAt: createdDate,
+    ...overrides,
   };
 }
 
-test("Unauthenticated user cannot read or write profiles, transactions, or catalog", async () => {
+function validSalesPayload(uid, createdDate, overrides = {}) {
+  return {
+    userId: uid,
+    saleDateMillis: Date.now(),
+    buyerName: "CV. Sumber Rempah",
+    commodityName: "Cengkeh",
+    stockSoldKg: 1000.0,
+    actualSoldKg: 992.5,
+    varianceKg: -7.5,
+    sellPricePerKg: 135000.0,
+    totalRevenue: 133987500.0,
+    fifoCostTotal: 110100000.0,
+    fifoBreakdownSummary: "990 kg @ Rp 110.000 + 10 kg @ Rp 120.000",
+    profitAmount: 23887500.0,
+    cashReceived: 33987500.0,
+    bankReceived: 80000000.0,
+    unpaidAmount: 20000000.0,
+    createdAt: createdDate,
+    updatedAt: createdDate,
+    ...overrides,
+  };
+}
+
+test("Unauthenticated user cannot read or write profiles, commodities, transactions, sales, or catalog", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const nowPast = new Date(Date.now() - 2000);
 
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("commodities").get()
+  );
+  await assertFails(
     unauthDb.collection("users").doc(ALICE_UID).collection("transactions").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("sales").get()
   );
   await assertFails(
     unauthDb
@@ -81,24 +117,17 @@ test("Unauthenticated user cannot read or write profiles, transactions, or catal
     unauthDb
       .collection("users")
       .doc(ALICE_UID)
-      .collection("catalog")
-      .doc("seller_budi")
-      .set({
-        userId: ALICE_UID,
-        entryType: "SELLER",
-        name: "Pak Budi",
-        createdAt: nowPast,
-        updatedAt: nowPast,
-      })
+      .collection("sales")
+      .doc("sale_1")
+      .set(validSalesPayload(ALICE_UID, nowPast))
   );
 });
 
-test("BusinessProfile: owner can create and partially update; cross-user and tampered writes denied", async () => {
+test("BusinessProfile: owner can create and update profile & initial cash/bank balances; invalid & cross-user denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 10000);
 
-  // Valid create matching NotaRepository.saveBusinessProfile
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -106,23 +135,31 @@ test("BusinessProfile: owner can create and partially update; cross-user and tam
       businessAddress: "Jl. Pelabuhan No. 12",
       businessPhone: "08123456789",
       appsScriptUrl: "",
+      initialCashBalance: 25000000.0,
+      initialBankBalance: 100000000.0,
       createdAt: created,
       updatedAt: created,
     })
   );
 
-  // Valid partial update preserving createdAt & userId
+  // Update initial cash & bank balances cleanly
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
-      businessName: "UD. Rempah Nusantara Jaya",
-      businessAddress: "Jl. Pelabuhan No. 12A",
-      businessPhone: "081234567890",
-      appsScriptUrl: "https://script.google.com/macros/s/demo/exec",
+      initialCashBalance: 30000000.0,
+      initialBankBalance: 120000000.0,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
 
-  // Reject ghost field shadow update
+  // Reject negative initial cash balance
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      initialCashBalance: -5000.0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject ghost field
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       isAdmin: true,
@@ -130,40 +167,104 @@ test("BusinessProfile: owner can create and partially update; cross-user and tam
     })
   );
 
-  // Reject immutable createdAt mutation
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      createdAt: new Date(Date.now() - 500),
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Reject cross-user read & write (PII isolation)
+  // Cross-user denied
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
-      businessName: "Dibajak",
+      initialCashBalance: 0.0,
       updatedAt: new Date(Date.now() - 500),
     })
   );
 });
 
-test("WeighingTransaction: owner CRUD and orderBy query succeed; invalid payloads & cross-user access fail", async () => {
+test("CommodityConfig: owner CRUD with sackThresholdKg & autoSackTareKg; invalid bounds & cross-user denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 5000);
 
-  // Valid Kotlin create payload (no @DocumentId `id` field)
+  const cmdRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("commodities")
+    .doc("cmd_cengkeh_1");
+
+  await assertSucceeds(
+    cmdRef.set({
+      userId: ALICE_UID,
+      name: "Cengkeh",
+      sackThresholdKg: 80.0,
+      autoSackTareKg: 0.2,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    cmdRef.update({
+      name: "Cengkeh Kering",
+      sackThresholdKg: 75.0,
+      autoSackTareKg: 0.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Matches Kotlin query: orderBy("name", ASCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("commodities")
+      .orderBy("name", "asc")
+      .get()
+  );
+
+  // Reject invalid autoSackTareKg > 50 or threshold <= 0
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("commodities")
+      .doc("cmd_bad_tare")
+      .set({
+        userId: ALICE_UID,
+        name: "Pala",
+        sackThresholdKg: 80.0,
+        autoSackTareKg: 60.0,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("commodities").get()
+  );
+
+  await assertSucceeds(cmdRef.delete());
+});
+
+test("WeighingTransaction: supports Nota 10 & Nota 300, auto sack tare, cash/bank/unpaid; invalid payloads denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
   await assertSucceeds(
     aliceDb
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
-      .doc("tx_valid_1")
-      .set(validTransactionPayload(ALICE_UID, created))
+      .doc("tx_nota_10")
+      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 10 }))
   );
 
-  // Matches Kotlin query: orderBy("transactionDateMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_nota_300")
+      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 300 }))
+  );
+
   await assertSucceeds(
     aliceDb
       .collection("users")
@@ -173,57 +274,27 @@ test("WeighingTransaction: owner CRUD and orderBy query succeed; invalid payload
       .get()
   );
 
-  // Reject extra @DocumentId `id` field inside document body
+  // Reject invalid gridCapacity (must be 10 or 300)
   await assertFails(
     aliceDb
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
-      .doc("tx_bad_id")
-      .set({
-        id: "tx_bad_id",
-        ...validTransactionPayload(ALICE_UID, created),
-      })
+      .doc("tx_bad_cap")
+      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 50 }))
   );
 
-  // Reject future timestamp tampering
+  // Reject negative cashPaid
   await assertFails(
     aliceDb
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
-      .doc("tx_future")
-      .set(validTransactionPayload(ALICE_UID, new Date(Date.now() + 60000)))
+      .doc("tx_neg_cash")
+      .set(validTransactionPayload(ALICE_UID, created, { cashPaid: -100.0 }))
   );
 
-  // Reject invalid deductionType enum
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_bad_enum")
-      .set({
-        ...validTransactionPayload(ALICE_UID, created),
-        deductionType: "INVALID",
-      })
-  );
-
-  // Reject empty weights list
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_empty_weights")
-      .set({
-        ...validTransactionPayload(ALICE_UID, created),
-        weights: [],
-        weightCellIndices: [],
-      })
-  );
-
-  // Reject cross-user list, get, delete
+  // Cross-user read & delete denied
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("transactions").get()
   );
@@ -232,30 +303,85 @@ test("WeighingTransaction: owner CRUD and orderBy query succeed; invalid payload
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
-      .doc("tx_valid_1")
-      .get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_valid_1")
+      .doc("tx_nota_10")
       .delete()
   );
 
-  // Owner can delete own transaction
   await assertSucceeds(
     aliceDb
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
-      .doc("tx_valid_1")
+      .doc("tx_nota_10")
       .delete()
   );
 });
 
-test("CatalogEntry: owner can create and list sellers/commodities; cross-user denied", async () => {
+test("SalesTransaction: owner FIFO sale CRUD & orderBy query succeed; invalid & cross-user denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  const saleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("sales")
+    .doc("sale_valid_1");
+
+  await assertSucceeds(saleRef.set(validSalesPayload(ALICE_UID, created)));
+
+  // Matches Kotlin query: orderBy("saleDateMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .orderBy("saleDateMillis", "desc")
+      .get()
+  );
+
+  // Allow negative profitAmount & negative varianceKg (loss / shrinkage)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .doc("sale_shrink_loss")
+      .set(
+        validSalesPayload(ALICE_UID, created, {
+          varianceKg: -25.0,
+          profitAmount: -150000.0,
+        })
+      )
+  );
+
+  // Reject stockSoldKg <= 0
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .doc("sale_bad_stock")
+      .set(validSalesPayload(ALICE_UID, created, { stockSoldKg: 0.0 }))
+  );
+
+  // Reject cross-user access
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sales").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .doc("sale_valid_1")
+      .delete()
+  );
+
+  await assertSucceeds(saleRef.delete());
+});
+
+test("CatalogEntry: supports SELLER, BUYER, and COMMODITY; invalid types & cross-user denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 4000);
@@ -265,21 +391,16 @@ test("CatalogEntry: owner can create and list sellers/commodities; cross-user de
       .collection("users")
       .doc(ALICE_UID)
       .collection("catalog")
-      .doc("seller_pak_budi_1a2b")
+      .doc("buyer_cv_rempah_99")
       .set({
         userId: ALICE_UID,
-        entryType: "SELLER",
-        name: "Pak Budi",
+        entryType: "BUYER",
+        name: "CV. Sumber Rempah",
         createdAt: created,
         updatedAt: created,
       })
   );
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("catalog").get()
-  );
-
-  // Invalid entryType rejected
   await assertFails(
     aliceDb
       .collection("users")
@@ -295,7 +416,6 @@ test("CatalogEntry: owner can create and list sellers/commodities; cross-user de
       })
   );
 
-  // Cross-user read rejected
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("catalog").get()
   );

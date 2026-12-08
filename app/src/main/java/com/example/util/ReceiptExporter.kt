@@ -49,6 +49,10 @@ object ReceiptExporter {
         sb.appendLine("------------------------------")
         sb.appendLine("Berat Bruto  : *${Formatters.formatKg(transaction.grossWeightKg)}*")
         sb.appendLine("Jumlah Karung: *${transaction.sackCount} karung*")
+        if (transaction.autoSackDeductionKg > 0.0) {
+            val perSack = Formatters.formatWeightPlain(transaction.sackTarePerSackKg)
+            sb.appendLine("Pot. Karung  : -${Formatters.formatKg(transaction.autoSackDeductionKg)} ($perSack kg/krg)")
+        }
         val dedDesc = if (transaction.resolvedDeductionType() == DeductionType.PERCENT) {
             "${Formatters.formatWeightPlain(transaction.deductionValue)}% (${Formatters.formatKg(transaction.deductionKg)})"
         } else {
@@ -59,6 +63,18 @@ object ReceiptExporter {
         sb.appendLine("Harga / Kg   : ${Formatters.formatRupiah(transaction.pricePerKg)}")
         sb.appendLine("==============================")
         sb.appendLine("*TOTAL HARGA : ${Formatters.formatRupiah(transaction.totalPrice)}*")
+        if (transaction.cashPaid > 0.0 || transaction.bankPaid > 0.0 || transaction.unpaidAmount > 0.0) {
+            sb.appendLine("------------------------------")
+            if (transaction.cashPaid > 0.0) {
+                sb.appendLine("Bayar Tunai  : ${Formatters.formatRupiah(transaction.cashPaid)}")
+            }
+            if (transaction.bankPaid > 0.0) {
+                sb.appendLine("Bayar Bank   : ${Formatters.formatRupiah(transaction.bankPaid)}")
+            }
+            if (transaction.unpaidAmount > 0.0) {
+                sb.appendLine("Sisa Hutang  : *${Formatters.formatRupiah(transaction.unpaidAmount)}*")
+            }
+        }
         sb.appendLine("==============================")
         sb.append("Terima kasih atas kerja samanya.")
         return sb.toString()
@@ -181,13 +197,18 @@ object ReceiptExporter {
         val headerExtraLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
             (if (profile.businessPhone.isNotBlank()) 1 else 0)
 
+        val extraSummaryRows = (if (transaction.autoSackDeductionKg > 0.0) 1 else 0) +
+            (if (transaction.cashPaid > 0.0) 1 else 0) +
+            (if (transaction.bankPaid > 0.0) 1 else 0) +
+            (if (transaction.unpaidAmount > 0.0) 1 else 0)
         val estimatedHeight = (
             220 +
                 headerExtraLines * 34 +
                 195 +
                 rows * rowHeight.toInt() +
-                440
-            ).coerceAtLeast(860)
+                480 +
+                extraSummaryRows * 42
+            ).coerceAtLeast(900)
 
         val bitmap = Bitmap.createBitmap(width, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -330,6 +351,13 @@ object ReceiptExporter {
 
         drawSummaryRow("Berat Total (Bruto)", Formatters.formatKg(transaction.grossWeightKg), true)
         drawSummaryRow("Jumlah Karung", "${transaction.sackCount} karung")
+        if (transaction.autoSackDeductionKg > 0.0) {
+            val perSack = Formatters.formatWeightPlain(transaction.sackTarePerSackKg)
+            drawSummaryRow(
+                "Potongan Karung ($perSack kg/krg)",
+                "- ${Formatters.formatKg(transaction.autoSackDeductionKg)}"
+            )
+        }
         val dedLabel = if (transaction.resolvedDeductionType() == DeductionType.PERCENT) {
             "Potongan (${Formatters.formatWeightPlain(transaction.deductionValue)}%)"
         } else {
@@ -366,7 +394,20 @@ object ReceiptExporter {
             totalValPaint
         )
 
-        y += 132f
+        y += 126f
+        if (transaction.cashPaid > 0.0 || transaction.bankPaid > 0.0 || transaction.unpaidAmount > 0.0) {
+            if (transaction.cashPaid > 0.0) {
+                drawSummaryRow("Dibayar Kas Tunai", Formatters.formatRupiah(transaction.cashPaid))
+            }
+            if (transaction.bankPaid > 0.0) {
+                drawSummaryRow("Dibayar Kas Bank", Formatters.formatRupiah(transaction.bankPaid))
+            }
+            if (transaction.unpaidAmount > 0.0) {
+                drawSummaryRow("Sisa Hutang", Formatters.formatRupiah(transaction.unpaidAmount), true)
+            }
+            y += 12f
+        }
+
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#6B7280")
             textSize = 21f

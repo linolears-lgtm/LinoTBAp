@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CommodityConfig
 import com.example.data.model.DeductionType
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
@@ -10,23 +11,50 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
+
+data class VoiceWriteOutcome(
+    val writtenValue: String,
+    val writtenCellIndex: Int,
+    val isAllFull: Boolean,
+    val gridCapacity: Int
+)
 
 data class NotaUiState(
+    val gridCapacity: Int = CAPACITY_300,
     val transactionDateMillis: Long = System.currentTimeMillis(),
     val sellerName: String = "",
     val commodityName: String = "Cengkeh",
-    val cells: List<String> = List(TOTAL_CELLS) { "" },
-    val visibleBlocks: Int = DEFAULT_VISIBLE_BLOCKS,
+    val commodityConfigs: List<CommodityConfig> = CommodityRules.defaultCommodityConfigs,
+    val cells: List<String> = List(CAPACITY_300) { "" },
+    val visibleBlocks: Int = DEFAULT_VISIBLE_BLOCKS_300,
     val deductionType: DeductionType = DeductionType.PERCENT,
     val deductionInput: String = "",
     val pricePerKgInput: String = "",
+    val cashPaidInput: String = "",
+    val bankPaidInput: String = "",
     val summaryExpanded: Boolean = true,
-    val isListeningVoice: Boolean = false,
-    val voiceStatusMessage: String? = null,
+    val isVoiceActive: Boolean = false,
+    val isSystemSpeaking: Boolean = false,
+    val activeVoiceIndex: Int? = null,
+    val voiceStatusText: String = "Mode Siap",
+    val pendingFocusCellIndex: Int? = null,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedTransaction: WeighingTransaction? = null
 ) {
+    val isCompactTenMode: Boolean
+        get() = gridCapacity == CAPACITY_10
+
+    val totalBlocks: Int
+        get() = if (isCompactTenMode) 1 else TOTAL_BLOCKS_300
+
+    val colsPerBlock: Int
+        get() = if (isCompactTenMode) COLS_PER_BLOCK_10 else COLS_PER_BLOCK_300
+
+    val cellsPerBlock: Int
+        get() = ROWS_PER_BLOCK * colsPerBlock
+
     val parsedWeights: List<Double>
         get() = cells.map { CommodityRules.parseDecimalInput(it) }
 
@@ -37,26 +65,41 @@ data class NotaUiState(
         get() = parsedWeights.sum()
 
     val sackThresholdKg: Double
-        get() = CommodityRules.sackThresholdKg(commodityName)
+        get() = CommodityRules.sackThresholdKg(commodityName, commodityConfigs)
+
+    val sackTarePerSackKg: Double
+        get() = CommodityRules.autoSackTareKg(commodityName, commodityConfigs)
 
     val sackCount: Int
-        get() = CommodityRules.calculateTotalSacks(parsedWeights, commodityName)
+        get() = CommodityRules.calculateTotalSacks(parsedWeights, sackThresholdKg)
+
+    val autoSackDeductionKg: Double
+        get() {
+            if (sackTarePerSackKg <= 0.0 || sackCount <= 0 || grossWeightKg <= 0.0) return 0.0
+            return (sackCount * sackTarePerSackKg).coerceIn(0.0, grossWeightKg)
+        }
+
+    val weightAfterSackKg: Double
+        get() = (grossWeightKg - autoSackDeductionKg).coerceAtLeast(0.0)
 
     val deductionValue: Double
         get() = CommodityRules.parseDecimalInput(deductionInput)
 
+    /**
+     * Confirmed order: Bruto minus automatic sack tare FIRST, then apply manual % or Kg deduction.
+     */
     val deductionKg: Double
         get() {
-            val gross = grossWeightKg
-            if (gross <= 0.0) return 0.0
+            val base = weightAfterSackKg
+            if (base <= 0.0) return 0.0
             return when (deductionType) {
-                DeductionType.PERCENT -> (gross * (deductionValue / 100.0)).coerceIn(0.0, gross)
-                DeductionType.KG -> deductionValue.coerceIn(0.0, gross)
+                DeductionType.PERCENT -> (base * (deductionValue / 100.0)).coerceIn(0.0, base)
+                DeductionType.KG -> deductionValue.coerceIn(0.0, base)
             }
         }
 
     val netWeightKg: Double
-        get() = (grossWeightKg - deductionKg).coerceAtLeast(0.0)
+        get() = (weightAfterSackKg - deductionKg).coerceAtLeast(0.0)
 
     val pricePerKg: Double
         get() = CommodityRules.parseDecimalInput(pricePerKgInput)
@@ -64,25 +107,64 @@ data class NotaUiState(
     val totalPrice: Double
         get() = netWeightKg * pricePerKg
 
+    val cashPaid: Double
+        get() = CommodityRules.parseDecimalInput(cashPaidInput)
+
+    val bankPaid: Double
+        get() = CommodityRules.parseDecimalInput(bankPaidInput)
+
+    val totalPaid: Double
+        get() = cashPaid + bankPaid
+
+    val unpaidAmount: Double
+        get() = (totalPrice - totalPaid).coerceAtLeast(0.0)
+
+    val overpaidAmount: Double
+        get() = (totalPaid - totalPrice).coerceAtLeast(0.0)
+
     val visibleCellCount: Int
-        get() = visibleBlocks * CELLS_PER_BLOCK
+        get() = (visibleBlocks * cellsPerBlock).coerceAtMost(gridCapacity)
 
     val isAllExpanded: Boolean
-        get() = visibleBlocks >= TOTAL_BLOCKS
+        get() = visibleBlocks >= totalBlocks
 
     companion object {
-        const val TOTAL_BLOCKS = 20
+        const val CAPACITY_10 = 10
+        const val CAPACITY_300 = 300
         const val ROWS_PER_BLOCK = 5
-        const val COLS_PER_BLOCK = 3
-        const val CELLS_PER_BLOCK = ROWS_PER_BLOCK * COLS_PER_BLOCK // 15
-        const val TOTAL_CELLS = TOTAL_BLOCKS * CELLS_PER_BLOCK // 300
-        const val DEFAULT_VISIBLE_BLOCKS = 3 // 45 cells
+        const val COLS_PER_BLOCK_10 = 2
+        const val COLS_PER_BLOCK_300 = 3
+        const val TOTAL_BLOCKS_300 = 20
+        const val DEFAULT_VISIBLE_BLOCKS_300 = 3 // 45 cells
     }
 }
 
-class NotaViewModel : ViewModel() {
-    private val _uiState = MutableStateFlow(NotaUiState())
+class NotaViewModel(
+    val gridCapacity: Int = NotaUiState.CAPACITY_300
+) : ViewModel() {
+
+    private val initialVisibleBlocks =
+        if (gridCapacity == NotaUiState.CAPACITY_10) 1 else NotaUiState.DEFAULT_VISIBLE_BLOCKS_300
+
+    private val _uiState = MutableStateFlow(
+        NotaUiState(
+            gridCapacity = gridCapacity,
+            cells = List(gridCapacity) { "" },
+            visibleBlocks = initialVisibleBlocks
+        )
+    )
     val uiState: StateFlow<NotaUiState> = _uiState.asStateFlow()
+
+    fun syncCommodityConfigs(configs: List<CommodityConfig>) {
+        if (configs.isEmpty()) return
+        _uiState.update { state ->
+            val currentName = state.commodityName.ifBlank { configs.first().name }
+            state.copy(
+                commodityConfigs = configs,
+                commodityName = currentName
+            )
+        }
+    }
 
     fun updateDate(millis: Long) {
         _uiState.update { it.copy(transactionDateMillis = millis) }
@@ -97,16 +179,18 @@ class NotaViewModel : ViewModel() {
     }
 
     fun updateCell(cellIndex: Int, rawValue: String) {
-        if (cellIndex !in 0 until NotaUiState.TOTAL_CELLS) return
+        val capacity = _uiState.value.gridCapacity
+        if (cellIndex !in 0 until capacity) return
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
         _uiState.update { state ->
             val updated = state.cells.toMutableList()
             updated[cellIndex] = sanitized
-            // Auto-expand 3 more blocks when user fills near the last visible cell
             var nextVisibleBlocks = state.visibleBlocks
-            val visibleLimit = state.visibleBlocks * NotaUiState.CELLS_PER_BLOCK
-            if (sanitized.isNotEmpty() && cellIndex >= visibleLimit - 5 && nextVisibleBlocks < NotaUiState.TOTAL_BLOCKS) {
-                nextVisibleBlocks = (nextVisibleBlocks + 3).coerceAtMost(NotaUiState.TOTAL_BLOCKS)
+            if (!state.isCompactTenMode) {
+                val visibleLimit = state.visibleBlocks * state.cellsPerBlock
+                if (sanitized.isNotEmpty() && cellIndex >= visibleLimit - 5 && nextVisibleBlocks < state.totalBlocks) {
+                    nextVisibleBlocks = (nextVisibleBlocks + 3).coerceAtMost(state.totalBlocks)
+                }
             }
             state.copy(
                 cells = updated,
@@ -116,16 +200,45 @@ class NotaViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Explicit vertical column-first focus navigation:
+     * Nota 10: 1->2->3->4->5->6->7->8->9->10
+     * Nota 300: 1->2->3->4->5->6->...->300
+     */
+    fun requestFocusNextCell(currentCellIndex: Int) {
+        val state = _uiState.value
+        val nextIndex = currentCellIndex + 1
+        if (nextIndex !in 0 until state.gridCapacity) return
+        _uiState.update { current ->
+            val targetBlockIdx = nextIndex / current.cellsPerBlock
+            val nextVisibleBlocks = if (!current.isCompactTenMode && targetBlockIdx >= current.visibleBlocks) {
+                (targetBlockIdx + 3).coerceAtMost(current.totalBlocks)
+            } else {
+                current.visibleBlocks
+            }
+            current.copy(
+                visibleBlocks = nextVisibleBlocks,
+                pendingFocusCellIndex = nextIndex
+            )
+        }
+    }
+
+    fun consumePendingFocusCell() {
+        _uiState.update { it.copy(pendingFocusCellIndex = null) }
+    }
+
     fun openMoreBlocks() {
         _uiState.update { state ->
-            val next = (state.visibleBlocks + 3).coerceAtMost(NotaUiState.TOTAL_BLOCKS)
+            if (state.isCompactTenMode) return@update state
+            val next = (state.visibleBlocks + 3).coerceAtMost(state.totalBlocks)
             state.copy(visibleBlocks = next)
         }
     }
 
     fun toggleShowAllBlocks() {
         _uiState.update { state ->
-            val next = if (state.isAllExpanded) NotaUiState.DEFAULT_VISIBLE_BLOCKS else NotaUiState.TOTAL_BLOCKS
+            if (state.isCompactTenMode) return@update state
+            val next = if (state.isAllExpanded) NotaUiState.DEFAULT_VISIBLE_BLOCKS_300 else state.totalBlocks
             state.copy(visibleBlocks = next)
         }
     }
@@ -141,72 +254,194 @@ class NotaViewModel : ViewModel() {
 
     fun updatePricePerKgInput(rawValue: String) {
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
-        _uiState.update { it.copy(pricePerKgInput = sanitized) }
+        _uiState.update { it.copy(pricePerKgInput = sanitized, errorMessage = null) }
+    }
+
+    fun updateCashPaidInput(rawValue: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
+        _uiState.update { it.copy(cashPaidInput = sanitized, errorMessage = null) }
+    }
+
+    fun updateBankPaidInput(rawValue: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
+        _uiState.update { it.copy(bankPaidInput = sanitized, errorMessage = null) }
+    }
+
+    fun payFullCash() {
+        _uiState.update { state ->
+            val amount = state.totalPrice.roundToLong().coerceAtLeast(0L)
+            state.copy(
+                cashPaidInput = if (amount > 0L) amount.toString() else "",
+                bankPaidInput = "",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun payFullBank() {
+        _uiState.update { state ->
+            val amount = state.totalPrice.roundToLong().coerceAtLeast(0L)
+            state.copy(
+                cashPaidInput = "",
+                bankPaidInput = if (amount > 0L) amount.toString() else "",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun clearPayments() {
+        _uiState.update {
+            it.copy(cashPaidInput = "", bankPaidInput = "", errorMessage = null)
+        }
     }
 
     fun toggleSummaryExpanded() {
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
     }
 
-    fun setVoiceListening(listening: Boolean) {
+    // ==================== ASISTEN SUARA DUA ARAH (10 / 300 KOLOM) ====================
+
+    fun startVoiceSession(): Int {
+        val state = _uiState.value
+        val firstEmpty = state.cells.indexOfFirst { it.isBlank() }
+        if (firstEmpty == -1) {
+            _uiState.update {
+                it.copy(
+                    isVoiceActive = false,
+                    isSystemSpeaking = false,
+                    activeVoiceIndex = null,
+                    voiceStatusText = "Selesai (${state.gridCapacity} Penuh)"
+                )
+            }
+            return -1
+        }
+        val blockIdx = firstEmpty / state.cellsPerBlock
+        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+            (blockIdx + 3).coerceAtMost(state.totalBlocks)
+        } else {
+            state.visibleBlocks
+        }
         _uiState.update {
             it.copy(
-                isListeningVoice = listening,
-                voiceStatusMessage = if (listening) "Mendengarkan... ucapkan angka atau 'hapus'" else it.voiceStatusMessage
-            )
-        }
-    }
-
-    fun setVoiceStatus(message: String?) {
-        _uiState.update { it.copy(voiceStatusMessage = message) }
-    }
-
-    fun applyVoiceNumbers(numbers: List<String>) {
-        if (numbers.isEmpty()) return
-        _uiState.update { state ->
-            val updated = state.cells.toMutableList()
-            val placedIndices = mutableListOf<Int>()
-            for (num in numbers) {
-                val targetIndex = updated.indexOfFirst { it.isBlank() }
-                if (targetIndex == -1) break
-                updated[targetIndex] = CommodityRules.sanitizeDecimalString(num)
-                placedIndices.add(targetIndex)
-            }
-            val highestIndex = placedIndices.maxOrNull() ?: 0
-            val requiredBlocks = ((highestIndex + 5) / NotaUiState.CELLS_PER_BLOCK) + 1
-            val nextVisibleBlocks = maxOf(state.visibleBlocks, requiredBlocks)
-                .coerceAtMost(NotaUiState.TOTAL_BLOCKS)
-
-            val summaryMsg = if (placedIndices.isEmpty()) {
-                "Seluruh 300 kotak timbangan sudah penuh."
-            } else {
-                val labels = placedIndices.map { "#${it + 1} (${updated[it]} kg)" }.joinToString(", ")
-                "Suara masuk: $labels"
-            }
-
-            state.copy(
-                cells = updated,
+                isVoiceActive = true,
+                isSystemSpeaking = false,
+                activeVoiceIndex = firstEmpty,
                 visibleBlocks = nextVisibleBlocks,
-                voiceStatusMessage = summaryMsg,
+                voiceStatusText = "Mendengarkan...",
                 errorMessage = null
             )
         }
+        return firstEmpty
     }
 
-    fun applyVoiceUndo() {
-        _uiState.update { state ->
-            val lastFilled = state.cells.indexOfLast { it.isNotBlank() }
-            if (lastFilled == -1) {
-                state.copy(voiceStatusMessage = "Belum ada kotak timbangan untuk dihapus.")
-            } else {
-                val removedVal = state.cells[lastFilled]
-                val updated = state.cells.toMutableList()
-                updated[lastFilled] = ""
-                state.copy(
-                    cells = updated,
-                    voiceStatusMessage = "Kotak #${lastFilled + 1} ($removedVal kg) dikosongkan."
+    fun stopVoiceSession(statusText: String = "Mode Siap") {
+        _uiState.update {
+            it.copy(
+                isVoiceActive = false,
+                isSystemSpeaking = false,
+                activeVoiceIndex = null,
+                voiceStatusText = statusText
+            )
+        }
+    }
+
+    fun setSystemSpeaking(speaking: Boolean) {
+        _uiState.update { it.copy(isSystemSpeaking = speaking) }
+    }
+
+    fun setVoiceStatus(message: String) {
+        _uiState.update { it.copy(voiceStatusText = message) }
+    }
+
+    fun recordVoiceNumber(rawNumber: String): VoiceWriteOutcome? {
+        val sanitized = CommodityRules.sanitizeDecimalString(rawNumber)
+        if (sanitized.isBlank() || CommodityRules.parseDecimalInput(sanitized) <= 0.0) return null
+
+        val state = _uiState.value
+        val targetIndex = state.activeVoiceIndex ?: state.cells.indexOfFirst { it.isBlank() }
+        if (targetIndex !in 0 until state.gridCapacity) {
+            _uiState.update {
+                it.copy(
+                    isVoiceActive = false,
+                    activeVoiceIndex = null,
+                    voiceStatusText = "Selesai (${state.gridCapacity} Penuh)"
                 )
             }
+            return null
+        }
+
+        val blockIdx = targetIndex / state.cellsPerBlock
+        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+            (blockIdx + 3).coerceAtMost(state.totalBlocks)
+        } else {
+            state.visibleBlocks
+        }
+
+        val updatedCells = state.cells.toMutableList()
+        updatedCells[targetIndex] = sanitized
+
+        val isAllFull = targetIndex >= state.gridCapacity - 1
+
+        _uiState.update {
+            it.copy(
+                cells = updatedCells,
+                visibleBlocks = nextVisibleBlocks,
+                activeVoiceIndex = targetIndex,
+                voiceStatusText = "Tertulis: $sanitized",
+                errorMessage = null
+            )
+        }
+
+        return VoiceWriteOutcome(
+            writtenValue = sanitized,
+            writtenCellIndex = targetIndex,
+            isAllFull = isAllFull,
+            gridCapacity = state.gridCapacity
+        )
+    }
+
+    fun advanceVoiceCursorAfterSpeech(): Boolean {
+        val state = _uiState.value
+        if (!state.isVoiceActive) return false
+        val currentIdx = state.activeVoiceIndex ?: 0
+        val nextIdx = currentIdx + 1
+        if (nextIdx >= state.gridCapacity) {
+            _uiState.update {
+                it.copy(
+                    isVoiceActive = false,
+                    isSystemSpeaking = false,
+                    activeVoiceIndex = null,
+                    voiceStatusText = "Selesai (${state.gridCapacity} Penuh)"
+                )
+            }
+            return false
+        }
+        val blockIdx = nextIdx / state.cellsPerBlock
+        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+            (blockIdx + 3).coerceAtMost(state.totalBlocks)
+        } else {
+            state.visibleBlocks
+        }
+        _uiState.update {
+            it.copy(
+                activeVoiceIndex = nextIdx,
+                visibleBlocks = nextVisibleBlocks
+            )
+        }
+        return true
+    }
+
+    fun undoVoiceEntry() {
+        _uiState.update { state ->
+            val currentIdx = state.activeVoiceIndex ?: return@update state
+            val targetIdx = if (currentIdx > 0) currentIdx - 1 else 0
+            val updatedCells = state.cells.toMutableList()
+            updatedCells[targetIdx] = ""
+            state.copy(
+                cells = updatedCells,
+                activeVoiceIndex = targetIdx,
+                voiceStatusText = "Angka dihapus"
+            )
         }
     }
 
@@ -223,9 +458,14 @@ class NotaViewModel : ViewModel() {
     }
 
     fun resetForm() {
+        val prev = _uiState.value
         _uiState.value = NotaUiState(
+            gridCapacity = prev.gridCapacity,
             transactionDateMillis = System.currentTimeMillis(),
-            commodityName = _uiState.value.commodityName.ifBlank { "Cengkeh" }
+            commodityName = prev.commodityName.ifBlank { prev.commodityConfigs.firstOrNull()?.name ?: "Cengkeh" },
+            commodityConfigs = prev.commodityConfigs,
+            cells = List(prev.gridCapacity) { "" },
+            visibleBlocks = initialVisibleBlocks
         )
     }
 
@@ -260,6 +500,13 @@ class NotaViewModel : ViewModel() {
             return
         }
 
+        if (current.totalPrice > 0.0 && current.totalPaid > current.totalPrice + 1.0) {
+            _uiState.update {
+                it.copy(errorMessage = "Nominal pembayaran (Tunai + Bank) melebihi Total Harga.")
+            }
+            return
+        }
+
         val tx = WeighingTransaction(
             transactionDateMillis = current.transactionDateMillis,
             sellerName = seller,
@@ -268,12 +515,18 @@ class NotaViewModel : ViewModel() {
             weightCellIndices = nonZeroIndices,
             grossWeightKg = current.grossWeightKg,
             sackCount = current.sackCount.toLong(),
+            gridCapacity = current.gridCapacity.toLong(),
+            sackTarePerSackKg = current.sackTarePerSackKg,
+            autoSackDeductionKg = current.autoSackDeductionKg,
             deductionType = current.deductionType.name,
             deductionValue = current.deductionValue,
             deductionKg = current.deductionKg,
             netWeightKg = current.netWeightKg,
             pricePerKg = current.pricePerKg,
-            totalPrice = current.totalPrice
+            totalPrice = current.totalPrice,
+            cashPaid = current.cashPaid,
+            bankPaid = current.bankPaid,
+            unpaidAmount = current.unpaidAmount
         )
 
         viewModelScope.launch {

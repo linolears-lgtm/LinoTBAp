@@ -24,12 +24,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -78,15 +83,21 @@ fun DashboardScreen(
     appViewModel: AppViewModel,
     userDisplayName: String?,
     userEmail: String?,
-    onNavigateToNota: () -> Unit,
+    onNavigateToNota10: () -> Unit,
+    onNavigateToNota300: () -> Unit,
+    onNavigateToSales: () -> Unit,
     onNavigateToBukuBesar: () -> Unit,
     onNavigateToRiwayat: () -> Unit,
+    onNavigateToCommodities: () -> Unit,
     onSignOutConfirmed: () -> Unit
 ) {
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by appViewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
+    val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
+    val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -101,10 +112,8 @@ fun DashboardScreen(
         }
     }
 
-    val allTransactions = (transactionsState as? UiState.Success)?.data.orEmpty()
-    val totalTxCount = allTransactions.size
-    val totalValueRp = allTransactions.sumOf { it.transaction.totalPrice }
-    val totalNettoKg = allTransactions.sumOf { it.transaction.netWeightKg }
+    val purchaseCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
+    val saleCount = (salesState as? UiState.Success)?.data?.size ?: 0
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -122,9 +131,9 @@ fun DashboardScreen(
                     .fillMaxSize()
                     .widthIn(max = 640.dp),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header: Business identity + settings + logout
+                // Header
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -190,83 +199,152 @@ fun DashboardScreen(
                     )
                 }
 
-                // Quick Field Pulse Strip
+                // Live Kas Tunai & Kas Bank Strip
                 item {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                MaterialTheme.shapes.large
-                            )
+                            .clip(MaterialTheme.shapes.large)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+                            .clickable(onClick = onNavigateToBukuBesar)
+                            .testTag("dashboard_cash_strip")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Payments,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "KAS TUNAI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "AKUMULASI NILAI TERCATAT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = Formatters.formatRupiah(totalValueRp),
-                                    style = TabularNumericStyle.copy(fontSize = 20.sp),
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = Formatters.formatRupiah(financialSummary.currentCashBalance),
+                                    style = TabularNumericStyle.copy(fontSize = 15.sp),
+                                    color = if (financialSummary.currentCashBalance < 0.0) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountBalance,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "KAS BANK",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "$totalTxCount Nota",
+                                    text = Formatters.formatRupiah(financialSummary.currentBankBalance),
                                     style = TabularNumericStyle.copy(fontSize = 15.sp),
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = Formatters.formatKg(totalNettoKg),
-                                    style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (financialSummary.currentBankBalance < 0.0) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
 
-                // Section Label
+                // Section: Nota Timbang (Two separate cards side-by-side: Nota 10 & Nota 300)
                 item {
                     Text(
-                        text = "MENU UTAMA",
+                        text = "NOTA TIMBANG (PEMBELIAN)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
-                // 3 Primary Navigation Cards
                 item {
-                    FeaturedMenuCard(
-                        title = stringResource(id = R.string.menu_nota_timbang),
-                        description = stringResource(id = R.string.menu_nota_desc),
-                        badgeText = "300 ITEM • SUARA",
-                        icon = Icons.Filled.Scale,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        tag = "menu_nota_timbang_card",
-                        onClick = onNavigateToNota
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NotaModeCard(
+                            title = "Nota 10",
+                            subtitle = "10 kolom ringkas (2×5) + suara",
+                            badge = "RINGKAS",
+                            icon = Icons.Filled.Speed,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            tag = "menu_nota_10_card",
+                            onClick = onNavigateToNota10,
+                            modifier = Modifier.weight(1f)
+                        )
+                        NotaModeCard(
+                            title = "Nota 300",
+                            subtitle = "300 kolom lengkap (20 blok) + suara",
+                            badge = "LENGKAP",
+                            icon = Icons.Filled.Scale,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            tag = "menu_nota_300_card",
+                            onClick = onNavigateToNota300,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                item {
+                    Text(
+                        text = "PENJUALAN, BUKU BESAR & PENGATURAN",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
                 item {
                     MenuNavigationCard(
-                        title = stringResource(id = R.string.menu_buku_besar),
-                        description = stringResource(id = R.string.menu_buku_besar_desc),
+                        title = "Penjualan (FIFO)",
+                        description = "Catat penjualan, modal FIFO otomatis, selisih penyusutan, & kas masuk",
+                        icon = Icons.Filled.PointOfSale,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        trailingLabel = "$saleCount jual",
+                        tag = "menu_sales_card",
+                        onClick = onNavigateToSales
+                    )
+                }
+
+                item {
+                    MenuNavigationCard(
+                        title = "Buku Besar & Keuangan",
+                        description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
                         icon = Icons.Filled.AccountBalanceWallet,
                         accentColor = MaterialTheme.colorScheme.secondary,
                         trailingLabel = "Analitik",
@@ -278,16 +356,27 @@ fun DashboardScreen(
                 item {
                     MenuNavigationCard(
                         title = stringResource(id = R.string.menu_riwayat),
-                        description = stringResource(id = R.string.menu_riwayat_desc),
+                        description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA",
                         icon = Icons.Filled.History,
                         accentColor = MaterialTheme.colorScheme.tertiary,
-                        trailingLabel = "$totalTxCount data",
+                        trailingLabel = "${purchaseCount + saleCount} data",
                         tag = "menu_riwayat_card",
                         onClick = onNavigateToRiwayat
                     )
                 }
 
-                // Quick business header shortcut hint
+                item {
+                    MenuNavigationCard(
+                        title = "Kelola Jenis Barang",
+                        description = "Edit nama komoditas, batas berat/karung, & potongan karung otomatis",
+                        icon = Icons.Filled.Inventory2,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        trailingLabel = "${commodityConfigs.size} barang",
+                        tag = "menu_commodities_card",
+                        onClick = onNavigateToCommodities
+                    )
+                }
+
                 item {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -390,11 +479,88 @@ fun DashboardScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Batal")
-                }
+                TextButton(onClick = { showSignOutDialog = false }) { Text("Batal") }
             }
         )
+    }
+}
+
+@Composable
+private fun NotaModeCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    icon: ImageVector,
+    accentColor: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.large)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.22f),
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
+                )
+            )
+            .border(1.dp, accentColor.copy(alpha = 0.55f), MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+            .padding(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.22f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accentColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -485,103 +651,6 @@ private fun StatusConnectivityCard(
 }
 
 @Composable
-private fun FeaturedMenuCard(
-    title: String,
-    description: String,
-    badgeText: String,
-    icon: ImageVector,
-    accentColor: Color,
-    tag: String,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
-                )
-            )
-            .border(1.dp, accentColor.copy(alpha = 0.55f), MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
-            .testTag(tag)
-            .padding(20.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = accentColor.copy(alpha = 0.2f),
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = title,
-                            tint = accentColor,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = accentColor.copy(alpha = 0.16f)
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = accentColor,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Buka $title",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MenuNavigationCard(
     title: String,
     description: String,
@@ -605,21 +674,21 @@ private fun MenuNavigationCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = accentColor.copy(alpha = 0.16f),
-                modifier = Modifier.size(50.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
                         tint = accentColor,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -630,8 +699,10 @@ private fun MenuNavigationCard(
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -645,7 +716,7 @@ private fun MenuNavigationCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
@@ -736,9 +807,7 @@ private fun BusinessProfileDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
-                Text("Batal")
-            }
+            OutlinedButton(onClick = onDismiss) { Text("Batal") }
         }
     )
 }

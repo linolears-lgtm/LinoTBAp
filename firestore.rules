@@ -40,6 +40,25 @@ service cloud.firestore {
         (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 160)) &&
         (!('businessPhone' in data) || (data.businessPhone is string && data.businessPhone.size() <= 30)) &&
         (!('appsScriptUrl' in data) || (data.appsScriptUrl is string && data.appsScriptUrl.size() <= 300)) &&
+        (!('initialCashBalance' in data) || (data.initialCashBalance is number && data.initialCashBalance >= 0)) &&
+        (!('initialBankBalance' in data) || (data.initialBankBalance is number && data.initialBankBalance >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCommodityConfig(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        data.sackThresholdKg is number &&
+        data.sackThresholdKg > 0 &&
+        data.sackThresholdKg <= 10000 &&
+        data.autoSackTareKg is number &&
+        data.autoSackTareKg >= 0 &&
+        data.autoSackTareKg <= 50 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -69,6 +88,9 @@ service cloud.firestore {
         data.sackCount is int &&
         data.sackCount >= 0 &&
         data.sackCount <= 600 &&
+        (!('gridCapacity' in data) || (data.gridCapacity is int && data.gridCapacity in [10, 300])) &&
+        (!('sackTarePerSackKg' in data) || (data.sackTarePerSackKg is number && data.sackTarePerSackKg >= 0 && data.sackTarePerSackKg <= 50)) &&
+        (!('autoSackDeductionKg' in data) || (data.autoSackDeductionKg is number && data.autoSackDeductionKg >= 0)) &&
         data.deductionType is string &&
         data.deductionType in ['PERCENT', 'KG'] &&
         data.deductionValue is number &&
@@ -81,6 +103,45 @@ service cloud.firestore {
         data.pricePerKg >= 0 &&
         data.totalPrice is number &&
         data.totalPrice >= 0 &&
+        (!('cashPaid' in data) || (data.cashPaid is number && data.cashPaid >= 0)) &&
+        (!('bankPaid' in data) || (data.bankPaid is number && data.bankPaid >= 0)) &&
+        (!('unpaidAmount' in data) || (data.unpaidAmount is number && data.unpaidAmount >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSalesTransaction(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.saleDateMillis is int &&
+        data.saleDateMillis >= 0 &&
+        data.buyerName is string &&
+        data.buyerName.size() >= 1 &&
+        data.buyerName.size() <= 100 &&
+        data.commodityName is string &&
+        data.commodityName.size() >= 1 &&
+        data.commodityName.size() <= 80 &&
+        data.stockSoldKg is number &&
+        data.stockSoldKg > 0 &&
+        data.actualSoldKg is number &&
+        data.actualSoldKg > 0 &&
+        data.varianceKg is number &&
+        data.sellPricePerKg is number &&
+        data.sellPricePerKg >= 0 &&
+        data.totalRevenue is number &&
+        data.totalRevenue >= 0 &&
+        data.fifoCostTotal is number &&
+        data.fifoCostTotal >= 0 &&
+        data.fifoBreakdownSummary is string &&
+        data.fifoBreakdownSummary.size() <= 1000 &&
+        data.profitAmount is number &&
+        data.cashReceived is number &&
+        data.cashReceived >= 0 &&
+        data.bankReceived is number &&
+        data.bankReceived >= 0 &&
+        data.unpaidAmount is number &&
+        data.unpaidAmount >= 0 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -90,7 +151,7 @@ service cloud.firestore {
         data.userId == userId &&
         data.userId == request.auth.uid &&
         data.entryType is string &&
-        data.entryType in ['SELLER', 'COMMODITY'] &&
+        data.entryType in ['SELLER', 'BUYER', 'COMMODITY'] &&
         data.name is string &&
         data.name.size() >= 1 &&
         data.name.size() <= 100 &&
@@ -111,6 +172,8 @@ service cloud.firestore {
           'businessAddress',
           'businessPhone',
           'appsScriptUrl',
+          'initialCashBalance',
+          'initialBankBalance',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -126,10 +189,51 @@ service cloud.firestore {
           'businessAddress',
           'businessPhone',
           'appsScriptUrl',
+          'initialCashBalance',
+          'initialBankBalance',
           'updatedAt'
         ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /commodities/{commodityId} {
+        allow get: if isOwner(userId) && isValidId(commodityId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(commodityId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'name',
+            'sackThresholdKg',
+            'autoSackTareKg',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'name',
+            'sackThresholdKg',
+            'autoSackTareKg',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidCommodityConfig(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(commodityId) &&
+          isValidCommodityConfig(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'sackThresholdKg',
+            'autoSackTareKg',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(commodityId);
+      }
 
       match /transactions/{transactionId} {
         allow get: if isOwner(userId) && isValidId(transactionId);
@@ -164,12 +268,18 @@ service cloud.firestore {
             'weightCellIndices',
             'grossWeightKg',
             'sackCount',
+            'gridCapacity',
+            'sackTarePerSackKg',
+            'autoSackDeductionKg',
             'deductionType',
             'deductionValue',
             'deductionKg',
             'netWeightKg',
             'pricePerKg',
             'totalPrice',
+            'cashPaid',
+            'bankPaid',
+            'unpaidAmount',
             'createdAt',
             'updatedAt'
           ]) &&
@@ -188,16 +298,94 @@ service cloud.firestore {
             'weightCellIndices',
             'grossWeightKg',
             'sackCount',
+            'gridCapacity',
+            'sackTarePerSackKg',
+            'autoSackDeductionKg',
             'deductionType',
             'deductionValue',
             'deductionKg',
             'netWeightKg',
             'pricePerKg',
             'totalPrice',
+            'cashPaid',
+            'bankPaid',
+            'unpaidAmount',
             'updatedAt'
           ]);
 
         allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /sales/{saleId} {
+        allow get: if isOwner(userId) && isValidId(saleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(saleId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'saleDateMillis',
+            'buyerName',
+            'commodityName',
+            'stockSoldKg',
+            'actualSoldKg',
+            'varianceKg',
+            'sellPricePerKg',
+            'totalRevenue',
+            'fifoCostTotal',
+            'fifoBreakdownSummary',
+            'profitAmount',
+            'cashReceived',
+            'bankReceived',
+            'unpaidAmount',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'saleDateMillis',
+            'buyerName',
+            'commodityName',
+            'stockSoldKg',
+            'actualSoldKg',
+            'varianceKg',
+            'sellPricePerKg',
+            'totalRevenue',
+            'fifoCostTotal',
+            'fifoBreakdownSummary',
+            'profitAmount',
+            'cashReceived',
+            'bankReceived',
+            'unpaidAmount',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidSalesTransaction(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(saleId) &&
+          isValidSalesTransaction(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'saleDateMillis',
+            'buyerName',
+            'commodityName',
+            'stockSoldKg',
+            'actualSoldKg',
+            'varianceKg',
+            'sellPricePerKg',
+            'totalRevenue',
+            'fifoCostTotal',
+            'fifoBreakdownSummary',
+            'profitAmount',
+            'cashReceived',
+            'bankReceived',
+            'unpaidAmount',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(saleId);
       }
 
       match /catalog/{entryId} {

@@ -1,39 +1,50 @@
 package com.example.domain
 
+import com.example.data.model.CommodityConfig
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 object CommodityRules {
-    val defaultCommodities: List<String> = listOf(
-        "Cengkeh",
-        "Tangkai Cengkeh",
-        "Kopra",
-        "Coklat",
-        "Pala",
-        "Bunga Pala",
-        "Daging Pala",
-        "Kupas Botak",
-        "Kupas Babi",
-        "Arang",
-        "Merica",
-        "Kopi",
-        "Lainnya"
+    val defaultCommodityConfigs: List<CommodityConfig> = listOf(
+        CommodityConfig(id = "default_cengkeh", name = "Cengkeh", sackThresholdKg = 80.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_tangkai_cengkeh", name = "Tangkai Cengkeh", sackThresholdKg = 50.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_kopra", name = "Kopra", sackThresholdKg = 90.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_coklat", name = "Coklat", sackThresholdKg = 90.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_pala", name = "Pala", sackThresholdKg = 80.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_bunga_pala", name = "Bunga Pala", sackThresholdKg = 30.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_daging_pala", name = "Daging Pala", sackThresholdKg = 40.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_kupas_botak", name = "Kupas Botak", sackThresholdKg = 40.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_kupas_babi", name = "Kupas Babi", sackThresholdKg = 40.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_arang", name = "Arang", sackThresholdKg = 60.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_merica", name = "Merica", sackThresholdKg = 90.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_kopi", name = "Kopi", sackThresholdKg = 80.0, autoSackTareKg = 0.0),
+        CommodityConfig(id = "default_lainnya", name = "Lainnya", sackThresholdKg = 90.0, autoSackTareKg = 0.0)
     )
 
-    /**
-     * Batas berat per 1 karung sesuai ketentuan komoditas:
-     * - Bunga Pala: 30 kg
-     * - Daging Pala, Kupas Botak, Kupas Babi: 40 kg
-     * - Tangkai Cengkeh: 50 kg
-     * - Arang: 60 kg
-     * - Cengkeh, Pala, Kopi: 80 kg
-     * - Kopra, Coklat, Merica, dan barang lainnya: 90 kg
-     */
-    fun sackThresholdKg(commodityName: String): Double {
+    val defaultCommodities: List<String> = defaultCommodityConfigs.map { it.name }
+
+    fun resolveConfig(
+        commodityName: String,
+        configs: List<CommodityConfig>
+    ): CommodityConfig? {
+        val target = commodityName.trim().lowercase(Locale("id", "ID"))
+        if (target.isEmpty()) return null
+        return configs.firstOrNull { it.name.trim().lowercase(Locale("id", "ID")) == target }
+    }
+
+    fun sackThresholdKg(
+        commodityName: String,
+        configs: List<CommodityConfig> = defaultCommodityConfigs
+    ): Double {
+        val configured = resolveConfig(commodityName, configs)
+        if (configured != null && configured.sackThresholdKg > 0.0) {
+            return configured.sackThresholdKg
+        }
         return when (commodityName.trim().lowercase(Locale("id", "ID"))) {
             "bunga pala" -> 30.0
             "daging pala", "kupas botak", "kupas babi" -> 40.0
@@ -45,20 +56,21 @@ object CommodityRules {
         }
     }
 
-    /**
-     * Menghitung jumlah karung dari satu kotak timbangan:
-     * - <= 0.0 -> 0 karung
-     * - > 0.0 s.d. <= batas -> 1 karung
-     * - > batas -> 2 karung
-     */
-    fun sacksForSingleWeight(weightKg: Double, commodityName: String): Int {
+    fun autoSackTareKg(
+        commodityName: String,
+        configs: List<CommodityConfig> = emptyList()
+    ): Double {
+        return resolveConfig(commodityName, configs)?.autoSackTareKg?.coerceAtLeast(0.0) ?: 0.0
+    }
+
+    fun sacksForSingleWeight(weightKg: Double, thresholdKg: Double): Int {
         if (weightKg <= 0.0) return 0
-        val limit = sackThresholdKg(commodityName)
+        val limit = if (thresholdKg > 0.0) thresholdKg else 90.0
         return if (weightKg > limit) 2 else 1
     }
 
-    fun calculateTotalSacks(weights: List<Double>, commodityName: String): Int {
-        return weights.sumOf { sacksForSingleWeight(it, commodityName) }
+    fun calculateTotalSacks(weights: List<Double>, thresholdKg: Double): Int {
+        return weights.sumOf { sacksForSingleWeight(it, thresholdKg) }
     }
 
     fun parseDecimalInput(raw: String): Double {
@@ -67,7 +79,7 @@ object CommodityRules {
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
 
-    fun sanitizeDecimalString(raw: String): String {
+    fun sanitizeDecimalString(raw: String, maxLength: Int = 12): String {
         val normalized = raw.replace(',', '.')
         val sb = StringBuilder()
         var hasDot = false
@@ -81,7 +93,7 @@ object CommodityRules {
                 }
             }
         }
-        return sb.toString().take(8)
+        return sb.toString().take(maxLength)
     }
 }
 
@@ -96,9 +108,25 @@ object Formatters {
 
     fun formatKg(value: Double): String = "${weightFormat.format(value)} kg"
 
+    fun formatSignedKg(value: Double): String {
+        val prefix = when {
+            value > 0.0001 -> "+"
+            value < -0.0001 -> "-"
+            else -> ""
+        }
+        return "$prefix${weightFormat.format(abs(value))} kg"
+    }
+
     fun formatWeightPlain(value: Double): String = weightFormat.format(value)
 
-    fun formatRupiah(value: Double): String = "Rp ${rupiahFormat.format(value.roundToLong())}"
+    fun formatRupiah(value: Double): String {
+        val rounded = value.roundToLong()
+        return if (rounded < 0L) {
+            "-Rp ${rupiahFormat.format(abs(rounded))}"
+        } else {
+            "Rp ${rupiahFormat.format(rounded)}"
+        }
+    }
 
     fun formatDateTime(epochMillis: Long): String {
         val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", indonesianLocale)
@@ -110,8 +138,12 @@ object Formatters {
         return sdf.format(Date(epochMillis))
     }
 
-    fun formatDateLong(epochMillis: Long): String {
-        val sdf = SimpleDateFormat("dd MMM yyyy", indonesianLocale)
-        return sdf.format(Date(epochMillis))
+    fun formatMonthYear(monthZeroBased: Int, year: Int): String {
+        val months = listOf(
+            "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+            "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+        )
+        val label = months.getOrElse(monthZeroBased.coerceIn(0, 11)) { "Jan" }
+        return "$label $year"
     }
 }

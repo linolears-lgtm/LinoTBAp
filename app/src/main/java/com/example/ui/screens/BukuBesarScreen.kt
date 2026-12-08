@@ -39,15 +39,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +68,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.UiState
+import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
+import com.example.ui.screens.ledger.LedgerFinanceTab
+import com.example.ui.screens.ledger.LedgerProfitTab
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 import java.util.Calendar
@@ -84,6 +93,21 @@ fun BukuBesarScreen(
     onNavigateBack: () -> Unit
 ) {
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
+    val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
+    val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
+    val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
+    val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusBanner) {
+        val msg = statusBanner ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        appViewModel.clearStatusBanner()
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabTitles = listOf("Pembelian & Stok", "Keuangan", "Keuntungan")
 
     var selectedSeller by remember { mutableStateOf<String?>(null) }
     var selectedCommodity by remember { mutableStateOf<String?>(null) }
@@ -94,8 +118,10 @@ fun BukuBesarScreen(
     val allTransactions = remember(transactionsState) {
         (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
     }
+    val allSales = remember(salesState) {
+        (salesState as? UiState.Success)?.data?.map { it.sale }.orEmpty()
+    }
 
-    // Dynamic options populated strictly from saved transactions (NO "Semua" option)
     val sellerOptions = remember(allTransactions) {
         allTransactions
             .map { it.sellerName.trim() }
@@ -152,38 +178,60 @@ fun BukuBesarScreen(
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Buku Besar",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "${filteredTransactions.size} transaksi terhitung",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("buku_besar_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Buku Besar & Keuangan",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "${allTransactions.size} beli • ${allSales.size} jual",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("buku_besar_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali"
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+                PrimaryTabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    tabTitles.forEachIndexed { idx, title ->
+                        Tab(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            text = {
+                                Text(
+                                    text = title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.testTag("buku_besar_tab_$idx")
+                        )
+                    }
+                }
+            }
         }
     ) { innerPadding ->
         Box(
@@ -192,281 +240,56 @@ fun BukuBesarScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
-            when (val state = transactionsState) {
-                UiState.Loading -> {
+            when {
+                transactionsState is UiState.Loading && salesState is UiState.Loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
 
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                selectedTab == 1 -> {
+                    LedgerFinanceTab(
+                        summary = financialSummary,
+                        purchases = allTransactions,
+                        sales = allSales,
+                        onSaveInitialBalances = { cash, bank ->
+                            appViewModel.saveInitialBalances(cash, bank)
+                        }
+                    )
                 }
 
-                is UiState.Success -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 680.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Filter Card
-                        item {
-                            Surface(
-                                shape = MaterialTheme.shapes.large,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant,
-                                        MaterialTheme.shapes.large
-                                    )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "FILTER DINAMIS BUKU BESAR",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                selectedTab == 2 -> {
+                    LedgerProfitTab(
+                        sales = allSales,
+                        availableCommodities = savedCommodities
+                    )
+                }
 
-                                    // Dynamic Seller Dropdown + X reset icon beside it
-                                    DynamicFilterDropdownRow(
-                                        label = "Nama Penjual",
-                                        placeholder = "Pilih penjual tersimpan",
-                                        selectedValue = selectedSeller,
-                                        options = sellerOptions,
-                                        onSelect = { selectedSeller = it },
-                                        onClear = { selectedSeller = null },
-                                        testTagPrefix = "filter_seller"
-                                    )
-
-                                    // Dynamic Commodity Dropdown + X reset icon beside it
-                                    DynamicFilterDropdownRow(
-                                        label = "Jenis Barang",
-                                        placeholder = "Pilih barang tersimpan",
-                                        selectedValue = selectedCommodity,
-                                        options = commodityOptions,
-                                        onSelect = { selectedCommodity = it },
-                                        onClear = { selectedCommodity = null },
-                                        testTagPrefix = "filter_commodity"
-                                    )
-
-                                    // Date Range Picker Button + X reset icon beside it
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { showDateRangeDialog = true },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(50.dp)
-                                                .testTag("filter_date_range_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.DateRange,
-                                                contentDescription = "Pilih Rentang Tanggal",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = if (dateRangeStartMillis != null && dateRangeEndMillis != null) {
-                                                    "${Formatters.formatDateShort(dateRangeStartMillis!!)} – ${Formatters.formatDateShort(dateRangeEndMillis!!)}"
-                                                } else if (dateRangeStartMillis != null) {
-                                                    "Mulai ${Formatters.formatDateShort(dateRangeStartMillis!!)}"
-                                                } else {
-                                                    "Filter Rentang Tanggal"
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        if (dateRangeStartMillis != null || dateRangeEndMillis != null) {
-                                            IconButton(
-                                                onClick = {
-                                                    dateRangeStartMillis = null
-                                                    dateRangeEndMillis = null
-                                                },
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .testTag("clear_date_range_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Close,
-                                                    contentDescription = "Hapus Filter Tanggal",
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                else -> {
+                    PurchasesAndStockTab(
+                        allTransactionsEmpty = allTransactions.isEmpty(),
+                        sellerOptions = sellerOptions,
+                        commodityOptions = commodityOptions,
+                        selectedSeller = selectedSeller,
+                        selectedCommodity = selectedCommodity,
+                        dateRangeStartMillis = dateRangeStartMillis,
+                        dateRangeEndMillis = dateRangeEndMillis,
+                        totalBrutoKg = totalBrutoKg,
+                        totalNettoKg = totalNettoKg,
+                        totalKarung = totalKarung,
+                        totalNilaiRp = totalNilaiRp,
+                        breakdowns = breakdowns,
+                        commodityStocks = commodityStocks,
+                        onSelectSeller = { selectedSeller = it },
+                        onClearSeller = { selectedSeller = null },
+                        onSelectCommodity = { selectedCommodity = it },
+                        onClearCommodity = { selectedCommodity = null },
+                        onOpenDateRange = { showDateRangeDialog = true },
+                        onClearDateRange = {
+                            dateRangeStartMillis = null
+                            dateRangeEndMillis = null
                         }
-
-                        // 4 Accumulated Summary Cards
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    LedgerMetricCard(
-                                        title = "Total Berat Bruto",
-                                        value = Formatters.formatKg(totalBrutoKg),
-                                        icon = Icons.Filled.Scale,
-                                        accent = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        tag = "metric_total_bruto"
-                                    )
-                                    LedgerMetricCard(
-                                        title = "Total Berat Netto",
-                                        value = Formatters.formatKg(totalNettoKg),
-                                        icon = Icons.Filled.TrendingUp,
-                                        accent = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.weight(1f),
-                                        tag = "metric_total_netto"
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    LedgerMetricCard(
-                                        title = "Total Karung",
-                                        value = "$totalKarung karung",
-                                        icon = Icons.Filled.Inventory2,
-                                        accent = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.weight(1f),
-                                        tag = "metric_total_karung"
-                                    )
-                                    LedgerMetricCard(
-                                        title = "Total Nilai Transaksi",
-                                        value = Formatters.formatRupiah(totalNilaiRp),
-                                        icon = Icons.Filled.AccountBalanceWallet,
-                                        accent = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.weight(1f),
-                                        tag = "metric_total_nilai"
-                                    )
-                                }
-                            }
-                        }
-
-                        // Breakdown by Commodity Section
-                        item {
-                            Text(
-                                text = "REKAP PER JENIS BARANG",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-
-                        if (breakdowns.isEmpty()) {
-                            item {
-                                Surface(
-                                    shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(24.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.AccountBalanceWallet,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                        Text(
-                                            text = if (allTransactions.isEmpty()) {
-                                                "Belum ada data Buku Besar"
-                                            } else {
-                                                "Tidak ada transaksi sesuai filter"
-                                            },
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Text(
-                                            text = if (allTransactions.isEmpty()) {
-                                                "Simpan transaksi di menu Nota Timbang untuk melihat akumulasi otomatis di sini."
-                                            } else {
-                                                "Tekan tombol silang (X) di samping filter untuk melonggarkan pencarian."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            items(breakdowns, key = { it.commodityName }) { row ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outlineVariant,
-                                            MaterialTheme.shapes.medium
-                                        )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = row.commodityName,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = "${row.txCount} nota • Bruto ${Formatters.formatKg(row.totalGrossKg)} • ${row.totalSacks} krg",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = Formatters.formatRupiah(row.totalValueRp),
-                                                style = TabularNumericStyle.copy(fontSize = 14.sp),
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = "Netto ${Formatters.formatKg(row.totalNetKg)}",
-                                                style = TabularNumericStyle.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -486,14 +309,10 @@ fun BukuBesarScreen(
                         dateRangeEndMillis = rangeState.selectedEndDateMillis ?: rangeState.selectedStartDateMillis
                         showDateRangeDialog = false
                     }
-                ) {
-                    Text("Terapkan", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("Terapkan", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showDateRangeDialog = false }) {
-                    Text("Batal")
-                }
+                TextButton(onClick = { showDateRangeDialog = false }) { Text("Batal") }
             }
         ) {
             DateRangePicker(
@@ -507,6 +326,310 @@ fun BukuBesarScreen(
                 },
                 modifier = Modifier.height(460.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun PurchasesAndStockTab(
+    allTransactionsEmpty: Boolean,
+    sellerOptions: List<String>,
+    commodityOptions: List<String>,
+    selectedSeller: String?,
+    selectedCommodity: String?,
+    dateRangeStartMillis: Long?,
+    dateRangeEndMillis: Long?,
+    totalBrutoKg: Double,
+    totalNettoKg: Double,
+    totalKarung: Long,
+    totalNilaiRp: Double,
+    breakdowns: List<CommodityBreakdown>,
+    commodityStocks: List<CommodityStockSummary>,
+    onSelectSeller: (String) -> Unit,
+    onClearSeller: () -> Unit,
+    onSelectCommodity: (String) -> Unit,
+    onClearCommodity: () -> Unit,
+    onOpenDateRange: () -> Unit,
+    onClearDateRange: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 680.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "FILTER DINAMIS PEMBELIAN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    DynamicFilterDropdownRow(
+                        label = "Nama Penjual",
+                        placeholder = "Pilih penjual tersimpan",
+                        selectedValue = selectedSeller,
+                        options = sellerOptions,
+                        onSelect = onSelectSeller,
+                        onClear = onClearSeller,
+                        testTagPrefix = "filter_seller"
+                    )
+
+                    DynamicFilterDropdownRow(
+                        label = "Jenis Barang",
+                        placeholder = "Pilih barang tersimpan",
+                        selectedValue = selectedCommodity,
+                        options = commodityOptions,
+                        onSelect = onSelectCommodity,
+                        onClear = onClearCommodity,
+                        testTagPrefix = "filter_commodity"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenDateRange,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("filter_date_range_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DateRange,
+                                contentDescription = "Pilih Rentang Tanggal",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (dateRangeStartMillis != null && dateRangeEndMillis != null) {
+                                    "${Formatters.formatDateShort(dateRangeStartMillis)} – ${Formatters.formatDateShort(dateRangeEndMillis)}"
+                                } else if (dateRangeStartMillis != null) {
+                                    "Mulai ${Formatters.formatDateShort(dateRangeStartMillis)}"
+                                } else {
+                                    "Filter Rentang Tanggal"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (dateRangeStartMillis != null || dateRangeEndMillis != null) {
+                            IconButton(
+                                onClick = onClearDateRange,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("clear_date_range_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Hapus Filter Tanggal",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LedgerMetricCard(
+                        title = "Total Berat Bruto",
+                        value = Formatters.formatKg(totalBrutoKg),
+                        icon = Icons.Filled.Scale,
+                        accent = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        tag = "metric_total_bruto"
+                    )
+                    LedgerMetricCard(
+                        title = "Total Berat Netto",
+                        value = Formatters.formatKg(totalNettoKg),
+                        icon = Icons.Filled.TrendingUp,
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        tag = "metric_total_netto"
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LedgerMetricCard(
+                        title = "Total Karung",
+                        value = "$totalKarung karung",
+                        icon = Icons.Filled.Inventory2,
+                        accent = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.weight(1f),
+                        tag = "metric_total_karung"
+                    )
+                    LedgerMetricCard(
+                        title = "Total Nilai Beli",
+                        value = Formatters.formatRupiah(totalNilaiRp),
+                        icon = Icons.Filled.AccountBalanceWallet,
+                        accent = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        tag = "metric_total_nilai"
+                    )
+                }
+            }
+        }
+
+        // Live FIFO Inventory Remaining Stock
+        if (commodityStocks.isNotEmpty()) {
+            item {
+                Text(
+                    text = "SISA STOK FIFO & AKUMULASI SELISIH",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            items(commodityStocks, key = { "stock_${it.commodityName}" }) { stock ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stock.commodityName,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Beli ${Formatters.formatKg(stock.totalPurchasedKg)} • Jual Stok ${Formatters.formatKg(stock.totalStockSoldKg)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (kotlin.math.abs(stock.totalVarianceKg) > 0.0001) {
+                                Text(
+                                    text = "Selisih tercatat: ${Formatters.formatSignedKg(stock.totalVarianceKg)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (stock.totalVarianceKg < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Sisa ${Formatters.formatKg(stock.remainingStockKg)}",
+                                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = Formatters.formatRupiah(stock.inventoryValueRp),
+                                style = TabularNumericStyle.copy(fontSize = 12.sp),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "REKAP PEMBELIAN PER JENIS BARANG",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        if (breakdowns.isEmpty()) {
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text(
+                            text = if (allTransactionsEmpty) "Belum ada data Buku Besar" else "Tidak ada transaksi sesuai filter",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                }
+            }
+        } else {
+            items(breakdowns, key = { "bd_${it.commodityName}" }) { row ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.commodityName,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "${row.txCount} nota • Bruto ${Formatters.formatKg(row.totalGrossKg)} • ${row.totalSacks} krg",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = Formatters.formatRupiah(row.totalValueRp),
+                                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Netto ${Formatters.formatKg(row.totalNetKg)}",
+                                style = TabularNumericStyle.copy(fontSize = 12.sp),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.data.model.BusinessProfile
 import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
+import com.example.data.model.CommodityConfig
+import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.WeighingTransaction
 import com.google.firebase.Firebase
@@ -105,6 +108,8 @@ class NotaRepository(
                     "businessAddress" to cleanAddress,
                     "businessPhone" to cleanPhone,
                     "appsScriptUrl" to cleanUrl,
+                    "initialCashBalance" to (existingProfile?.initialCashBalance ?: 0.0).coerceAtLeast(0.0),
+                    "initialBankBalance" to (existingProfile?.initialBankBalance ?: 0.0).coerceAtLeast(0.0),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -115,6 +120,232 @@ class NotaRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveInitialBalances(
+        initialCashBalance: Double,
+        initialBankBalance: Double,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val cleanCash = initialCashBalance.coerceAtLeast(0.0)
+            val cleanBank = initialBankBalance.coerceAtLeast(0.0)
+
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+
+            val exists = existingProfile?.createdAt != null
+            val task = if (exists) {
+                docRef.update(
+                    mapOf(
+                        "initialCashBalance" to cleanCash,
+                        "initialBankBalance" to cleanBank,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "businessName" to (existingProfile?.businessName?.take(80).orEmpty()
+                        .ifBlank { "UD. Nota Timbang Hasil Bumi" }),
+                    "businessAddress" to existingProfile?.businessAddress?.take(160).orEmpty(),
+                    "businessPhone" to existingProfile?.businessPhone?.take(30).orEmpty(),
+                    "appsScriptUrl" to existingProfile?.appsScriptUrl?.take(300).orEmpty(),
+                    "initialCashBalance" to cleanCash,
+                    "initialBankBalance" to cleanBank,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload)
+            }
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCommodities(userId: String): Flow<List<CommodityConfig>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("commodities")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("name", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CommodityConfig::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveCommodityConfig(
+        config: CommodityConfig,
+        seedBatchIfEmpty: List<CommodityConfig>,
+        isOnline: Boolean
+    ): Result<CommodityConfig> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/commodities"
+        return try {
+            val uid = requireUserId()
+            val cleanName = config.name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Nama barang wajib diisi." }
+            require(config.sackThresholdKg > 0.0 && config.sackThresholdKg <= 10000.0) {
+                "Batas berat per karung harus antara 0,1 sampai 10.000 kg."
+            }
+            require(config.autoSackTareKg in 0.0..50.0) {
+                "Potongan karung otomatis harus antara 0 sampai 50 kg."
+            }
+
+            val colRef = db.collection("users").document(uid).collection("commodities")
+            val batch = db.batch()
+
+            // When user customizes for the first time, materialize the active default items too
+            for (seed in seedBatchIfEmpty) {
+                val seedId = buildCommodityDocId(seed.name)
+                val seedRef = colRef.document(seedId)
+                batch.set(
+                    seedRef,
+                    mapOf(
+                        "userId" to uid,
+                        "name" to seed.name.trim().take(80),
+                        "sackThresholdKg" to seed.sackThresholdKg,
+                        "autoSackTareKg" to seed.autoSackTareKg.coerceIn(0.0, 50.0),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val isExistingDoc = config.id.isNotBlank() && !config.id.startsWith("default_") && config.createdAt != null
+            val targetDocId = when {
+                isExistingDoc -> config.id
+                config.id.startsWith("default_") -> buildCommodityDocId(config.id.removePrefix("default_"))
+                else -> colRef.document().id
+            }
+            val docRef = colRef.document(targetDocId)
+            docPath = docRef.path
+
+            if (isExistingDoc) {
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "name" to cleanName,
+                        "sackThresholdKg" to config.sackThresholdKg,
+                        "autoSackTareKg" to config.autoSackTareKg,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "sackThresholdKg" to config.sackThresholdKg,
+                        "autoSackTareKg" to config.autoSackTareKg,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val commitTask = batch.commit()
+            if (isOnline) {
+                commitTask.await()
+            } else {
+                commitTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+
+            Result.success(
+                config.copy(
+                    id = targetDocId,
+                    userId = uid,
+                    name = cleanName
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCommodityConfig(
+        commodityId: String,
+        seedRemainingIfEmpty: List<CommodityConfig>,
+        isOnline: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/commodities/$commodityId"
+        return try {
+            val uid = requireUserId()
+            val colRef = db.collection("users").document(uid).collection("commodities")
+            val batch = db.batch()
+
+            if (seedRemainingIfEmpty.isNotEmpty()) {
+                for (seed in seedRemainingIfEmpty) {
+                    val seedId = buildCommodityDocId(seed.name)
+                    batch.set(
+                        colRef.document(seedId),
+                        mapOf(
+                            "userId" to uid,
+                            "name" to seed.name.trim().take(80),
+                            "sackThresholdKg" to seed.sackThresholdKg,
+                            "autoSackTareKg" to seed.autoSackTareKg.coerceIn(0.0, 50.0),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            } else if (commodityId.isNotBlank() && !commodityId.startsWith("default_")) {
+                val docRef = colRef.document(commodityId)
+                docPath = docRef.path
+                batch.delete(docRef)
+            }
+
+            val commitTask = batch.commit()
+            if (isOnline) {
+                commitTask.await()
+            } else {
+                commitTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -139,6 +370,40 @@ class NotaRepository(
                         ) ?: return@mapNotNull null
                         SyncedTransaction(
                             transaction = item,
+                            pendingSync = doc.metadata.hasPendingWrites()
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeSales(userId: String): Flow<List<SyncedSale>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("sales")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("saleDateMillis", Query.Direction.DESCENDING)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { querySnapshot ->
+                    querySnapshot.documents.mapNotNull { doc ->
+                        val item = doc.toObject(
+                            SalesTransaction::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: return@mapNotNull null
+                        SyncedSale(
+                            sale = item,
                             pendingSync = doc.metadata.hasPendingWrites()
                         )
                     }
@@ -183,12 +448,6 @@ class NotaRepository(
         )
     }
 
-    /**
-     * Saves a weighing transaction into Firestore.
-     * Note: Writes return immediately to local cache offline; to avoid blocking UI when offline,
-     * callers can commit synchronously via Firestore local cache listener and receive the created
-     * transaction model immediately.
-     */
     suspend fun saveTransaction(
         transaction: WeighingTransaction,
         knownSellers: Set<String>,
@@ -200,10 +459,11 @@ class NotaRepository(
             val uid = requireUserId()
             val cleanSeller = transaction.sellerName.trim().take(100)
             val cleanCommodity = transaction.commodityName.trim().take(80)
+            val capacity = if (transaction.gridCapacity == 10L) 10L else 300L
             require(cleanSeller.isNotEmpty()) { "Nama penjual wajib diisi." }
             require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
-            require(transaction.weights.isNotEmpty() && transaction.weights.size <= 300) {
-                "Minimal 1 kotak timbangan (maksimal 300) harus diisi."
+            require(transaction.weights.isNotEmpty() && transaction.weights.size <= capacity.toInt()) {
+                "Minimal 1 kotak timbangan (maksimal $capacity) harus diisi."
             }
             require(transaction.weightCellIndices.size == transaction.weights.size) {
                 "Data indeks kotak tidak cocok."
@@ -220,19 +480,24 @@ class NotaRepository(
                 "commodityName" to cleanCommodity,
                 "weights" to transaction.weights,
                 "weightCellIndices" to transaction.weightCellIndices,
-                "grossWeightKg" to transaction.grossWeightKg,
-                "sackCount" to transaction.sackCount,
+                "grossWeightKg" to transaction.grossWeightKg.coerceAtLeast(0.0),
+                "sackCount" to transaction.sackCount.coerceIn(0L, 600L),
+                "gridCapacity" to capacity,
+                "sackTarePerSackKg" to transaction.sackTarePerSackKg.coerceIn(0.0, 50.0),
+                "autoSackDeductionKg" to transaction.autoSackDeductionKg.coerceAtLeast(0.0),
                 "deductionType" to transaction.resolvedDeductionType().name,
-                "deductionValue" to transaction.deductionValue,
-                "deductionKg" to transaction.deductionKg,
-                "netWeightKg" to transaction.netWeightKg,
-                "pricePerKg" to transaction.pricePerKg,
-                "totalPrice" to transaction.totalPrice,
+                "deductionValue" to transaction.deductionValue.coerceAtLeast(0.0),
+                "deductionKg" to transaction.deductionKg.coerceAtLeast(0.0),
+                "netWeightKg" to transaction.netWeightKg.coerceAtLeast(0.0),
+                "pricePerKg" to transaction.pricePerKg.coerceAtLeast(0.0),
+                "totalPrice" to transaction.totalPrice.coerceAtLeast(0.0),
+                "cashPaid" to transaction.cashPaid.coerceAtLeast(0.0),
+                "bankPaid" to transaction.bankPaid.coerceAtLeast(0.0),
+                "unpaidAmount" to transaction.unpaidAmount.coerceAtLeast(0.0),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            // Queue catalog additions for new seller / custom commodity
             val batch = db.batch()
             batch.set(docRef, payload)
 
@@ -274,8 +539,6 @@ class NotaRepository(
             if (isOnline) {
                 commitTask.await()
             } else {
-                // Offline-first: Firestore commits to local persistent cache immediately
-                // while server ACK completes automatically once connectivity returns.
                 commitTask.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.CREATE, docPath)
                 }
@@ -285,7 +548,8 @@ class NotaRepository(
                 id = docRef.id,
                 userId = uid,
                 sellerName = cleanSeller,
-                commodityName = cleanCommodity
+                commodityName = cleanCommodity,
+                gridCapacity = capacity
             )
             Result.success(savedModel)
         } catch (e: CancellationException) {
@@ -321,8 +585,121 @@ class NotaRepository(
         }
     }
 
+    suspend fun saveSale(
+        sale: SalesTransaction,
+        knownBuyers: Set<String>,
+        isOnline: Boolean
+    ): Result<SalesTransaction> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sales"
+        return try {
+            val uid = requireUserId()
+            val cleanBuyer = sale.buyerName.trim().take(100)
+            val cleanCommodity = sale.commodityName.trim().take(80)
+            require(cleanBuyer.isNotEmpty()) { "Nama pembeli wajib diisi." }
+            require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
+            require(sale.stockSoldKg > 0.0) { "Jumlah Jual Stok harus lebih dari 0 kg." }
+            require(sale.actualSoldKg > 0.0) { "Berat Jual Asli harus lebih dari 0 kg." }
+
+            val salesCol = db.collection("users").document(uid).collection("sales")
+            val docRef = salesCol.document()
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "saleDateMillis" to sale.saleDateMillis,
+                "buyerName" to cleanBuyer,
+                "commodityName" to cleanCommodity,
+                "stockSoldKg" to sale.stockSoldKg,
+                "actualSoldKg" to sale.actualSoldKg,
+                "varianceKg" to sale.varianceKg,
+                "sellPricePerKg" to sale.sellPricePerKg.coerceAtLeast(0.0),
+                "totalRevenue" to sale.totalRevenue.coerceAtLeast(0.0),
+                "fifoCostTotal" to sale.fifoCostTotal.coerceAtLeast(0.0),
+                "fifoBreakdownSummary" to sale.fifoBreakdownSummary.take(1000),
+                "profitAmount" to sale.profitAmount,
+                "cashReceived" to sale.cashReceived.coerceAtLeast(0.0),
+                "bankReceived" to sale.bankReceived.coerceAtLeast(0.0),
+                "unpaidAmount" to sale.unpaidAmount.coerceAtLeast(0.0),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.set(docRef, payload)
+
+            val buyerKey = cleanBuyer.lowercase(Locale("id", "ID"))
+            if (buyerKey !in knownBuyers) {
+                val buyerDocId = buildCatalogDocId(CatalogType.BUYER, cleanBuyer)
+                val buyerRef = db.collection("users").document(uid)
+                    .collection("catalog").document(buyerDocId)
+                batch.set(
+                    buyerRef,
+                    mapOf(
+                        "userId" to uid,
+                        "entryType" to CatalogType.BUYER.name,
+                        "name" to cleanBuyer,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val commitTask = batch.commit()
+            if (isOnline) {
+                commitTask.await()
+            } else {
+                commitTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.CREATE, docPath)
+                }
+            }
+
+            Result.success(
+                sale.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    buyerName = cleanBuyer,
+                    commodityName = cleanCommodity
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSale(saleId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sales/$saleId"
+        return try {
+            val uid = requireUserId()
+            require(saleId.isNotBlank()) { "ID penjualan tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("sales").document(saleId)
+            docPath = docRef.path
+            val deleteTask = docRef.delete()
+            if (isOnline) {
+                deleteTask.await()
+            } else {
+                deleteTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun buildCatalogDocId(type: CatalogType, rawName: String): String {
-        val prefix = if (type == CatalogType.SELLER) "seller_" else "commodity_"
+        val prefix = when (type) {
+            CatalogType.SELLER -> "seller_"
+            CatalogType.BUYER -> "buyer_"
+            CatalogType.COMMODITY -> "commodity_"
+        }
         val slug = rawName.trim()
             .lowercase(Locale("id", "ID"))
             .replace(Regex("[^a-z0-9]+"), "_")
@@ -331,5 +708,16 @@ class NotaRepository(
             .ifEmpty { "item" }
         val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
         return "${prefix}${slug}_${hash}".take(120)
+    }
+
+    private fun buildCommodityDocId(rawName: String): String {
+        val slug = rawName.trim()
+            .lowercase(Locale("id", "ID"))
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(64)
+            .ifEmpty { "barang" }
+        val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
+        return "cmd_${slug}_${hash}".take(120)
     }
 }

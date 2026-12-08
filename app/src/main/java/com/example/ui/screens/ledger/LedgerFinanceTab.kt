@@ -1,0 +1,530 @@
+package com.example.ui.screens.ledger
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.SalesTransaction
+import com.example.data.model.WeighingTransaction
+import com.example.domain.CommodityRules
+import com.example.domain.Formatters
+import com.example.ui.theme.TabularNumericStyle
+import com.example.viewmodel.FinancialSummary
+import java.util.Locale
+import kotlin.math.roundToLong
+
+private data class CustomerFinanceRow(
+    val customerName: String,
+    val txCount: Int,
+    val totalValue: Double,
+    val cashAmount: Double,
+    val bankAmount: Double,
+    val unpaidAmount: Double
+)
+
+@Composable
+fun LedgerFinanceTab(
+    summary: FinancialSummary,
+    purchases: List<WeighingTransaction>,
+    sales: List<SalesTransaction>,
+    onSaveInitialBalances: (Double, Double) -> Unit
+) {
+    var showInitialBalanceDialog by remember { mutableStateOf(false) }
+
+    val sellerRows = remember(purchases) {
+        purchases
+            .groupBy { it.sellerName.trim().lowercase(Locale("id", "ID")) }
+            .values
+            .mapNotNull { list ->
+                val display = list.firstOrNull()?.sellerName?.trim().orEmpty()
+                if (display.isEmpty()) return@mapNotNull null
+                CustomerFinanceRow(
+                    customerName = display,
+                    txCount = list.size,
+                    totalValue = list.sumOf { it.totalPrice },
+                    cashAmount = list.sumOf { it.cashPaid },
+                    bankAmount = list.sumOf { it.bankPaid },
+                    unpaidAmount = list.sumOf { it.unpaidAmount }
+                )
+            }
+            .sortedWith(compareByDescending<CustomerFinanceRow> { it.unpaidAmount }.thenByDescending { it.totalValue })
+    }
+
+    val buyerRows = remember(sales) {
+        sales
+            .groupBy { it.buyerName.trim().lowercase(Locale("id", "ID")) }
+            .values
+            .mapNotNull { list ->
+                val display = list.firstOrNull()?.buyerName?.trim().orEmpty()
+                if (display.isEmpty()) return@mapNotNull null
+                CustomerFinanceRow(
+                    customerName = display,
+                    txCount = list.size,
+                    totalValue = list.sumOf { it.totalRevenue },
+                    cashAmount = list.sumOf { it.cashReceived },
+                    bankAmount = list.sumOf { it.bankReceived },
+                    unpaidAmount = list.sumOf { it.unpaidAmount }
+                )
+            }
+            .sortedWith(compareByDescending<CustomerFinanceRow> { it.unpaidAmount }.thenByDescending { it.totalValue })
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 680.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Cash & Bank live balances card
+        item(key = "finance_balances_card") {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "SALDO KAS TUNAI & KAS BANK",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        OutlinedButton(
+                            onClick = { showInitialBalanceDialog = true },
+                            modifier = Modifier
+                                .height(40.dp)
+                                .testTag("edit_initial_balances_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Atur Saldo Awal",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Saldo Awal", fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CashBalanceBox(
+                            title = "Kas Tunai",
+                            currentBalance = summary.currentCashBalance,
+                            initialBalance = summary.initialCashBalance,
+                            cashIn = summary.totalCashInSales,
+                            cashOut = summary.totalCashOutPurchases,
+                            icon = Icons.Filled.Payments,
+                            accent = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        CashBalanceBox(
+                            title = "Kas Bank",
+                            currentBalance = summary.currentBankBalance,
+                            initialBalance = summary.initialBankBalance,
+                            cashIn = summary.totalBankInSales,
+                            cashOut = summary.totalBankOutPurchases,
+                            icon = Icons.Filled.AccountBalance,
+                            accent = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DebtSummaryChip(
+                            label = "Sisa Hutang (Ke Penjual)",
+                            amount = summary.totalPayableToSellers,
+                            accent = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DebtSummaryChip(
+                            label = "Sisa Piutang (Dari Pembeli)",
+                            amount = summary.totalReceivableFromBuyers,
+                            accent = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sellers financial ledger
+        item(key = "finance_sellers_header") {
+            Text(
+                text = "KEUANGAN NASABAH PENJUAL (PEMBELIAN)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        if (sellerRows.isEmpty()) {
+            item(key = "finance_sellers_empty") {
+                EmptyFinanceCard("Belum ada transaksi pembelian tercatat.")
+            }
+        } else {
+            items(sellerRows, key = { "seller_${it.customerName}" }) { row ->
+                CustomerFinanceCard(
+                    row = row,
+                    unpaidLabel = "Sisa Hutang",
+                    unpaidAccent = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        // Buyers financial ledger
+        item(key = "finance_buyers_header") {
+            Text(
+                text = "KEUANGAN NASABAH PEMBELI (PENJUALAN)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+
+        if (buyerRows.isEmpty()) {
+            item(key = "finance_buyers_empty") {
+                EmptyFinanceCard("Belum ada transaksi penjualan tercatat.")
+            }
+        } else {
+            items(buyerRows, key = { "buyer_${it.customerName}" }) { row ->
+                CustomerFinanceCard(
+                    row = row,
+                    unpaidLabel = "Sisa Piutang",
+                    unpaidAccent = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+
+        item(key = "finance_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+
+    if (showInitialBalanceDialog) {
+        InitialBalanceDialog(
+            initialCash = summary.initialCashBalance,
+            initialBank = summary.initialBankBalance,
+            onDismiss = { showInitialBalanceDialog = false },
+            onSave = { cash, bank ->
+                onSaveInitialBalances(cash, bank)
+                showInitialBalanceDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CashBalanceBox(
+    title: String,
+    currentBalance: Double,
+    initialBalance: Double,
+    cashIn: Double,
+    cashOut: Double,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = Formatters.formatRupiah(currentBalance),
+                style = TabularNumericStyle.copy(fontSize = 15.sp),
+                color = if (currentBalance < 0.0) MaterialTheme.colorScheme.error else accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Awal: ${Formatters.formatRupiah(initialBalance)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "+${Formatters.formatRupiah(cashIn)} / -${Formatters.formatRupiah(cashOut)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DebtSummaryChip(
+    label: String,
+    amount: Double,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = accent.copy(alpha = 0.12f),
+        modifier = modifier.border(1.dp, accent.copy(alpha = 0.35f), MaterialTheme.shapes.small)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = Formatters.formatRupiah(amount),
+                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomerFinanceCard(
+    row: CustomerFinanceRow,
+    unpaidLabel: String,
+    unpaidAccent: Color
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = row.customerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${row.txCount} transaksi • Total ${Formatters.formatRupiah(row.totalValue)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (row.unpaidAmount > 0.5) {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = unpaidAccent.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "$unpaidLabel: ${Formatters.formatRupiah(row.unpaidAmount)}",
+                            style = TabularNumericStyle.copy(fontSize = 11.sp),
+                            color = unpaidAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    ) {
+                        Text(
+                            text = "Lunas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tunai: ${Formatters.formatRupiah(row.cashAmount)}",
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Bank: ${Formatters.formatRupiah(row.bankAmount)}",
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFinanceCard(message: String) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun InitialBalanceDialog(
+    initialCash: Double,
+    initialBank: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double, Double) -> Unit
+) {
+    var cashInput by remember(initialCash) {
+        mutableStateOf(if (initialCash > 0.0) initialCash.roundToLong().toString() else "")
+    }
+    var bankInput by remember(initialBank) {
+        mutableStateOf(if (initialBank > 0.0) initialBank.roundToLong().toString() else "")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Atur Saldo Kas Awal") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Saldo awal menjadi dasar perhitungan Kas Tunai dan Kas Bank. Setiap pembelian dan penjualan otomatis mengurangi atau menambah saldo.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = cashInput,
+                    onValueChange = { cashInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15) },
+                    label = { Text("Saldo Kas Tunai Awal (Rp)") },
+                    prefix = { Text("Rp ") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("initial_cash_input")
+                )
+                OutlinedTextField(
+                    value = bankInput,
+                    onValueChange = { bankInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15) },
+                    label = { Text("Saldo Kas Bank Awal (Rp)") },
+                    prefix = { Text("Rp ") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("initial_bank_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        CommodityRules.parseDecimalInput(cashInput),
+                        CommodityRules.parseDecimalInput(bankInput)
+                    )
+                },
+                modifier = Modifier.testTag("save_initial_balances_button")
+            ) {
+                Text("Simpan", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}

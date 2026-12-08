@@ -1,0 +1,406 @@
+package com.example.ui.screens.nota
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.CommodityRules
+import com.example.domain.Formatters
+import com.example.ui.theme.TabularNumericStyle
+import com.example.viewmodel.NotaUiState
+
+val VoiceReadyBlue = Color(0xFF0284C7)
+val VoiceStopRed = Color(0xFFDC2626)
+
+@Composable
+fun VoiceAssistantControlBar(
+    isVoiceActive: Boolean,
+    isSystemSpeaking: Boolean,
+    activeVoiceBoxNumber: Int?,
+    statusText: String,
+    onToggleVoice: () -> Unit
+) {
+    val borderColor = when {
+        isSystemSpeaking -> MaterialTheme.colorScheme.secondary
+        isVoiceActive -> VoiceStopRed
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, borderColor, MaterialTheme.shapes.large)
+            .testTag("voice_assistant_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Button(
+                onClick = onToggleVoice,
+                shape = MaterialTheme.shapes.medium,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isVoiceActive) VoiceStopRed else VoiceReadyBlue,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("voice_input_button")
+            ) {
+                Icon(
+                    imageVector = if (isVoiceActive) Icons.Filled.StopCircle else Icons.Filled.Mic,
+                    contentDescription = if (isVoiceActive) "Stop Suara" else "Input Suara",
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isVoiceActive) "Stop Suara" else "Input Suara",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSystemSpeaking) {
+                        Icon(
+                            imageVector = Icons.Filled.RecordVoiceOver,
+                            contentDescription = "Asisten berbicara",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else if (isVoiceActive) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(VoiceStopRed)
+                        )
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = when {
+                            isSystemSpeaking -> MaterialTheme.colorScheme.secondary
+                            isVoiceActive -> Color(0xFFFCA5A5)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("voice_status_text")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = if (isVoiceActive && activeVoiceBoxNumber != null) {
+                        if (isSystemSpeaking) {
+                            "Asisten menjawab • Kotak #$activeVoiceBoxNumber"
+                        } else {
+                            "Aktif di Kotak #$activeVoiceBoxNumber • ucapkan angka / 'hapus'"
+                        }
+                    } else {
+                        "Asisten suara dua arah (id-ID) • sebut angka atau 'hapus'"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isVoiceActive) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun WeighingBlockCard(
+    blockIndex: Int,
+    colsPerBlock: Int,
+    totalCells: Int,
+    cells: List<String>,
+    activeVoiceIndex: Int?,
+    focusRequesters: List<FocusRequester>,
+    onCellValueChange: (Int, String) -> Unit,
+    onMoveToNextCell: (Int) -> Unit
+) {
+    val rowsPerBlock = NotaUiState.ROWS_PER_BLOCK
+    val cellsPerBlock = rowsPerBlock * colsPerBlock
+    val startBox = blockIndex * cellsPerBlock + 1
+    val endBox = (startBox + cellsPerBlock - 1).coerceAtMost(totalCells)
+
+    val colSubtotals = (0 until colsPerBlock).map { col ->
+        var sum = 0.0
+        for (row in 0 until rowsPerBlock) {
+            val cellIdx = blockIndex * cellsPerBlock + col * rowsPerBlock + row
+            if (cellIdx in cells.indices) {
+                sum += CommodityRules.parseDecimalInput(cells[cellIdx])
+            }
+        }
+        sum
+    }
+
+    val isBlockVoiceActive = activeVoiceIndex != null &&
+        activeVoiceIndex / cellsPerBlock == blockIndex
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = if (isBlockVoiceActive) 1.5.dp else 1.dp,
+                color = if (isBlockVoiceActive) {
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+                shape = MaterialTheme.shapes.medium
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val blockHeader = if (totalCells == NotaUiState.CAPACITY_10) {
+                    "NOTA RINGKAS • KOTAK 1–10"
+                } else {
+                    "BLOK ${blockIndex + 1} • KOTAK $startBox–$endBox"
+                }
+                Text(
+                    text = blockHeader,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isBlockVoiceActive) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                val blockTotal = colSubtotals.sum()
+                if (blockTotal > 0.0) {
+                    Text(
+                        text = Formatters.formatKg(blockTotal),
+                        style = TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+
+            // Vertical columns side-by-side so composition & focus order strictly follow:
+            // Nota 10: Col 1 (1..5), Col 2 (6..10)
+            // Nota 300: Col 1 (1..5), Col 2 (6..10), Col 3 (11..15)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (col in 0 until colsPerBlock) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (row in 0 until rowsPerBlock) {
+                            val cellIndex = blockIndex * cellsPerBlock + col * rowsPerBlock + row
+                            if (cellIndex !in cells.indices) continue
+                            WeighingCellInput(
+                                boxNumber = cellIndex + 1,
+                                value = cells[cellIndex],
+                                isActiveVoiceTarget = activeVoiceIndex == cellIndex,
+                                focusRequester = focusRequesters[cellIndex],
+                                isLastCell = cellIndex == totalCells - 1,
+                                onValueChange = { onCellValueChange(cellIndex, it) },
+                                onNextAction = { onMoveToNextCell(cellIndex) }
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+
+                        val subtotal = colSubtotals[col]
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "Sub K${col + 1}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = Formatters.formatWeightPlain(subtotal),
+                                    style = TabularNumericStyle.copy(fontSize = 13.sp),
+                                    color = if (subtotal > 0.0) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeighingCellInput(
+    boxNumber: Int,
+    value: String,
+    isActiveVoiceTarget: Boolean,
+    focusRequester: FocusRequester,
+    isLastCell: Boolean,
+    onValueChange: (String) -> Unit,
+    onNextAction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isFilled = value.isNotEmpty()
+    val borderWidth = if (isActiveVoiceTarget) 2.dp else 1.dp
+    val borderColor = when {
+        isActiveVoiceTarget -> MaterialTheme.colorScheme.secondary
+        isFilled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val bgColor = when {
+        isActiveVoiceTarget -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        isFilled -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(bgColor)
+            .border(borderWidth, borderColor, MaterialTheme.shapes.small)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = "$boxNumber",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontWeight = if (isActiveVoiceTarget) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (isActiveVoiceTarget) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            },
+            modifier = Modifier.align(Alignment.TopStart)
+        )
+
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TabularNumericStyle.copy(
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = if (isLastCell) ImeAction.Done else ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { onNextAction() }
+            ),
+            cursorBrush = SolidColor(
+                if (isActiveVoiceTarget) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomEnd)
+                .padding(top = 12.dp)
+                .focusRequester(focusRequester)
+                .testTag("weight_cell_$boxNumber"),
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = if (isActiveVoiceTarget) "●" else "0",
+                            style = TabularNumericStyle.copy(
+                                fontSize = if (isActiveVoiceTarget) 12.sp else 14.sp,
+                                color = if (isActiveVoiceTarget) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                }
+                            )
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        )
+    }
+}
