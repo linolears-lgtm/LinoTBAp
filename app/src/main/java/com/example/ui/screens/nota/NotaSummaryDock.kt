@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -56,6 +60,7 @@ import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
 import com.example.viewmodel.NotaUiState
@@ -72,8 +77,10 @@ fun CollapsibleSummaryDock(
     onPayFullCash: () -> Unit,
     onPayFullBank: () -> Unit,
     onClearPayments: () -> Unit,
-    onSaveClick: () -> Unit
+    onSaveClick: () -> Unit,
+    onSendToSalesClick: (() -> Unit)? = null
 ) {
+    val adaptive = LocalAdaptiveLayout.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 6.dp,
@@ -89,12 +96,17 @@ fun CollapsibleSummaryDock(
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
             )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = adaptive.maxContentWidth)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,68 +214,139 @@ fun CollapsibleSummaryDock(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    if (adaptive.useTwoColumnCards) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable { onDeductionTypeChange(DeductionType.PERCENT) }
-                                .padding(end = 4.dp)
-                                .testTag("deduction_percent_radio")
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            RadioButton(
-                                selected = state.deductionType == DeductionType.PERCENT,
-                                onClick = { onDeductionTypeChange(DeductionType.PERCENT) }
-                            )
-                            Text("%", style = MaterialTheme.typography.labelLarge)
-                        }
+                            Row(
+                                modifier = Modifier.weight(1.1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(MaterialTheme.shapes.small)
+                                        .clickable { onDeductionTypeChange(DeductionType.PERCENT) }
+                                        .padding(end = 2.dp)
+                                        .testTag("deduction_percent_radio")
+                                ) {
+                                    RadioButton(
+                                        selected = state.deductionType == DeductionType.PERCENT,
+                                        onClick = { onDeductionTypeChange(DeductionType.PERCENT) }
+                                    )
+                                    Text("%", style = MaterialTheme.typography.labelLarge)
+                                }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable { onDeductionTypeChange(DeductionType.KG) }
-                                .padding(end = 4.dp)
-                                .testTag("deduction_kg_radio")
-                        ) {
-                            RadioButton(
-                                selected = state.deductionType == DeductionType.KG,
-                                onClick = { onDeductionTypeChange(DeductionType.KG) }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(MaterialTheme.shapes.small)
+                                        .clickable { onDeductionTypeChange(DeductionType.KG) }
+                                        .padding(end = 2.dp)
+                                        .testTag("deduction_kg_radio")
+                                ) {
+                                    RadioButton(
+                                        selected = state.deductionType == DeductionType.KG,
+                                        onClick = { onDeductionTypeChange(DeductionType.KG) }
+                                    )
+                                    Text("Kg", style = MaterialTheme.typography.labelLarge)
+                                }
+
+                                OutlinedTextField(
+                                    value = state.deductionInput,
+                                    onValueChange = onDeductionInputChange,
+                                    label = {
+                                        Text(if (state.deductionType == DeductionType.PERCENT) "Potongan (%)" else "Potongan (Kg)")
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("deduction_value_input")
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = state.pricePerKgInput,
+                                onValueChange = onPriceInputChange,
+                                label = { Text("Harga / Kilo (Rp)") },
+                                prefix = { Text("Rp ") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("price_per_kg_input")
                             )
-                            Text("Kg", style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable { onDeductionTypeChange(DeductionType.PERCENT) }
+                                    .padding(end = 4.dp)
+                                    .testTag("deduction_percent_radio")
+                            ) {
+                                RadioButton(
+                                    selected = state.deductionType == DeductionType.PERCENT,
+                                    onClick = { onDeductionTypeChange(DeductionType.PERCENT) }
+                                )
+                                Text("%", style = MaterialTheme.typography.labelLarge)
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable { onDeductionTypeChange(DeductionType.KG) }
+                                    .padding(end = 4.dp)
+                                    .testTag("deduction_kg_radio")
+                            ) {
+                                RadioButton(
+                                    selected = state.deductionType == DeductionType.KG,
+                                    onClick = { onDeductionTypeChange(DeductionType.KG) }
+                                )
+                                Text("Kg", style = MaterialTheme.typography.labelLarge)
+                            }
+
+                            OutlinedTextField(
+                                value = state.deductionInput,
+                                onValueChange = onDeductionInputChange,
+                                label = {
+                                    Text(if (state.deductionType == DeductionType.PERCENT) "Potongan (%)" else "Potongan (Kg)")
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("deduction_value_input")
+                            )
                         }
 
                         OutlinedTextField(
-                            value = state.deductionInput,
-                            onValueChange = onDeductionInputChange,
-                            label = {
-                                Text(if (state.deductionType == DeductionType.PERCENT) "Potongan (%)" else "Potongan (Kg)")
-                            },
+                            value = state.pricePerKgInput,
+                            onValueChange = onPriceInputChange,
+                            label = { Text("Harga / Kilo (Rp)") },
+                            prefix = { Text("Rp ") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("deduction_value_input")
+                                .fillMaxWidth()
+                                .testTag("price_per_kg_input")
                         )
                     }
-
-                    OutlinedTextField(
-                        value = state.pricePerKgInput,
-                        onValueChange = onPriceInputChange,
-                        label = { Text("Harga / Kilo (Rp)") },
-                        prefix = { Text("Rp ") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("price_per_kg_input")
-                    )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -384,37 +467,101 @@ fun CollapsibleSummaryDock(
                 }
             }
 
-            Button(
-                onClick = onSaveClick,
-                enabled = !state.isSaving,
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("save_transaction_button")
-            ) {
-                if (state.isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Menyimpan...")
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Save,
-                        contentDescription = "Simpan Transaksi",
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Simpan Transaksi", fontWeight = FontWeight.Bold)
+            if (onSendToSalesClick != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onSaveClick,
+                        enabled = !state.isSaving,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("save_transaction_button")
+                    ) {
+                        if (state.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Menyimpan...", fontSize = 13.sp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Save,
+                                contentDescription = "Simpan Pembelian",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Simpan Beli", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+
+                    Button(
+                        onClick = onSendToSalesClick,
+                        enabled = !state.isSaving,
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .height(50.dp)
+                            .testTag("nota300_send_to_sales_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PointOfSale,
+                            contentDescription = "Kirim ke Penjualan FIFO",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Kirim ke Jual", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
                 }
+            } else {
+                Button(
+                    onClick = onSaveClick,
+                    enabled = !state.isSaving,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("save_transaction_button")
+                ) {
+                    if (state.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Menyimpan...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = "Simpan Transaksi",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Simpan Transaksi", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             }
         }
     }
@@ -452,6 +599,7 @@ private fun SummaryChipMetric(
 fun SaveSuccessDialog(
     transaction: WeighingTransaction,
     profile: BusinessProfile,
+    onPrintNota: () -> Unit,
     onSharePng: () -> Unit,
     onShareText: () -> Unit,
     onFinishAndClear: () -> Unit,
@@ -527,6 +675,26 @@ fun SaveSuccessDialog(
                             )
                         }
                     }
+                }
+
+                Button(
+                    onClick = onPrintNota,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("print_nota_after_save_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Print,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Print Nota (RawBT / Print Service)", fontWeight = FontWeight.Bold)
                 }
 
                 Button(

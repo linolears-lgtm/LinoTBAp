@@ -12,6 +12,8 @@
         "appsScriptUrl": { "type": "string", "description": "Optional Google Apps Script Web App URL." },
         "initialCashBalance": { "type": "number", "description": "Initial cash-on-hand balance (Kas Tunai Awal) in Rupiah." },
         "initialBankBalance": { "type": "number", "description": "Initial bank account balance (Kas Bank Awal) in Rupiah." },
+        "adminPinHash": { "type": "string", "description": "Optional PBKDF2-HMAC-SHA256 hex hash of Admin PIN for multi-device access lock." },
+        "adminPinSalt": { "type": "string", "description": "Optional random hex salt paired with adminPinHash." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -44,7 +46,7 @@
         "weightCellIndices": { "type": "array", "description": "1-based box indices matching weights." },
         "grossWeightKg": { "type": "number", "description": "Total gross weight (Bruto) in kg." },
         "sackCount": { "type": "integer", "description": "Calculated automatic sack count." },
-        "gridCapacity": { "type": "integer", "description": "Grid mode used (10 or 300)." },
+        "gridCapacity": { "type": "integer", "description": "Grid mode used (10 legacy, 30 compact 2x3x5, or 300)." },
         "sackTarePerSackKg": { "type": "number", "description": "Auto sack tare applied per sack in kg (0 if disabled)." },
         "autoSackDeductionKg": { "type": "number", "description": "Total automatic sack deduction (sackCount * sackTarePerSackKg)." },
         "deductionType": { "type": "string", "enum": ["PERCENT", "KG"], "description": "Manual deduction unit." },
@@ -98,6 +100,15 @@
         "cashReceived": { "type": "number", "description": "Amount received into Kas Tunai in Rupiah." },
         "bankReceived": { "type": "number", "description": "Amount received into Kas Bank in Rupiah." },
         "unpaidAmount": { "type": "number", "description": "Remaining receivable owed by buyer (Piutang) in Rupiah." },
+        "weights": { "type": "array", "description": "Optional Nota 300 non-zero weight entries in kg (0..300)." },
+        "weightCellIndices": { "type": "array", "description": "Optional 1-based box indices matching weights." },
+        "grossWeightKg": { "type": "number", "description": "Optional Bruto weight from Nota 300 weighing slip." },
+        "sackCount": { "type": "integer", "description": "Optional automatic sack count from Nota 300." },
+        "sackTarePerSackKg": { "type": "number", "description": "Optional auto sack tare per sack in kg." },
+        "autoSackDeductionKg": { "type": "number", "description": "Optional total automatic sack deduction in kg." },
+        "deductionType": { "type": "string", "enum": ["PERCENT", "KG"], "description": "Optional manual deduction unit from Nota 300." },
+        "deductionValue": { "type": "number", "description": "Optional manual deduction value from Nota 300." },
+        "deductionKg": { "type": "number", "description": "Optional calculated manual deduction in kg from Nota 300." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -133,12 +144,62 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": ["userId", "entryType", "name", "createdAt", "updatedAt"]
+    },
+    "CustomerContact": {
+      "title": "CustomerContact",
+      "description": "Saved supplier/nasabah or buyer/customer directory profile with village/address, phone, and initial receivable/payable balances.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "contactType": { "type": "string", "enum": ["SUPPLIER", "BUYER"], "description": "Party role (SUPPLIER = Nasabah/Supplier, BUYER = Buyer/Customer)." },
+        "name": { "type": "string", "description": "Customer or supplier display name." },
+        "address": { "type": "string", "description": "Optional village or short address (alamat/desa)." },
+        "phone": { "type": "string", "description": "Optional phone or WhatsApp number." },
+        "initialReceivable": { "type": "number", "description": "Initial receivable balance owed by this party to us (Piutang Awal) in Rupiah." },
+        "initialPayable": { "type": "number", "description": "Initial payable balance we owe to this party (Utang Awal) in Rupiah." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "contactType", "name", "address", "phone", "initialReceivable", "initialPayable", "createdAt", "updatedAt"]
+    },
+    "DebtLedgerEntry": {
+      "title": "DebtLedgerEntry",
+      "description": "Receivable payment, kasbon advance, payable settlement, or loan/deposit movement synced with Kas Tunai or Kas Bank.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "contactType": { "type": "string", "enum": ["SUPPLIER", "BUYER"], "description": "Party role." },
+        "contactName": { "type": "string", "description": "Name of supplier or buyer linked to this movement." },
+        "entryType": { "type": "string", "enum": ["RECEIVE_RECEIVABLE", "GIVE_KASBON", "PAY_PAYABLE", "RECEIVE_LOAN"], "description": "Debt movement type." },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK"], "description": "Cash register affected (Kas Tunai or Kas Bank)." },
+        "amount": { "type": "number", "description": "Amount in Rupiah (> 0)." },
+        "entryDateMillis": { "type": "integer", "description": "Movement date timestamp in epoch milliseconds." },
+        "note": { "type": "string", "description": "Optional short note." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "contactType", "contactName", "entryType", "paymentMethod", "amount", "entryDateMillis", "note", "createdAt", "updatedAt"]
+    },
+    "DeviceAccess": {
+      "title": "DeviceAccess",
+      "description": "Registered device access record enabling single-auth multi-level roles (ADMIN vs STAFF_NOTA_30) and remote device locking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "deviceId": { "type": "string", "description": "Stable local installation device identifier matching document ID." },
+        "deviceName": { "type": "string", "description": "Human-readable device label editable by Admin." },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF_NOTA_30"], "description": "Access role assigned to this device." },
+        "lastActiveMillis": { "type": "integer", "description": "Last seen timestamp in epoch milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "deviceId", "deviceName", "role", "lastActiveMillis", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/BusinessProfile" },
-      "description": "Per-user business profile, Apps Script webhook URL, and initial Cash/Bank balances."
+      "description": "Per-user business profile, Apps Script webhook URL, Admin PIN hash/salt, and initial Cash/Bank balances."
     },
     "/users/{userId}/commodities/{commodityId}": {
       "schema": { "$ref": "#/entities/CommodityConfig" },
@@ -146,15 +207,27 @@
     },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/WeighingTransaction" },
-      "description": "Per-user purchase weighing slip transactions (10-box and 300-box)."
+      "description": "Per-user purchase weighing slip transactions (legacy 10-box, 30-box, and 300-box)."
     },
     "/users/{userId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/SalesTransaction" },
-      "description": "Per-user commodity sales transactions with shrinkage variance and FIFO cost snapshots."
+      "description": "Per-user commodity sales transactions with shrinkage variance, FIFO cost snapshots, and optional Nota 300 weighing breakdown."
     },
     "/users/{userId}/catalog/{entryId}": {
       "schema": { "$ref": "#/entities/CatalogEntry" },
       "description": "Per-user saved seller names, buyer names, and custom commodity names."
+    },
+    "/users/{userId}/contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/CustomerContact" },
+      "description": "Per-user supplier/nasabah and buyer/customer directory profiles with initial receivable and payable balances."
+    },
+    "/users/{userId}/debtEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/DebtLedgerEntry" },
+      "description": "Per-user debt/receivable settlements and kasbon/loan cash movements."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceAccess" },
+      "description": "Per-user registered devices for single-auth multi-level Admin vs Karyawan (Nota 30) access control."
     }
   }
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.CommodityConfig
 import com.example.data.model.DeductionType
+import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,14 +44,14 @@ data class NotaUiState(
     val errorMessage: String? = null,
     val savedTransaction: WeighingTransaction? = null
 ) {
-    val isCompactTenMode: Boolean
-        get() = gridCapacity == CAPACITY_10
+    val isCompactThirtyMode: Boolean
+        get() = gridCapacity == CAPACITY_30
 
     val totalBlocks: Int
-        get() = if (isCompactTenMode) 1 else TOTAL_BLOCKS_300
+        get() = if (isCompactThirtyMode) TOTAL_BLOCKS_30 else TOTAL_BLOCKS_300
 
     val colsPerBlock: Int
-        get() = if (isCompactTenMode) COLS_PER_BLOCK_10 else COLS_PER_BLOCK_300
+        get() = COLS_PER_BLOCK
 
     val cellsPerBlock: Int
         get() = ROWS_PER_BLOCK * colsPerBlock
@@ -129,12 +130,12 @@ data class NotaUiState(
         get() = visibleBlocks >= totalBlocks
 
     companion object {
-        const val CAPACITY_10 = 10
+        const val CAPACITY_30 = 30
         const val CAPACITY_300 = 300
         const val ROWS_PER_BLOCK = 5
-        const val COLS_PER_BLOCK_10 = 2
-        const val COLS_PER_BLOCK_300 = 3
-        const val TOTAL_BLOCKS_300 = 20
+        const val COLS_PER_BLOCK = 3
+        const val TOTAL_BLOCKS_30 = 2   // 2 blocks × (3×5) = 30 cells
+        const val TOTAL_BLOCKS_300 = 20 // 20 blocks × (3×5) = 300 cells
         const val DEFAULT_VISIBLE_BLOCKS_300 = 3 // 45 cells
     }
 }
@@ -144,7 +145,7 @@ class NotaViewModel(
 ) : ViewModel() {
 
     private val initialVisibleBlocks =
-        if (gridCapacity == NotaUiState.CAPACITY_10) 1 else NotaUiState.DEFAULT_VISIBLE_BLOCKS_300
+        if (gridCapacity == NotaUiState.CAPACITY_30) NotaUiState.TOTAL_BLOCKS_30 else NotaUiState.DEFAULT_VISIBLE_BLOCKS_300
 
     private val _uiState = MutableStateFlow(
         NotaUiState(
@@ -186,7 +187,7 @@ class NotaViewModel(
             val updated = state.cells.toMutableList()
             updated[cellIndex] = sanitized
             var nextVisibleBlocks = state.visibleBlocks
-            if (!state.isCompactTenMode) {
+            if (!state.isCompactThirtyMode) {
                 val visibleLimit = state.visibleBlocks * state.cellsPerBlock
                 if (sanitized.isNotEmpty() && cellIndex >= visibleLimit - 5 && nextVisibleBlocks < state.totalBlocks) {
                     nextVisibleBlocks = (nextVisibleBlocks + 3).coerceAtMost(state.totalBlocks)
@@ -202,7 +203,7 @@ class NotaViewModel(
 
     /**
      * Explicit vertical column-first focus navigation:
-     * Nota 10: 1->2->3->4->5->6->7->8->9->10
+     * Nota 30: 1->5, 6->10, 11->15 (Block 1), 16->20, 21->25, 26->30 (Block 2)
      * Nota 300: 1->2->3->4->5->6->...->300
      */
     fun requestFocusNextCell(currentCellIndex: Int) {
@@ -211,7 +212,7 @@ class NotaViewModel(
         if (nextIndex !in 0 until state.gridCapacity) return
         _uiState.update { current ->
             val targetBlockIdx = nextIndex / current.cellsPerBlock
-            val nextVisibleBlocks = if (!current.isCompactTenMode && targetBlockIdx >= current.visibleBlocks) {
+            val nextVisibleBlocks = if (!current.isCompactThirtyMode && targetBlockIdx >= current.visibleBlocks) {
                 (targetBlockIdx + 3).coerceAtMost(current.totalBlocks)
             } else {
                 current.visibleBlocks
@@ -229,7 +230,7 @@ class NotaViewModel(
 
     fun openMoreBlocks() {
         _uiState.update { state ->
-            if (state.isCompactTenMode) return@update state
+            if (state.isCompactThirtyMode) return@update state
             val next = (state.visibleBlocks + 3).coerceAtMost(state.totalBlocks)
             state.copy(visibleBlocks = next)
         }
@@ -237,7 +238,7 @@ class NotaViewModel(
 
     fun toggleShowAllBlocks() {
         _uiState.update { state ->
-            if (state.isCompactTenMode) return@update state
+            if (state.isCompactThirtyMode) return@update state
             val next = if (state.isAllExpanded) NotaUiState.DEFAULT_VISIBLE_BLOCKS_300 else state.totalBlocks
             state.copy(visibleBlocks = next)
         }
@@ -316,7 +317,7 @@ class NotaViewModel(
             return -1
         }
         val blockIdx = firstEmpty / state.cellsPerBlock
-        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+        val nextVisibleBlocks = if (!state.isCompactThirtyMode && blockIdx >= state.visibleBlocks) {
             (blockIdx + 3).coerceAtMost(state.totalBlocks)
         } else {
             state.visibleBlocks
@@ -371,7 +372,7 @@ class NotaViewModel(
         }
 
         val blockIdx = targetIndex / state.cellsPerBlock
-        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+        val nextVisibleBlocks = if (!state.isCompactThirtyMode && blockIdx >= state.visibleBlocks) {
             (blockIdx + 3).coerceAtMost(state.totalBlocks)
         } else {
             state.visibleBlocks
@@ -417,7 +418,7 @@ class NotaViewModel(
             return false
         }
         val blockIdx = nextIdx / state.cellsPerBlock
-        val nextVisibleBlocks = if (!state.isCompactTenMode && blockIdx >= state.visibleBlocks) {
+        val nextVisibleBlocks = if (!state.isCompactThirtyMode && blockIdx >= state.visibleBlocks) {
             (blockIdx + 3).coerceAtMost(state.totalBlocks)
         } else {
             state.visibleBlocks
@@ -466,6 +467,51 @@ class NotaViewModel(
             commodityConfigs = prev.commodityConfigs,
             cells = List(prev.gridCapacity) { "" },
             visibleBlocks = initialVisibleBlocks
+        )
+    }
+
+    fun buildSaleDraft(): WeighingSaleDraft? {
+        val current = _uiState.value
+        val commodity = current.commodityName.trim()
+        if (commodity.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Pilih jenis barang terlebih dahulu sebelum kirim ke Penjualan.") }
+            return null
+        }
+
+        val nonZeroWeights = mutableListOf<Double>()
+        val nonZeroIndices = mutableListOf<Long>()
+        current.cells.forEachIndexed { idx, raw ->
+            val value = CommodityRules.parseDecimalInput(raw)
+            if (value > 0.0) {
+                nonZeroWeights.add(value)
+                nonZeroIndices.add((idx + 1).toLong())
+            }
+        }
+        if (nonZeroWeights.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Isi minimal satu kotak timbangan sebelum kirim ke Penjualan.") }
+            return null
+        }
+        if (current.netWeightKg <= 0.0) {
+            _uiState.update { it.copy(errorMessage = "Berat Netto timbangan harus lebih dari 0 kg.") }
+            return null
+        }
+
+        _uiState.update { it.copy(errorMessage = null) }
+        return WeighingSaleDraft(
+            dateMillis = current.transactionDateMillis,
+            partyName = current.sellerName.trim(),
+            commodityName = commodity,
+            weights = nonZeroWeights,
+            weightCellIndices = nonZeroIndices,
+            grossWeightKg = current.grossWeightKg,
+            sackCount = current.sackCount.toLong(),
+            sackTarePerSackKg = current.sackTarePerSackKg,
+            autoSackDeductionKg = current.autoSackDeductionKg,
+            deductionType = current.deductionType,
+            deductionValue = current.deductionValue,
+            deductionKg = current.deductionKg,
+            netWeightKg = current.netWeightKg,
+            pricePerKg = current.pricePerKg
         )
     }
 

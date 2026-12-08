@@ -44,9 +44,14 @@ data class BusinessProfile(
     val appsScriptUrl: String = "",
     val initialCashBalance: Double = 0.0,
     val initialBankBalance: Double = 0.0,
+    val adminPinHash: String = "",
+    val adminPinSalt: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val hasAdminPin: Boolean
+        get() = adminPinHash.isNotBlank() && adminPinSalt.isNotBlank()
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -114,9 +119,23 @@ data class SalesTransaction(
     val cashReceived: Double = 0.0,
     val bankReceived: Double = 0.0,
     val unpaidAmount: Double = 0.0,
+    val weights: List<Double> = emptyList(),
+    val weightCellIndices: List<Long> = emptyList(),
+    val grossWeightKg: Double = 0.0,
+    val sackCount: Long = 0L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
+    val deductionType: String = DeductionType.PERCENT.name,
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val hasWeighingDetails: Boolean
+        get() = weights.isNotEmpty()
+
+    fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
+}
 
 data class SyncedSale(
     val sale: SalesTransaction,
@@ -135,3 +154,144 @@ data class CatalogEntry(
 ) {
     fun resolvedType(): CatalogType = CatalogType.fromRaw(entryType)
 }
+
+enum class ContactType(val label: String, val shortBadge: String) {
+    SUPPLIER("Nasabah / Supplier", "Supplier"),
+    BUYER("Buyer / Customer", "Buyer");
+
+    companion object {
+        fun fromRaw(raw: String?): ContactType =
+            entries.firstOrNull { it.name == raw } ?: SUPPLIER
+    }
+}
+
+enum class DebtEntryType(
+    val title: String,
+    val shortLabel: String,
+    val affectsReceivable: Boolean,
+    val isCashInflow: Boolean
+) {
+    RECEIVE_RECEIVABLE(
+        title = "Terima Bayar Piutang",
+        shortLabel = "Bayar Piutang",
+        affectsReceivable = true,
+        isCashInflow = true
+    ),
+    GIVE_KASBON(
+        title = "Beri Kasbon / Tambah Piutang",
+        shortLabel = "Kasbon",
+        affectsReceivable = true,
+        isCashInflow = false
+    ),
+    PAY_PAYABLE(
+        title = "Bayar Utang Kita",
+        shortLabel = "Bayar Utang",
+        affectsReceivable = false,
+        isCashInflow = false
+    ),
+    RECEIVE_LOAN(
+        title = "Terima Pinjaman / Tambah Utang",
+        shortLabel = "Pinjaman / DP",
+        affectsReceivable = false,
+        isCashInflow = true
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): DebtEntryType =
+            entries.firstOrNull { it.name == raw } ?: RECEIVE_RECEIVABLE
+    }
+}
+
+enum class PaymentMethod(val label: String) {
+    CASH("Kas Tunai"),
+    BANK("Kas Bank");
+
+    companion object {
+        fun fromRaw(raw: String?): PaymentMethod =
+            entries.firstOrNull { it.name == raw } ?: CASH
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CustomerContact(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val contactType: String = ContactType.SUPPLIER.name,
+    val name: String = "",
+    val address: String = "",
+    val phone: String = "",
+    val initialReceivable: Double = 0.0,
+    val initialPayable: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedContactType(): ContactType = ContactType.fromRaw(contactType)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DebtLedgerEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val contactType: String = ContactType.SUPPLIER.name,
+    val contactName: String = "",
+    val entryType: String = DebtEntryType.RECEIVE_RECEIVABLE.name,
+    val paymentMethod: String = PaymentMethod.CASH.name,
+    val amount: Double = 0.0,
+    val entryDateMillis: Long = System.currentTimeMillis(),
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedContactType(): ContactType = ContactType.fromRaw(contactType)
+    fun resolvedEntryType(): DebtEntryType = DebtEntryType.fromRaw(entryType)
+    fun resolvedPaymentMethod(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+}
+
+/**
+ * In-memory handoff draft transferring Nota Timbang 300 weighing results into the Penjualan (FIFO) screen.
+ */
+data class WeighingSaleDraft(
+    val dateMillis: Long,
+    val partyName: String,
+    val commodityName: String,
+    val weights: List<Double>,
+    val weightCellIndices: List<Long>,
+    val grossWeightKg: Double,
+    val sackCount: Long,
+    val sackTarePerSackKg: Double,
+    val autoSackDeductionKg: Double,
+    val deductionType: DeductionType,
+    val deductionValue: Double,
+    val deductionKg: Double,
+    val netWeightKg: Double,
+    val pricePerKg: Double
+)
+
+enum class DeviceRole(val label: String, val shortLabel: String) {
+    ADMIN("Admin (Akses Penuh)", "Admin"),
+    STAFF_NOTA_30("Karyawan (Terkunci Nota 30)", "Karyawan");
+
+    companion object {
+        fun fromRaw(raw: String?): DeviceRole =
+            entries.firstOrNull { it.name == raw } ?: STAFF_NOTA_30
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class DeviceAccess(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val role: String = DeviceRole.ADMIN.name,
+    val lastActiveMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedRole(): DeviceRole = DeviceRole.fromRaw(role)
+}
+
+

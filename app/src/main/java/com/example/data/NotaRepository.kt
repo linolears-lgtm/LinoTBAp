@@ -5,6 +5,11 @@ import com.example.data.model.BusinessProfile
 import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
 import com.example.data.model.CommodityConfig
+import com.example.data.model.ContactType
+import com.example.data.model.CustomerContact
+import com.example.data.model.DebtLedgerEntry
+import com.example.data.model.DeviceAccess
+import com.example.data.model.DeviceRole
 import com.example.data.model.SalesTransaction
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
@@ -162,6 +167,65 @@ class NotaRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(payload)
+            }
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAdminPin(
+        adminPinHash: String,
+        adminPinSalt: String,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val cleanHash = adminPinHash.trim().take(128)
+            val cleanSalt = adminPinSalt.trim().take(64)
+            require(cleanHash.isNotEmpty() && cleanSalt.isNotEmpty()) { "Hash PIN tidak valid." }
+
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+
+            val exists = existingProfile?.createdAt != null
+            val task = if (exists) {
+                docRef.update(
+                    mapOf(
+                        "adminPinHash" to cleanHash,
+                        "adminPinSalt" to cleanSalt,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "businessName" to (existingProfile?.businessName?.take(80).orEmpty()
+                            .ifBlank { "UD. Nota Timbang Hasil Bumi" }),
+                        "businessAddress" to existingProfile?.businessAddress?.take(160).orEmpty(),
+                        "businessPhone" to existingProfile?.businessPhone?.take(30).orEmpty(),
+                        "appsScriptUrl" to existingProfile?.appsScriptUrl?.take(300).orEmpty(),
+                        "initialCashBalance" to (existingProfile?.initialCashBalance ?: 0.0).coerceAtLeast(0.0),
+                        "initialBankBalance" to (existingProfile?.initialBankBalance ?: 0.0).coerceAtLeast(0.0),
+                        "adminPinHash" to cleanHash,
+                        "adminPinSalt" to cleanSalt,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
             if (isOnline) {
                 task.await()
@@ -459,7 +523,11 @@ class NotaRepository(
             val uid = requireUserId()
             val cleanSeller = transaction.sellerName.trim().take(100)
             val cleanCommodity = transaction.commodityName.trim().take(80)
-            val capacity = if (transaction.gridCapacity == 10L) 10L else 300L
+            val capacity = when (transaction.gridCapacity) {
+                10L -> 10L
+                30L -> 30L
+                else -> 300L
+            }
             require(cleanSeller.isNotEmpty()) { "Nama penjual wajib diisi." }
             require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
             require(transaction.weights.isNotEmpty() && transaction.weights.size <= capacity.toInt()) {
@@ -604,7 +672,7 @@ class NotaRepository(
             val docRef = salesCol.document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
                 "saleDateMillis" to sale.saleDateMillis,
                 "buyerName" to cleanBuyer,
@@ -623,6 +691,21 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+
+            if (sale.weights.isNotEmpty()) {
+                require(sale.weights.size <= 300 && sale.weightCellIndices.size == sale.weights.size) {
+                    "Data rincian timbangan penjualan tidak valid."
+                }
+                payload["weights"] = sale.weights
+                payload["weightCellIndices"] = sale.weightCellIndices
+                payload["grossWeightKg"] = sale.grossWeightKg.coerceAtLeast(0.0)
+                payload["sackCount"] = sale.sackCount.coerceIn(0L, 600L)
+                payload["sackTarePerSackKg"] = sale.sackTarePerSackKg.coerceIn(0.0, 50.0)
+                payload["autoSackDeductionKg"] = sale.autoSackDeductionKg.coerceAtLeast(0.0)
+                payload["deductionType"] = sale.resolvedDeductionType().name
+                payload["deductionValue"] = sale.deductionValue.coerceAtLeast(0.0)
+                payload["deductionKg"] = sale.deductionKg.coerceAtLeast(0.0)
+            }
 
             val batch = db.batch()
             batch.set(docRef, payload)
@@ -682,6 +765,365 @@ class NotaRepository(
                 deleteTask.await()
             } else {
                 deleteTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeContacts(userId: String): Flow<List<CustomerContact>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("contacts")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("name", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CustomerContact::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveContact(
+        contact: CustomerContact,
+        isOnline: Boolean
+    ): Result<CustomerContact> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/contacts"
+        return try {
+            val uid = requireUserId()
+            val cleanName = contact.name.trim().take(100)
+            val cleanAddress = contact.address.trim().take(160)
+            val cleanPhone = contact.phone.trim().take(30)
+            val cleanReceivable = contact.initialReceivable.coerceAtLeast(0.0)
+            val cleanPayable = contact.initialPayable.coerceAtLeast(0.0)
+            val type = contact.resolvedContactType()
+            require(cleanName.isNotEmpty()) { "Nama langganan wajib diisi." }
+
+            val colRef = db.collection("users").document(uid).collection("contacts")
+            val isExisting = contact.id.isNotBlank()
+            val docRef = if (isExisting) colRef.document(contact.id) else colRef.document()
+            docPath = docRef.path
+
+            val task = if (isExisting) {
+                docRef.update(
+                    mapOf(
+                        "contactType" to type.name,
+                        "name" to cleanName,
+                        "address" to cleanAddress,
+                        "phone" to cleanPhone,
+                        "initialReceivable" to cleanReceivable,
+                        "initialPayable" to cleanPayable,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "contactType" to type.name,
+                        "name" to cleanName,
+                        "address" to cleanAddress,
+                        "phone" to cleanPhone,
+                        "initialReceivable" to cleanReceivable,
+                        "initialPayable" to cleanPayable,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(
+                contact.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    contactType = type.name,
+                    name = cleanName,
+                    address = cleanAddress,
+                    phone = cleanPhone,
+                    initialReceivable = cleanReceivable,
+                    initialPayable = cleanPayable
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteContact(contactId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/contacts/$contactId"
+        return try {
+            val uid = requireUserId()
+            require(contactId.isNotBlank()) { "ID kontak tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("contacts").document(contactId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeDebtEntries(userId: String): Flow<List<DebtLedgerEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("debtEntries")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("entryDateMillis", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DebtLedgerEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveDebtEntry(
+        entry: DebtLedgerEntry,
+        isOnline: Boolean
+    ): Result<DebtLedgerEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/debtEntries"
+        return try {
+            val uid = requireUserId()
+            val cleanName = entry.contactName.trim().take(100)
+            val cleanNote = entry.note.trim().take(160)
+            val contactType = entry.resolvedContactType()
+            val entryType = entry.resolvedEntryType()
+            val paymentMethod = entry.resolvedPaymentMethod()
+            require(cleanName.isNotEmpty()) { "Nama nasabah/buyer wajib diisi." }
+            require(entry.amount > 0.0) { "Nominal pembayaran/kasbon harus lebih dari Rp 0." }
+
+            val colRef = db.collection("users").document(uid).collection("debtEntries")
+            val docRef = colRef.document()
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "contactType" to contactType.name,
+                "contactName" to cleanName,
+                "entryType" to entryType.name,
+                "paymentMethod" to paymentMethod.name,
+                "amount" to entry.amount,
+                "entryDateMillis" to entry.entryDateMillis.coerceAtLeast(0L),
+                "note" to cleanNote,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val task = docRef.set(payload)
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.CREATE, docPath)
+                }
+            }
+            Result.success(
+                entry.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    contactType = contactType.name,
+                    contactName = cleanName,
+                    entryType = entryType.name,
+                    paymentMethod = paymentMethod.name,
+                    note = cleanNote
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDebtEntry(entryId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/debtEntries/$entryId"
+        return try {
+            val uid = requireUserId()
+            require(entryId.isNotBlank()) { "ID catatan utang/piutang tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("debtEntries").document(entryId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeDevices(userId: String): Flow<List<DeviceAccess>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("devices")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("lastActiveMillis", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DeviceAccess::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun upsertDeviceAccess(
+        deviceId: String,
+        deviceName: String,
+        role: DeviceRole,
+        existsInCloud: Boolean,
+        isOnline: Boolean
+    ): Result<DeviceAccess> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/devices/$deviceId"
+        return try {
+            val uid = requireUserId()
+            val cleanId = deviceId.trim().take(64)
+            val cleanName = deviceName.trim().take(80).ifBlank { "Perangkat Android" }
+            require(cleanId.isNotEmpty()) { "ID perangkat tidak valid." }
+
+            val now = System.currentTimeMillis()
+            val docRef = db.collection("users").document(uid)
+                .collection("devices").document(cleanId)
+            docPath = docRef.path
+
+            val task = if (existsInCloud) {
+                docRef.update(
+                    mapOf(
+                        "deviceName" to cleanName,
+                        "role" to role.name,
+                        "lastActiveMillis" to now,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "deviceId" to cleanId,
+                        "deviceName" to cleanName,
+                        "role" to role.name,
+                        "lastActiveMillis" to now,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(
+                DeviceAccess(
+                    id = cleanId,
+                    userId = uid,
+                    deviceId = cleanId,
+                    deviceName = cleanName,
+                    role = role.name,
+                    lastActiveMillis = now
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDeviceAccess(deviceId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/devices/$deviceId"
+        return try {
+            val uid = requireUserId()
+            require(deviceId.isNotBlank()) { "ID perangkat tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("devices").document(deviceId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }

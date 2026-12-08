@@ -142,11 +142,13 @@ test("BusinessProfile: owner can create and update profile & initial cash/bank b
     })
   );
 
-  // Update initial cash & bank balances cleanly
+  // Update initial cash & bank balances + Admin PIN hash/salt cleanly
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       initialCashBalance: 30000000.0,
       initialBankBalance: 120000000.0,
+      adminPinHash: "a1b2c3d4e5f60708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      adminPinSalt: "0102030405060708090a0b0c0d0e0f10",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -261,6 +263,15 @@ test("WeighingTransaction: supports Nota 10 & Nota 300, auto sack tare, cash/ban
       .collection("users")
       .doc(ALICE_UID)
       .collection("transactions")
+      .doc("tx_nota_30")
+      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 30 }))
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
       .doc("tx_nota_300")
       .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 300 }))
   );
@@ -355,6 +366,46 @@ test("SalesTransaction: owner FIFO sale CRUD & orderBy query succeed; invalid & 
       )
   );
 
+  // Allow sales attached with Nota 300 weighing grid & deductions
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .doc("sale_with_nota300")
+      .set(
+        validSalesPayload(ALICE_UID, created, {
+          weights: [50.0, 52.5, 48.0],
+          weightCellIndices: [1, 2, 3],
+          grossWeightKg: 150.5,
+          sackCount: 3,
+          sackTarePerSackKg: 0.2,
+          autoSackDeductionKg: 0.6,
+          deductionType: "PERCENT",
+          deductionValue: 1.0,
+          deductionKg: 1.499,
+          actualSoldKg: 148.401,
+          stockSoldKg: 150.0,
+          varianceKg: -1.599,
+        })
+      )
+  );
+
+  // Reject mismatched weightCellIndices length on sales
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("sales")
+      .doc("sale_bad_weights")
+      .set(
+        validSalesPayload(ALICE_UID, created, {
+          weights: [50.0, 52.5],
+          weightCellIndices: [1],
+        })
+      )
+  );
+
   // Reject stockSoldKg <= 0
   await assertFails(
     aliceDb
@@ -420,3 +471,293 @@ test("CatalogEntry: supports SELLER, BUYER, and COMMODITY; invalid types & cross
     bobDb.collection("users").doc(ALICE_UID).collection("catalog").get()
   );
 });
+
+test("CustomerContact: owner CRUD for SUPPLIER & BUYER with initial balances; invalid & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("contacts").get()
+  );
+
+  const contactRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("contacts")
+    .doc("contact_supplier_1");
+
+  await assertSucceeds(
+    contactRef.set({
+      userId: ALICE_UID,
+      contactType: "SUPPLIER",
+      name: "Pak Hasan",
+      address: "Desa Sukamaju",
+      phone: "081234567890",
+      initialReceivable: 1500000.0,
+      initialPayable: 500000.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    contactRef.update({
+      contactType: "SUPPLIER",
+      name: "Pak Hasan Jaya",
+      address: "Desa Sukamaju RT 02",
+      phone: "081299998888",
+      initialReceivable: 1000000.0,
+      initialPayable: 0.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Matches Kotlin query: orderBy("name", ASCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("contacts")
+      .orderBy("name", "asc")
+      .get()
+  );
+
+  // Reject negative initialReceivable
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("contacts")
+      .doc("contact_bad_rec")
+      .set({
+        userId: ALICE_UID,
+        contactType: "BUYER",
+        name: "Toko Maju",
+        address: "",
+        phone: "",
+        initialReceivable: -1000.0,
+        initialPayable: 0.0,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Reject invalid contactType
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("contacts")
+      .doc("contact_bad_type")
+      .set({
+        userId: ALICE_UID,
+        contactType: "OTHER",
+        name: "Test",
+        address: "",
+        phone: "",
+        initialReceivable: 0.0,
+        initialPayable: 0.0,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Cross-user denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("contacts").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("contacts")
+      .doc("contact_supplier_1")
+      .delete()
+  );
+
+  await assertSucceeds(contactRef.delete());
+});
+
+test("DebtLedgerEntry: owner CRUD for kasbon & settlements with CASH/BANK; invalid & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("debtEntries").get()
+  );
+
+  const entryRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("debtEntries")
+    .doc("debt_entry_1");
+
+  await assertSucceeds(
+    entryRef.set({
+      userId: ALICE_UID,
+      contactType: "SUPPLIER",
+      contactName: "Pak Hasan",
+      entryType: "GIVE_KASBON",
+      paymentMethod: "CASH",
+      amount: 500000.0,
+      entryDateMillis: Date.now(),
+      note: "Panjar panen cengkeh",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Matches Kotlin query: orderBy("entryDateMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .orderBy("entryDateMillis", "desc")
+      .get()
+  );
+
+  // Reject amount <= 0
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .doc("debt_bad_amt")
+      .set({
+        userId: ALICE_UID,
+        contactType: "BUYER",
+        contactName: "CV. Sumber Rempah",
+        entryType: "RECEIVE_RECEIVABLE",
+        paymentMethod: "BANK",
+        amount: 0.0,
+        entryDateMillis: Date.now(),
+        note: "",
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Reject invalid entryType
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .doc("debt_bad_type")
+      .set({
+        userId: ALICE_UID,
+        contactType: "BUYER",
+        contactName: "CV. Sumber Rempah",
+        entryType: "UNKNOWN_MOVE",
+        paymentMethod: "BANK",
+        amount: 100000.0,
+        entryDateMillis: Date.now(),
+        note: "",
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Cross-user denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("debtEntries").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .doc("debt_entry_1")
+      .delete()
+  );
+
+  await assertSucceeds(entryRef.delete());
+});
+
+test("DeviceAccess: owner CRUD for ADMIN & STAFF_NOTA_30 devices; invalid role & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("devices").get()
+  );
+
+  const devRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("devices")
+    .doc("dev_karyawan_01");
+
+  await assertSucceeds(
+    devRef.set({
+      userId: ALICE_UID,
+      deviceId: "dev_karyawan_01",
+      deviceName: "HP Timbang Gudang 1",
+      role: "STAFF_NOTA_30",
+      lastActiveMillis: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    devRef.update({
+      deviceName: "HP Karyawan Depan",
+      role: "ADMIN",
+      lastActiveMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Matches Kotlin query: orderBy("lastActiveMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("devices")
+      .orderBy("lastActiveMillis", "desc")
+      .get()
+  );
+
+  // Reject invalid role
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("devices")
+      .doc("dev_bad_role")
+      .set({
+        userId: ALICE_UID,
+        deviceId: "dev_bad_role",
+        deviceName: "HP Test",
+        role: "SUPERUSER",
+        lastActiveMillis: Date.now(),
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Cross-user denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("devices").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("devices")
+      .doc("dev_karyawan_01")
+      .delete()
+  );
+
+  await assertSucceeds(devRef.delete());
+});
+
+

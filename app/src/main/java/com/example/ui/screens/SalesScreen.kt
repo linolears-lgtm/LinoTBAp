@@ -24,8 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingUp
@@ -59,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,7 +73,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.UiState
 import com.example.domain.Formatters
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
+import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.SalesViewModel
 import java.util.Calendar
@@ -79,9 +87,14 @@ import kotlin.math.abs
 fun SalesScreen(
     appViewModel: AppViewModel,
     salesViewModel: SalesViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenNota300ForSale: () -> Unit = {},
+    onWeighingDraftConsumed: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val adaptive = LocalAdaptiveLayout.current
     val state by salesViewModel.uiState.collectAsStateWithLifecycle()
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val savedBuyers by appViewModel.savedBuyers.collectAsStateWithLifecycle()
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
@@ -120,16 +133,18 @@ fun SalesScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("sales_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
+                    if (!adaptive.isNavigationRailVisible) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("sales_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali"
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -162,7 +177,7 @@ fun SalesScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp),
+                    .widthIn(max = adaptive.maxContentWidth),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -232,25 +247,56 @@ fun SalesScreen(
                                 }
                             }
 
-                            EditableComboBox(
-                                label = "Nama Pembeli (Nasabah Pembeli)",
-                                value = state.buyerName,
-                                onValueChange = { salesViewModel.updateBuyerName(it) },
-                                suggestions = savedBuyers,
-                                placeholder = "Ketik atau pilih nama pembeli...",
-                                testTagPrefix = "buyer_combobox",
-                                supportingText = "Daftar pembeli tersimpan terpisah dari daftar penjual"
-                            )
+                            if (adaptive.useTwoColumnCards) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        EditableComboBox(
+                                            label = "Nama Pembeli (Nasabah Pembeli)",
+                                            value = state.buyerName,
+                                            onValueChange = { salesViewModel.updateBuyerName(it) },
+                                            suggestions = savedBuyers,
+                                            placeholder = "Ketik atau pilih nama pembeli...",
+                                            testTagPrefix = "buyer_combobox",
+                                            supportingText = "Daftar pembeli terpisah dari penjual"
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        EditableComboBox(
+                                            label = "Jenis Barang",
+                                            value = state.commodityName,
+                                            onValueChange = { salesViewModel.updateCommodityName(it) },
+                                            suggestions = savedCommodities,
+                                            placeholder = "Pilih barang yang dijual...",
+                                            testTagPrefix = "sales_commodity_combobox",
+                                            supportingText = "Sisa stok FIFO tersedia: ${Formatters.formatKg(state.availableStockKg)}"
+                                        )
+                                    }
+                                }
+                            } else {
+                                EditableComboBox(
+                                    label = "Nama Pembeli (Nasabah Pembeli)",
+                                    value = state.buyerName,
+                                    onValueChange = { salesViewModel.updateBuyerName(it) },
+                                    suggestions = savedBuyers,
+                                    placeholder = "Ketik atau pilih nama pembeli...",
+                                    testTagPrefix = "buyer_combobox",
+                                    supportingText = "Daftar pembeli tersimpan terpisah dari daftar penjual"
+                                )
 
-                            EditableComboBox(
-                                label = "Jenis Barang",
-                                value = state.commodityName,
-                                onValueChange = { salesViewModel.updateCommodityName(it) },
-                                suggestions = savedCommodities,
-                                placeholder = "Pilih barang yang dijual...",
-                                testTagPrefix = "sales_commodity_combobox",
-                                supportingText = "Sisa stok FIFO tersedia: ${Formatters.formatKg(state.availableStockKg)}"
-                            )
+                                EditableComboBox(
+                                    label = "Jenis Barang",
+                                    value = state.commodityName,
+                                    onValueChange = { salesViewModel.updateCommodityName(it) },
+                                    suggestions = savedCommodities,
+                                    placeholder = "Pilih barang yang dijual...",
+                                    testTagPrefix = "sales_commodity_combobox",
+                                    supportingText = "Sisa stok FIFO tersedia: ${Formatters.formatKg(state.availableStockKg)}"
+                                )
+                            }
                         }
                     }
                 }
@@ -272,11 +318,118 @@ fun SalesScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "DATA BERAT & SELISIH STOK",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "DATA BERAT & SELISIH STOK",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                if (state.attachedWeighingDraft == null) {
+                                    TextButton(
+                                        onClick = onOpenNota300ForSale,
+                                        modifier = Modifier.testTag("sales_open_nota300_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.GridView,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Timbang via Nota 300", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            val attachedDraft = state.attachedWeighingDraft
+                            if (attachedDraft != null) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                                            MaterialTheme.shapes.medium
+                                        )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "LAMPIRAN TIMBANGAN NOTA 300",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.secondary
+                                            )
+                                            Text(
+                                                text = "${attachedDraft.weights.size} ktk • ${attachedDraft.sackCount} krg",
+                                                style = TabularNumericStyle.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        SalesSummaryRow("Bruto Timbangan", Formatters.formatKg(attachedDraft.grossWeightKg))
+                                        if (attachedDraft.autoSackDeductionKg > 0.0) {
+                                            SalesSummaryRow(
+                                                "Pot. Karung Otomatis",
+                                                "-${Formatters.formatKg(attachedDraft.autoSackDeductionKg)}"
+                                            )
+                                        }
+                                        if (attachedDraft.deductionKg > 0.0) {
+                                            SalesSummaryRow(
+                                                "Potongan Manual",
+                                                "-${Formatters.formatKg(attachedDraft.deductionKg)}"
+                                            )
+                                        }
+                                        SalesSummaryRow("Netto Hasil Timbang", Formatters.formatKg(attachedDraft.netWeightKg))
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onOpenNota300ForSale,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(42.dp)
+                                                    .testTag("sales_edit_nota300_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Ubah Timbangan", fontSize = 12.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { salesViewModel.detachWeighingDraft() },
+                                                modifier = Modifier
+                                                    .height(42.dp)
+                                                    .testTag("sales_detach_nota300_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Lepas Lampiran",
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Lepas", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -629,7 +782,9 @@ fun SalesScreen(
                 item(key = "sales_save_button_item") {
                     Button(
                         onClick = {
-                            salesViewModel.saveSale { sale ->
+                            salesViewModel.saveSale(
+                                onWeighingDraftConsumed = onWeighingDraftConsumed
+                            ) { sale ->
                                 appViewModel.saveSalesTransaction(sale)
                             }
                         },
@@ -723,10 +878,15 @@ fun SalesScreen(
         )
     }
 
+    var showPrintSaleOptions by remember { mutableStateOf(false) }
+
     val saved = state.savedSale
     if (saved != null) {
         AlertDialog(
-            onDismissRequest = { salesViewModel.dismissSavedDialog(resetAfter = false) },
+            onDismissRequest = {
+                showPrintSaleOptions = false
+                salesViewModel.dismissSavedDialog(resetAfter = false)
+            },
             icon = {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
@@ -737,7 +897,7 @@ fun SalesScreen(
             },
             title = { Text("Penjualan Tersimpan!") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "${saved.buyerName} • ${saved.commodityName}",
                         style = MaterialTheme.typography.titleSmall
@@ -761,11 +921,47 @@ fun SalesScreen(
                         style = TabularNumericStyle.copy(fontSize = 16.sp),
                         color = if (saved.profitAmount >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
+                    val paySummary = buildList {
+                        if (saved.cashReceived > 0.5) add("Tunai ${Formatters.formatRupiah(saved.cashReceived)}")
+                        if (saved.bankReceived > 0.5) add("Bank ${Formatters.formatRupiah(saved.bankReceived)}")
+                        if (saved.unpaidAmount > 0.5) add("Piutang ${Formatters.formatRupiah(saved.unpaidAmount)}")
+                    }.joinToString(" • ")
+                    if (paySummary.isNotEmpty()) {
+                        Text(
+                            text = paySummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (saved.unpaidAmount > 0.5) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Button(
+                        onClick = { showPrintSaleOptions = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sales_print_nota_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Print,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Print Nota Penjualan (RawBT / Sistem)", fontWeight = FontWeight.Bold)
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = { salesViewModel.dismissSavedDialog(resetAfter = true) },
+                    onClick = {
+                        showPrintSaleOptions = false
+                        salesViewModel.dismissSavedDialog(resetAfter = true)
+                    },
                     modifier = Modifier.testTag("sales_new_entry_button")
                 ) {
                     Text("Input Penjualan Baru")
@@ -774,6 +970,7 @@ fun SalesScreen(
             dismissButton = {
                 TextButton(
                     onClick = {
+                        showPrintSaleOptions = false
                         salesViewModel.dismissSavedDialog(resetAfter = true)
                         onNavigateBack()
                     }
@@ -782,6 +979,19 @@ fun SalesScreen(
                 }
             }
         )
+
+        if (showPrintSaleOptions) {
+            PrintReceiptOptionsDialog(
+                title = "Print Nota Penjualan",
+                onExportToRawBtApp = {
+                    ThermalReceiptPrinter.exportSaleImageToSystem(context, saved, businessProfile)
+                },
+                onPrintViaSystemService = {
+                    ThermalReceiptPrinter.printSaleViaAndroidService(context, saved, businessProfile)
+                },
+                onDismiss = { showPrintSaleOptions = false }
+            )
+        }
     }
 }
 

@@ -8,6 +8,11 @@ import com.example.data.NotaRepository
 import com.example.data.model.BusinessProfile
 import com.example.data.model.CatalogType
 import com.example.data.model.CommodityConfig
+import com.example.data.model.ContactType
+import com.example.data.model.CustomerContact
+import com.example.data.model.DebtLedgerEntry
+import com.example.data.model.DeviceAccess
+import com.example.data.model.DeviceRole
 import com.example.data.model.SalesTransaction
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
@@ -16,9 +21,14 @@ import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.CommodityStockSummary
 import com.example.domain.FifoCalculator
+import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PartyLedgerSummary
+import com.example.util.DeviceIdentityStore
 import com.example.util.NetworkMonitor
+import com.example.util.PinSecurityHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,9 +36,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+data class DeviceAccessState(
+    val isInitialized: Boolean = false,
+    val currentDeviceId: String = "",
+    val currentDeviceName: String = "",
+    val effectiveRole: DeviceRole = DeviceRole.STAFF_NOTA_30,
+    val hasAdminPin: Boolean = false,
+    val currentDeviceRecord: DeviceAccess? = null
+)
 
 data class FinancialSummary(
     val initialCashBalance: Double = 0.0,
@@ -39,18 +60,33 @@ data class FinancialSummary(
     val totalBankOutPurchases: Double = 0.0,
     val totalCashInSales: Double = 0.0,
     val totalBankInSales: Double = 0.0,
+    val totalDebtCashIn: Double = 0.0,
+    val totalDebtCashOut: Double = 0.0,
+    val totalDebtBankIn: Double = 0.0,
+    val totalDebtBankOut: Double = 0.0,
     val totalPayableToSellers: Double = 0.0,
-    val totalReceivableFromBuyers: Double = 0.0
+    val totalReceivableFromBuyers: Double = 0.0,
+    val activePayablePartyCount: Int = 0,
+    val activeReceivablePartyCount: Int = 0
 )
 
 class AppViewModel(
     private val repository: NotaRepository,
     private val networkMonitor: NetworkMonitor,
     private val cloudSyncRepository: CloudSyncRepository,
+    private val deviceIdentityStore: DeviceIdentityStore,
     private val currentUserId: String
 ) : ViewModel() {
 
     private val idLocale = Locale("id", "ID")
+    val currentDeviceId: String = deviceIdentityStore.getOrCreateDeviceId()
+    val defaultDeviceName: String = deviceIdentityStore.getDefaultDeviceName()
+
+    private val _profileLoaded = MutableStateFlow(false)
+    private val _devicesLoaded = MutableStateFlow(false)
+    private var hasAutoRegisteredDevice = false
+    private var consecutiveFailedPinAttempts = 0
+    private var pinLockoutUntilMillis = 0L
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnlineFlow
         .stateIn(
@@ -60,19 +96,94 @@ class AppViewModel(
         )
 
     val businessProfile: StateFlow<BusinessProfile> = repository.observeBusinessProfile(currentUserId)
+        .onEach { _profileLoaded.value = true }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             Log.w(TAG, "Error observing business profile", firestoreError ?: error)
+            _profileLoaded.value = true
             emit(BusinessProfile(id = currentUserId, userId = currentUserId))
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = BusinessProfile(id = currentUserId, userId = currentUserId)
         )
+
+    val registeredDevices: StateFlow<List<DeviceAccess>> = repository.observeDevices(currentUserId)
+        .onEach { _devicesLoaded.value = true }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing devices", firestoreError ?: error)
+            _devicesLoaded.value = true
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val deviceAccessState: StateFlow<DeviceAccessState> = combine(
+        businessProfile,
+        registeredDevices,
+        _profileLoaded,
+        _devicesLoaded
+    ) { profile, devices, profileReady, devicesReady ->
+        val cachedRole = deviceIdentityStore.getCachedRole(currentUserId)
+        val cachedPin = deviceIdentityStore.getCachedPinEnabled(currentUserId)
+        val ready = profileReady && devicesReady
+        val hasPin = if (ready) profile.hasAdminPin else cachedPin
+        val record = devices.firstOrNull { it.deviceId == currentDeviceId }
+
+        val effectiveRole = when {
+            !ready -> {
+                // Fail-closed: if previously locked or unknown on first boot, wait before showing Admin
+                cachedRole ?: DeviceRole.STAFF_NOTA_30
+            }
+            record != null -> {
+                val role = if (!hasPin) DeviceRole.ADMIN else record.resolvedRole()
+                deviceIdentityStore.setCachedRole(currentUserId, role)
+                deviceIdentityStore.setCachedPinEnabled(currentUserId, hasPin)
+                role
+            }
+            else -> {
+                // New unregistered device: locked to Karyawan (Nota 30) automatically if Admin PIN is active
+                val initialRole = if (hasPin) DeviceRole.STAFF_NOTA_30 else DeviceRole.ADMIN
+                deviceIdentityStore.setCachedRole(currentUserId, initialRole)
+                deviceIdentityStore.setCachedPinEnabled(currentUserId, hasPin)
+                if (!hasAutoRegisteredDevice) {
+                    hasAutoRegisteredDevice = true
+                    registerCurrentDeviceInternal(initialRole)
+                }
+                initialRole
+            }
+        }
+
+        DeviceAccessState(
+            isInitialized = ready || cachedRole == DeviceRole.STAFF_NOTA_30,
+            currentDeviceId = currentDeviceId,
+            currentDeviceName = record?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+            effectiveRole = effectiveRole,
+            hasAdminPin = hasPin,
+            currentDeviceRecord = record
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = DeviceAccessState(
+            isInitialized = deviceIdentityStore.getCachedRole(currentUserId) == DeviceRole.STAFF_NOTA_30,
+            currentDeviceId = currentDeviceId,
+            currentDeviceName = defaultDeviceName,
+            effectiveRole = deviceIdentityStore.getCachedRole(currentUserId) ?: DeviceRole.STAFF_NOTA_30,
+            hasAdminPin = deviceIdentityStore.getCachedPinEnabled(currentUserId)
+        )
+    )
 
     private val firestoreCommoditiesFlow: StateFlow<List<CommodityConfig>> =
         repository.observeCommodities(currentUserId)
@@ -151,6 +262,36 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
+    val contacts: StateFlow<List<CustomerContact>> = repository.observeContacts(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing contacts", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val debtEntries: StateFlow<List<DebtLedgerEntry>> = repository.observeDebtEntries(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing debtEntries", firestoreError ?: error)
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
     val pendingSyncCount: StateFlow<Int> = combine(transactionsState, salesState) { txState, saleState ->
         val txPending = if (txState is UiState.Success) txState.data.count { it.pendingSync } else 0
         val salePending = if (saleState is UiState.Success) saleState.data.count { it.pendingSync } else 0
@@ -161,8 +302,12 @@ class AppViewModel(
         initialValue = 0
     )
 
-    val savedSellers: StateFlow<List<String>> = combine(catalogFlow, transactionsState) { catalog, txState ->
+    val savedSellers: StateFlow<List<String>> = combine(contacts, catalogFlow, transactionsState) { contactList, catalog, txState ->
         val map = linkedMapOf<String, String>()
+        contactList.filter { it.resolvedContactType() == ContactType.SUPPLIER }.forEach { entry ->
+            val key = entry.name.trim().lowercase(idLocale)
+            if (key.isNotEmpty() && key !in map) map[key] = entry.name.trim()
+        }
         catalog.filter { it.resolvedType() == CatalogType.SELLER }.forEach { entry ->
             val key = entry.name.trim().lowercase(idLocale)
             if (key.isNotEmpty() && key !in map) map[key] = entry.name.trim()
@@ -181,8 +326,12 @@ class AppViewModel(
         initialValue = emptyList()
     )
 
-    val savedBuyers: StateFlow<List<String>> = combine(catalogFlow, salesState) { catalog, saleState ->
+    val savedBuyers: StateFlow<List<String>> = combine(contacts, catalogFlow, salesState) { contactList, catalog, saleState ->
         val map = linkedMapOf<String, String>()
+        contactList.filter { it.resolvedContactType() == ContactType.BUYER }.forEach { entry ->
+            val key = entry.name.trim().lowercase(idLocale)
+            if (key.isNotEmpty() && key !in map) map[key] = entry.name.trim()
+        }
         catalog.filter { it.resolvedType() == CatalogType.BUYER }.forEach { entry ->
             val key = entry.name.trim().lowercase(idLocale)
             if (key.isNotEmpty() && key !in map) map[key] = entry.name.trim()
@@ -231,33 +380,65 @@ class AppViewModel(
         initialValue = CommodityRules.defaultCommodities
     )
 
+    val partySummaries: StateFlow<List<PartyLedgerSummary>> = combine(
+        contacts,
+        transactionsState,
+        salesState,
+        debtEntries
+    ) { contactList, txState, saleState, entries ->
+        val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
+        val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
+        PartyBalanceCalculator.computePartySummaries(
+            contacts = contactList,
+            purchases = purchases,
+            sales = sales,
+            debtEntries = entries
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyList()
+    )
+
     val financialSummary: StateFlow<FinancialSummary> = combine(
         businessProfile,
         transactionsState,
-        salesState
-    ) { profile, txState, saleState ->
+        salesState,
+        partySummaries,
+        debtEntries
+    ) { profile, txState, saleState, summaries, entries ->
         val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
         val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
 
         val cashOut = purchases.sumOf { it.cashPaid }
         val bankOut = purchases.sumOf { it.bankPaid }
-        val payable = purchases.sumOf { it.unpaidAmount }
-
         val cashIn = sales.sumOf { it.cashReceived }
         val bankIn = sales.sumOf { it.bankReceived }
-        val receivable = sales.sumOf { it.unpaidAmount }
+
+        val debtImpact = PartyBalanceCalculator.computeDebtCashImpact(entries)
+
+        val totalPayable = summaries.sumOf { it.currentPayable }
+        val totalReceivable = summaries.sumOf { it.currentReceivable }
+        val payableCount = summaries.count { it.currentPayable > 0.5 }
+        val receivableCount = summaries.count { it.currentReceivable > 0.5 }
 
         FinancialSummary(
             initialCashBalance = profile.initialCashBalance,
             initialBankBalance = profile.initialBankBalance,
-            currentCashBalance = profile.initialCashBalance + cashIn - cashOut,
-            currentBankBalance = profile.initialBankBalance + bankIn - bankOut,
+            currentCashBalance = profile.initialCashBalance + cashIn + debtImpact.cashIn - cashOut - debtImpact.cashOut,
+            currentBankBalance = profile.initialBankBalance + bankIn + debtImpact.bankIn - bankOut - debtImpact.bankOut,
             totalCashOutPurchases = cashOut,
             totalBankOutPurchases = bankOut,
             totalCashInSales = cashIn,
             totalBankInSales = bankIn,
-            totalPayableToSellers = payable,
-            totalReceivableFromBuyers = receivable
+            totalDebtCashIn = debtImpact.cashIn,
+            totalDebtCashOut = debtImpact.cashOut,
+            totalDebtBankIn = debtImpact.bankIn,
+            totalDebtBankOut = debtImpact.bankOut,
+            totalPayableToSellers = totalPayable,
+            totalReceivableFromBuyers = totalReceivable,
+            activePayablePartyCount = payableCount,
+            activeReceivablePartyCount = receivableCount
         )
     }.stateIn(
         scope = viewModelScope,
@@ -453,8 +634,307 @@ class AppViewModel(
         )
     }
 
+    fun saveContact(
+        contact: CustomerContact,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveContact(
+                contact = contact,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = "Profil \"${saved.name}\" berhasil disimpan."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menyimpan profil: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteContact(
+        contactId: String,
+        contactName: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.deleteContact(
+                contactId = contactId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Profil \"$contactName\" berhasil dihapus."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus profil: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun saveDebtEntry(
+        entry: DebtLedgerEntry,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveDebtEntry(
+                entry = entry,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = "${saved.resolvedEntryType().shortLabel} untuk ${saved.contactName} tercatat (${saved.resolvedPaymentMethod().label})."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mencatat mutasi: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteDebtEntry(entryId: String) {
+        viewModelScope.launch {
+            val result = repository.deleteDebtEntry(
+                entryId = entryId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Catatan cicilan/kasbon berhasil dihapus."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus catatan: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    // ==================== MULTI-DEVICE ACCESS & ADMIN PIN ====================
+
+    private fun registerCurrentDeviceInternal(role: DeviceRole) {
+        viewModelScope.launch {
+            repository.upsertDeviceAccess(
+                deviceId = currentDeviceId,
+                deviceName = defaultDeviceName,
+                role = role,
+                existsInCloud = false,
+                isOnline = isOnline.value
+            )
+        }
+    }
+
+    fun setOrUpdateAdminPin(
+        newPin: String,
+        currentPinIfRequired: String = "",
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (!PinSecurityHelper.isValidPinFormat(newPin)) {
+            onError("PIN Admin harus terdiri dari 4 sampai 6 angka.")
+            return
+        }
+        val profile = businessProfile.value
+        viewModelScope.launch {
+            if (profile.hasAdminPin) {
+                val matchesOld = withContext(Dispatchers.Default) {
+                    PinSecurityHelper.verifyPin(
+                        pin = currentPinIfRequired,
+                        saltHex = profile.adminPinSalt,
+                        expectedHashHex = profile.adminPinHash
+                    )
+                }
+                if (!matchesOld) {
+                    onError("PIN Admin lama tidak cocok.")
+                    return@launch
+                }
+            }
+
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                val generatedSalt = PinSecurityHelper.generateSaltHex()
+                val computedHash = PinSecurityHelper.hashPin(newPin, generatedSalt)
+                generatedSalt to computedHash
+            }
+
+            val pinResult = repository.saveAdminPin(
+                adminPinHash = hash,
+                adminPinSalt = salt,
+                existingProfile = profile,
+                isOnline = isOnline.value
+            )
+            pinResult.onSuccess {
+                deviceIdentityStore.setCachedPinEnabled(currentUserId, true)
+                // Ensure the current device is explicitly recorded as ADMIN
+                val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
+                repository.upsertDeviceAccess(
+                    deviceId = currentDeviceId,
+                    deviceName = existingDev?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+                    role = DeviceRole.ADMIN,
+                    existsInCloud = existingDev != null,
+                    isOnline = isOnline.value
+                )
+                deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.ADMIN)
+                _statusBanner.value = "PIN Admin berhasil disimpan. Perangkat baru otomatis terkunci Mode Karyawan."
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal menyimpan PIN Admin.")
+            }
+        }
+    }
+
+    fun verifyAdminPinAndUnlockCurrentDevice(
+        enteredPin: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMillis) {
+            val remainingSec = ((pinLockoutUntilMillis - now) / 1000L).coerceAtLeast(1L)
+            onError("Terlalu banyak percobaan salah. Coba lagi dalam $remainingSec detik.")
+            return
+        }
+        val profile = businessProfile.value
+        if (!profile.hasAdminPin) {
+            onError("PIN Admin belum diatur di akun ini.")
+            return
+        }
+        viewModelScope.launch {
+            val valid = withContext(Dispatchers.Default) {
+                PinSecurityHelper.verifyPin(
+                    pin = enteredPin,
+                    saltHex = profile.adminPinSalt,
+                    expectedHashHex = profile.adminPinHash
+                )
+            }
+            if (!valid) {
+                consecutiveFailedPinAttempts += 1
+                if (consecutiveFailedPinAttempts >= MAX_PIN_ATTEMPTS) {
+                    pinLockoutUntilMillis = System.currentTimeMillis() + PIN_COOLDOWN_MILLIS
+                    consecutiveFailedPinAttempts = 0
+                    onError("PIN salah 5 kali. Tunggu 30 detik sebelum mencoba lagi.")
+                } else {
+                    val left = MAX_PIN_ATTEMPTS - consecutiveFailedPinAttempts
+                    onError("PIN Admin salah. Sisa percobaan: $left")
+                }
+                return@launch
+            }
+
+            consecutiveFailedPinAttempts = 0
+            pinLockoutUntilMillis = 0L
+            val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
+            val result = repository.upsertDeviceAccess(
+                deviceId = currentDeviceId,
+                deviceName = existingDev?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+                role = DeviceRole.ADMIN,
+                existsInCloud = existingDev != null,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.ADMIN)
+                _statusBanner.value = "Mode Admin berhasil dibuka pada perangkat ini."
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal membuka akses perangkat.")
+            }
+        }
+    }
+
+    fun updateDeviceRole(
+        device: DeviceAccess,
+        newRole: DeviceRole,
+        onError: (String) -> Unit = {}
+    ) {
+        if (newRole == DeviceRole.STAFF_NOTA_30 && !businessProfile.value.hasAdminPin) {
+            onError("Buat PIN Admin terlebih dahulu sebelum mengunci perangkat ke Mode Karyawan.")
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.upsertDeviceAccess(
+                deviceId = device.deviceId,
+                deviceName = device.deviceName.ifBlank { defaultDeviceName },
+                role = newRole,
+                existsInCloud = true,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                if (device.deviceId == currentDeviceId) {
+                    deviceIdentityStore.setCachedRole(currentUserId, newRole)
+                }
+                val actionLabel = if (newRole == DeviceRole.STAFF_NOTA_30) {
+                    "dikunci ke Mode Karyawan (Nota 30)"
+                } else {
+                    "dibuka menjadi Admin (Akses Penuh)"
+                }
+                _statusBanner.value = "${device.deviceName} $actionLabel."
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal mengubah peran perangkat.")
+            }
+        }
+    }
+
+    fun lockCurrentDeviceToStaff(
+        onError: (String) -> Unit = {}
+    ) {
+        if (!businessProfile.value.hasAdminPin) {
+            onError("Buat PIN Admin terlebih dahulu sebelum mengunci perangkat ini.")
+            return
+        }
+        val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
+        viewModelScope.launch {
+            val result = repository.upsertDeviceAccess(
+                deviceId = currentDeviceId,
+                deviceName = existingDev?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
+                role = DeviceRole.STAFF_NOTA_30,
+                existsInCloud = existingDev != null,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.STAFF_NOTA_30)
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal mengunci perangkat.")
+            }
+        }
+    }
+
+    fun renameDevice(
+        device: DeviceAccess,
+        newName: String,
+        onComplete: () -> Unit = {}
+    ) {
+        val clean = newName.trim().take(80)
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.upsertDeviceAccess(
+                deviceId = device.deviceId,
+                deviceName = clean,
+                role = device.resolvedRole(),
+                existsInCloud = true,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Nama perangkat diubah menjadi \"$clean\"."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mengganti nama perangkat: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteDeviceRecord(device: DeviceAccess) {
+        if (device.deviceId == currentDeviceId) {
+            _statusBanner.value = "Tidak dapat menghapus perangkat yang sedang dipakai."
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.deleteDeviceAccess(
+                deviceId = device.deviceId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Perangkat \"${device.deviceName}\" dihapus dari daftar."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus perangkat: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "AppViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val MAX_PIN_ATTEMPTS = 5
+        const val PIN_COOLDOWN_MILLIS = 30_000L
     }
 }

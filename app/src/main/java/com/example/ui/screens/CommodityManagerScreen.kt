@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.CommodityConfig
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 
@@ -68,6 +69,7 @@ fun CommodityManagerScreen(
     appViewModel: AppViewModel,
     onNavigateBack: () -> Unit
 ) {
+    val adaptive = LocalAdaptiveLayout.current
     val commodities by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -102,16 +104,18 @@ fun CommodityManagerScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("commodity_manager_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
+                    if (!adaptive.isNavigationRailVisible) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("commodity_manager_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali"
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -144,7 +148,7 @@ fun CommodityManagerScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp),
+                    .widthIn(max = adaptive.maxContentWidth),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -180,16 +184,43 @@ fun CommodityManagerScreen(
                     }
                 }
 
-                items(
-                    items = commodities,
-                    key = { it.id.ifBlank { it.name } }
-                ) { item ->
-                    CommodityConfigCard(
-                        config = item,
-                        canDelete = commodities.size > 1,
-                        onEdit = { editingItem = item },
-                        onDelete = { deleteCandidate = item }
-                    )
+                if (adaptive.useTwoColumnCards) {
+                    items(
+                        items = commodities.chunked(2),
+                        key = { pair -> pair.joinToString("_") { it.id.ifBlank { it.name } } }
+                    ) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            pair.forEach { item ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    CommodityConfigCard(
+                                        config = item,
+                                        canDelete = commodities.size > 1,
+                                        onEdit = { editingItem = item },
+                                        onDelete = { deleteCandidate = item }
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = commodities,
+                        key = { it.id.ifBlank { it.name } }
+                    ) { item ->
+                        CommodityConfigCard(
+                            config = item,
+                            canDelete = commodities.size > 1,
+                            onEdit = { editingItem = item },
+                            onDelete = { deleteCandidate = item }
+                        )
+                    }
                 }
             }
         }

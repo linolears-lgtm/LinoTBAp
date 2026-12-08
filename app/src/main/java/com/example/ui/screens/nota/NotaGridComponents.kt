@@ -220,8 +220,8 @@ fun WeighingBlockCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val blockHeader = if (totalCells == NotaUiState.CAPACITY_10) {
-                    "NOTA RINGKAS • KOTAK 1–10"
+                val blockHeader = if (totalCells == NotaUiState.CAPACITY_30) {
+                    "BLOK ${blockIndex + 1} • KOTAK $startBox–$endBox (3×5)"
                 } else {
                     "BLOK ${blockIndex + 1} • KOTAK $startBox–$endBox"
                 }
@@ -245,8 +245,8 @@ fun WeighingBlockCard(
             }
 
             // Vertical columns side-by-side so composition & focus order strictly follow:
-            // Nota 10: Col 1 (1..5), Col 2 (6..10)
-            // Nota 300: Col 1 (1..5), Col 2 (6..10), Col 3 (11..15)
+            // Block 1: Col 1 (1..5), Col 2 (6..10), Col 3 (11..15)
+            // Block 2 (Nota 30): Col 1 (16..20), Col 2 (21..25), Col 3 (26..30)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)

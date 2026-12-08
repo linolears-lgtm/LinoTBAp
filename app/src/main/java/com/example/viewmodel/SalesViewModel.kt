@@ -3,10 +3,12 @@ package com.example.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.SalesTransaction
+import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.FifoCalculationResult
 import com.example.domain.FifoCalculator
+import com.example.domain.Formatters
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +27,7 @@ data class SalesUiState(
     val bankReceivedInput: String = "",
     val purchasesSnapshot: List<WeighingTransaction> = emptyList(),
     val salesSnapshot: List<SalesTransaction> = emptyList(),
+    val attachedWeighingDraft: WeighingSaleDraft? = null,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedSale: SalesTransaction? = null
@@ -103,6 +106,38 @@ class SalesViewModel : ViewModel() {
 
     fun updateDate(millis: Long) {
         _uiState.update { it.copy(saleDateMillis = millis) }
+    }
+
+    fun applyWeighingDraft(draft: WeighingSaleDraft) {
+        val netFormatted = formatDecimalForInput(draft.netWeightKg)
+        val priceFormatted = if (draft.pricePerKg > 0.0) {
+            formatDecimalForInput(draft.pricePerKg)
+        } else {
+            null
+        }
+        _uiState.update { prev ->
+            prev.copy(
+                saleDateMillis = draft.dateMillis,
+                buyerName = draft.partyName.ifBlank { prev.buyerName }.take(100),
+                commodityName = draft.commodityName.take(80),
+                stockSoldInput = netFormatted,
+                actualSoldInput = netFormatted,
+                sellPricePerKgInput = priceFormatted ?: prev.sellPricePerKgInput,
+                attachedWeighingDraft = draft,
+                errorMessage = null,
+                savedSale = null
+            )
+        }
+    }
+
+    fun detachWeighingDraft() {
+        _uiState.update { it.copy(attachedWeighingDraft = null) }
+    }
+
+    private fun formatDecimalForInput(value: Double): String {
+        if (value <= 0.0) return ""
+        val plain = Formatters.formatWeightPlain(value)
+        return plain.replace(",", ".")
     }
 
     fun updateBuyerName(name: String) {
@@ -190,6 +225,7 @@ class SalesViewModel : ViewModel() {
     }
 
     fun saveSale(
+        onWeighingDraftConsumed: () -> Unit = {},
         onSave: suspend (SalesTransaction) -> Result<SalesTransaction>
     ) {
         val current = _uiState.value
@@ -220,6 +256,7 @@ class SalesViewModel : ViewModel() {
         }
 
         val fifo = current.fifoResult
+        val draft = current.attachedWeighingDraft
         val sale = SalesTransaction(
             saleDateMillis = current.saleDateMillis,
             buyerName = buyer,
@@ -234,14 +271,32 @@ class SalesViewModel : ViewModel() {
             profitAmount = current.profitAmount,
             cashReceived = current.cashReceived,
             bankReceived = current.bankReceived,
-            unpaidAmount = current.unpaidAmount
+            unpaidAmount = current.unpaidAmount,
+            weights = draft?.weights.orEmpty(),
+            weightCellIndices = draft?.weightCellIndices.orEmpty(),
+            grossWeightKg = draft?.grossWeightKg ?: 0.0,
+            sackCount = draft?.sackCount ?: 0L,
+            sackTarePerSackKg = draft?.sackTarePerSackKg ?: 0.0,
+            autoSackDeductionKg = draft?.autoSackDeductionKg ?: 0.0,
+            deductionType = draft?.deductionType?.name ?: com.example.data.model.DeductionType.PERCENT.name,
+            deductionValue = draft?.deductionValue ?: 0.0,
+            deductionKg = draft?.deductionKg ?: 0.0
         )
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = onSave(sale)
             result.onSuccess { saved ->
-                _uiState.update { it.copy(isSaving = false, savedSale = saved) }
+                if (draft != null) {
+                    onWeighingDraftConsumed()
+                }
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        savedSale = saved,
+                        attachedWeighingDraft = null
+                    )
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(

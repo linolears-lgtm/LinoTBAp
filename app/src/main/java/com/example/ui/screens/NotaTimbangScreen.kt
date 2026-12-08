@@ -28,6 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tune
@@ -68,16 +71,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.WeighingSaleDraft
 import com.example.domain.Formatters
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.screens.nota.CollapsibleSummaryDock
 import com.example.ui.screens.nota.SaveSuccessDialog
 import com.example.ui.screens.nota.VoiceAssistantControlBar
 import com.example.ui.screens.nota.VoiceReadyBlue
 import com.example.ui.screens.nota.VoiceStopRed
 import com.example.ui.screens.nota.WeighingBlockCard
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.util.IndonesianVoiceParser
 import com.example.util.ReceiptExporter
+import com.example.util.ThermalReceiptPrinter
 import com.example.util.TwoWayVoiceController
 import com.example.util.VoiceAction
 import com.example.viewmodel.AppViewModel
@@ -92,7 +99,11 @@ fun NotaTimbangScreen(
     appViewModel: AppViewModel,
     notaViewModel: NotaViewModel,
     onNavigateBack: () -> Unit,
-    onOpenCommodityManager: () -> Unit = {}
+    onOpenCommodityManager: () -> Unit = {},
+    onSendToSales: ((WeighingSaleDraft) -> Unit)? = null,
+    isStaffLockedMode: Boolean = false,
+    onOpenStaffTodayHistory: (() -> Unit)? = null,
+    onRequestAdminUnlock: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val state by notaViewModel.uiState.collectAsStateWithLifecycle()
@@ -207,23 +218,27 @@ fun NotaTimbangScreen(
         }
     }
 
+    val adaptive = LocalAdaptiveLayout.current
+    val blocksPerRow = if (adaptive.useTwoBlocksPerRow) 2 else 1
+    val blockRowCount = (state.visibleBlocks + blocksPerRow - 1) / blocksPerRow
     val blockListOffset = 3 + if (state.errorMessage != null) 1 else 0
 
-    LaunchedEffect(state.activeVoiceIndex, state.isVoiceActive, state.visibleBlocks) {
+    LaunchedEffect(state.activeVoiceIndex, state.isVoiceActive, state.visibleBlocks, blocksPerRow) {
         val activeIdx = state.activeVoiceIndex
         if (state.isVoiceActive && activeIdx != null) {
             val blockIdx = activeIdx / state.cellsPerBlock
             if (blockIdx in 0 until state.visibleBlocks) {
-                listState.animateScrollToItem(index = blockListOffset + blockIdx)
+                val rowIdx = blockIdx / blocksPerRow
+                listState.animateScrollToItem(index = blockListOffset + rowIdx)
             }
         }
     }
 
-    LaunchedEffect(state.pendingFocusCellIndex, state.visibleBlocks) {
+    LaunchedEffect(state.pendingFocusCellIndex, state.visibleBlocks, blocksPerRow) {
         val nextIdx = state.pendingFocusCellIndex ?: return@LaunchedEffect
         val blockIdx = nextIdx / state.cellsPerBlock
         if (blockIdx in 0 until state.visibleBlocks) {
-            val lazyIdx = blockListOffset + blockIdx
+            val lazyIdx = blockListOffset + (blockIdx / blocksPerRow)
             val visibleItems = listState.layoutInfo.visibleItemsInfo
             val isBlockVisible = visibleItems.any { it.index == lazyIdx }
             if (!isBlockVisible) {
@@ -237,7 +252,12 @@ fun NotaTimbangScreen(
         notaViewModel.consumePendingFocusCell()
     }
 
-    val screenTitle = if (state.isCompactTenMode) "Nota Timbang 10" else "Nota Timbang 300"
+    val screenTitle = if (state.isCompactThirtyMode) "Nota Timbang 30" else "Nota Timbang 300"
+    val screenSubtitle = if (isStaffLockedMode) {
+        "Mode Karyawan • ${state.filledCount} / ${state.gridCapacity} kotak"
+    } else {
+        "${state.filledCount} / ${state.gridCapacity} kotak terisi"
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -251,29 +271,43 @@ fun NotaTimbangScreen(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "${state.filledCount} / ${state.gridCapacity} kotak terisi",
+                            text = screenSubtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (state.isVoiceActive) {
-                                voiceController.stopSession()
-                                notaViewModel.stopVoiceSession("Mode Siap")
-                            }
-                            onNavigateBack()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("nota_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali"
-                        )
+                    if (isStaffLockedMode) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Mode Karyawan Terkunci",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    } else if (!adaptive.isNavigationRailVisible) {
+                        IconButton(
+                            onClick = {
+                                if (state.isVoiceActive) {
+                                    voiceController.stopSession()
+                                    notaViewModel.stopVoiceSession("Mode Siap")
+                                }
+                                onNavigateBack()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("nota_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali"
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -285,7 +319,7 @@ fun NotaTimbangScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(if (state.isVoiceActive) VoiceStopRed else VoiceReadyBlue),
                             contentAlignment = Alignment.Center
@@ -294,7 +328,49 @@ fun NotaTimbangScreen(
                                 imageVector = if (state.isVoiceActive) Icons.Filled.StopCircle else Icons.Filled.Mic,
                                 contentDescription = if (state.isVoiceActive) "Stop Suara" else "Input Suara",
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    if (isStaffLockedMode && onOpenStaffTodayHistory != null) {
+                        IconButton(
+                            onClick = {
+                                if (state.isVoiceActive) {
+                                    voiceController.stopSession()
+                                    notaViewModel.stopVoiceSession("Mode Siap")
+                                }
+                                onOpenStaffTodayHistory()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("staff_today_history_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = "Riwayat Hari Ini",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    if (isStaffLockedMode && onRequestAdminUnlock != null) {
+                        IconButton(
+                            onClick = {
+                                if (state.isVoiceActive) {
+                                    voiceController.stopSession()
+                                    notaViewModel.stopVoiceSession("Mode Siap")
+                                }
+                                onRequestAdminUnlock()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("staff_unlock_admin_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "Buka Mode Admin (PIN)",
+                                tint = MaterialTheme.colorScheme.secondary
                             )
                         }
                     }
@@ -337,6 +413,20 @@ fun NotaTimbangScreen(
                     notaViewModel.saveTransaction { tx ->
                         appViewModel.saveWeighingTransaction(tx)
                     }
+                },
+                onSendToSalesClick = if (!state.isCompactThirtyMode && onSendToSales != null) {
+                    {
+                        if (state.isVoiceActive) {
+                            voiceController.stopSession()
+                            notaViewModel.stopVoiceSession("Mode Siap")
+                        }
+                        val draft = notaViewModel.buildSaleDraft()
+                        if (draft != null) {
+                            onSendToSales(draft)
+                        }
+                    }
+                } else {
+                    null
                 }
             )
         }
@@ -351,7 +441,7 @@ fun NotaTimbangScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 680.dp),
+                    .widthIn(max = adaptive.maxContentWidth),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -432,45 +522,80 @@ fun NotaTimbangScreen(
                                 }
                             }
 
-                            EditableComboBox(
-                                label = "Nama Penjual / Pelanggan",
-                                value = state.sellerName,
-                                onValueChange = { notaViewModel.updateSellerName(it) },
-                                suggestions = savedSellers,
-                                placeholder = "Ketik atau pilih nama penjual...",
-                                testTagPrefix = "seller_combobox"
-                            )
-
                             val tareHint = if (state.sackTarePerSackKg > 0.0) {
                                 " • Pot. karung: ${Formatters.formatWeightPlain(state.sackTarePerSackKg)} kg/krg"
                             } else {
                                 " • Tanpa pot. karung"
                             }
-                            EditableComboBox(
-                                label = "Jenis Barang",
-                                value = state.commodityName,
-                                onValueChange = { notaViewModel.updateCommodityName(it) },
-                                suggestions = savedCommodities,
-                                placeholder = "Pilih atau ketik komoditas...",
-                                testTagPrefix = "commodity_combobox",
-                                supportingText = "Batas 1 krg: <= ${Formatters.formatWeightPlain(state.sackThresholdKg)} kg$tareHint"
-                            )
+                            val commoditySupporting =
+                                "Batas 1 krg: <= ${Formatters.formatWeightPlain(state.sackThresholdKg)} kg$tareHint"
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(
-                                    onClick = onOpenCommodityManager,
-                                    modifier = Modifier.testTag("nota_manage_commodities_button")
+                            if (adaptive.useTwoColumnCards) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Tune,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Atur Jenis Barang & Pot. Karung")
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        EditableComboBox(
+                                            label = "Nama Penjual / Pelanggan",
+                                            value = state.sellerName,
+                                            onValueChange = { notaViewModel.updateSellerName(it) },
+                                            suggestions = savedSellers,
+                                            placeholder = "Ketik atau pilih nama penjual...",
+                                            testTagPrefix = "seller_combobox"
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        EditableComboBox(
+                                            label = "Jenis Barang",
+                                            value = state.commodityName,
+                                            onValueChange = { notaViewModel.updateCommodityName(it) },
+                                            suggestions = savedCommodities,
+                                            placeholder = "Pilih atau ketik komoditas...",
+                                            testTagPrefix = "commodity_combobox",
+                                            supportingText = commoditySupporting
+                                        )
+                                    }
+                                }
+                            } else {
+                                EditableComboBox(
+                                    label = "Nama Penjual / Pelanggan",
+                                    value = state.sellerName,
+                                    onValueChange = { notaViewModel.updateSellerName(it) },
+                                    suggestions = savedSellers,
+                                    placeholder = "Ketik atau pilih nama penjual...",
+                                    testTagPrefix = "seller_combobox"
+                                )
+
+                                EditableComboBox(
+                                    label = "Jenis Barang",
+                                    value = state.commodityName,
+                                    onValueChange = { notaViewModel.updateCommodityName(it) },
+                                    suggestions = savedCommodities,
+                                    placeholder = "Pilih atau ketik komoditas...",
+                                    testTagPrefix = "commodity_combobox",
+                                    supportingText = commoditySupporting
+                                )
+                            }
+
+                            if (!isStaffLockedMode) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = onOpenCommodityManager,
+                                        modifier = Modifier.testTag("nota_manage_commodities_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Tune,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Atur Jenis Barang & Pot. Karung")
+                                    }
                                 }
                             }
                         }
@@ -483,8 +608,8 @@ fun NotaTimbangScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val gridLabel = if (state.isCompactTenMode) {
-                            "GRID RINGKAS (URUT KOLOM 1–5, 6–10)"
+                        val gridLabel = if (state.isCompactThirtyMode) {
+                            "GRID RINGKAS 30 (2 BLOK × 3×5 • 1–15, 16–30)"
                         } else {
                             "GRID TIMBANGAN (URUT KOLOM 1–5, 6–10, 11–15)"
                         }
@@ -502,22 +627,61 @@ fun NotaTimbangScreen(
                 }
 
                 items(
-                    count = state.visibleBlocks,
-                    key = { blockIdx -> "weighing_block_${state.gridCapacity}_$blockIdx" }
-                ) { blockIdx ->
-                    WeighingBlockCard(
-                        blockIndex = blockIdx,
-                        colsPerBlock = state.colsPerBlock,
-                        totalCells = state.gridCapacity,
-                        cells = state.cells,
-                        activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
-                        focusRequesters = focusRequesters,
-                        onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
-                        onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
-                    )
+                    count = blockRowCount,
+                    key = { rowIdx -> "weighing_block_row_${state.gridCapacity}_${blocksPerRow}_$rowIdx" }
+                ) { rowIdx ->
+                    if (blocksPerRow == 2) {
+                        val firstBlock = rowIdx * 2
+                        val secondBlock = firstBlock + 1
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                WeighingBlockCard(
+                                    blockIndex = firstBlock,
+                                    colsPerBlock = state.colsPerBlock,
+                                    totalCells = state.gridCapacity,
+                                    cells = state.cells,
+                                    activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
+                                    focusRequesters = focusRequesters,
+                                    onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
+                                    onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
+                                )
+                            }
+                            if (secondBlock < state.visibleBlocks) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    WeighingBlockCard(
+                                        blockIndex = secondBlock,
+                                        colsPerBlock = state.colsPerBlock,
+                                        totalCells = state.gridCapacity,
+                                        cells = state.cells,
+                                        activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
+                                        focusRequesters = focusRequesters,
+                                        onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
+                                        onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        WeighingBlockCard(
+                            blockIndex = rowIdx,
+                            colsPerBlock = state.colsPerBlock,
+                            totalCells = state.gridCapacity,
+                            cells = state.cells,
+                            activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
+                            focusRequesters = focusRequesters,
+                            onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
+                            onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
+                        )
+                    }
                 }
 
-                if (!state.isCompactTenMode) {
+                if (!state.isCompactThirtyMode) {
                     item(key = "grid_expansion_controls") {
                         Row(
                             modifier = Modifier
@@ -641,11 +805,14 @@ fun NotaTimbangScreen(
         )
     }
 
+    var showPrintOptionsForSaved by remember { mutableStateOf(false) }
+
     val savedTx = state.savedTransaction
     if (savedTx != null) {
         SaveSuccessDialog(
             transaction = savedTx,
             profile = businessProfile,
+            onPrintNota = { showPrintOptionsForSaved = true },
             onSharePng = {
                 ReceiptExporter.shareReceiptPngToWhatsApp(context, savedTx, businessProfile)
             },
@@ -653,11 +820,26 @@ fun NotaTimbangScreen(
                 ReceiptExporter.shareTextToWhatsApp(context, savedTx, businessProfile)
             },
             onFinishAndClear = {
+                showPrintOptionsForSaved = false
                 notaViewModel.dismissSavedDialog(resetAfter = true)
             },
             onKeepEditing = {
+                showPrintOptionsForSaved = false
                 notaViewModel.dismissSavedDialog(resetAfter = false)
             }
         )
+
+        if (showPrintOptionsForSaved) {
+            PrintReceiptOptionsDialog(
+                title = "Print Nota Timbang",
+                onExportToRawBtApp = {
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(context, savedTx, businessProfile)
+                },
+                onPrintViaSystemService = {
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(context, savedTx, businessProfile)
+                },
+                onDismiss = { showPrintOptionsForSaved = false }
+            )
+        }
     }
 }

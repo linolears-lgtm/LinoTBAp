@@ -2,6 +2,7 @@ package com.example.ui.screens.ledger
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,6 +49,7 @@ import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.FinancialSummary
 import java.util.Locale
@@ -109,10 +111,11 @@ fun LedgerFinanceTab(
             .sortedWith(compareByDescending<CustomerFinanceRow> { it.unpaidAmount }.thenByDescending { it.totalValue })
     }
 
+    val adaptive = LocalAdaptiveLayout.current
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 680.dp),
+            .widthIn(max = adaptive.maxContentWidth),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -163,8 +166,8 @@ fun LedgerFinanceTab(
                             title = "Kas Tunai",
                             currentBalance = summary.currentCashBalance,
                             initialBalance = summary.initialCashBalance,
-                            cashIn = summary.totalCashInSales,
-                            cashOut = summary.totalCashOutPurchases,
+                            cashIn = summary.totalCashInSales + summary.totalDebtCashIn,
+                            cashOut = summary.totalCashOutPurchases + summary.totalDebtCashOut,
                             icon = Icons.Filled.Payments,
                             accent = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
@@ -173,8 +176,8 @@ fun LedgerFinanceTab(
                             title = "Kas Bank",
                             currentBalance = summary.currentBankBalance,
                             initialBalance = summary.initialBankBalance,
-                            cashIn = summary.totalBankInSales,
-                            cashOut = summary.totalBankOutPurchases,
+                            cashIn = summary.totalBankInSales + summary.totalDebtBankIn,
+                            cashOut = summary.totalBankOutPurchases + summary.totalDebtBankOut,
                             icon = Icons.Filled.AccountBalance,
                             accent = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.weight(1f)
@@ -188,13 +191,13 @@ fun LedgerFinanceTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         DebtSummaryChip(
-                            label = "Sisa Hutang (Ke Penjual)",
+                            label = "Total Utang (${summary.activePayablePartyCount} orang)",
                             amount = summary.totalPayableToSellers,
                             accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                         DebtSummaryChip(
-                            label = "Sisa Piutang (Dari Pembeli)",
+                            label = "Total Piutang (${summary.activeReceivablePartyCount} orang)",
                             amount = summary.totalReceivableFromBuyers,
                             accent = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.weight(1f)
@@ -217,6 +220,34 @@ fun LedgerFinanceTab(
         if (sellerRows.isEmpty()) {
             item(key = "finance_sellers_empty") {
                 EmptyFinanceCard("Belum ada transaksi pembelian tercatat.")
+            }
+        } else if (adaptive.useTwoColumnCards) {
+            val pairedSellers = sellerRows.chunked(2)
+            items(pairedSellers, key = { pair -> "seller_pair_${pair.first().customerName}" }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        CustomerFinanceCard(
+                            row = pair[0],
+                            unpaidLabel = "Sisa Hutang",
+                            unpaidAccent = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (pair.size > 1) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            CustomerFinanceCard(
+                                row = pair[1],
+                                unpaidLabel = "Sisa Hutang",
+                                unpaidAccent = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         } else {
             items(sellerRows, key = { "seller_${it.customerName}" }) { row ->
@@ -241,6 +272,34 @@ fun LedgerFinanceTab(
         if (buyerRows.isEmpty()) {
             item(key = "finance_buyers_empty") {
                 EmptyFinanceCard("Belum ada transaksi penjualan tercatat.")
+            }
+        } else if (adaptive.useTwoColumnCards) {
+            val pairedBuyers = buyerRows.chunked(2)
+            items(pairedBuyers, key = { pair -> "buyer_pair_${pair.first().customerName}" }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        CustomerFinanceCard(
+                            row = pair[0],
+                            unpaidLabel = "Sisa Piutang",
+                            unpaidAccent = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    if (pair.size > 1) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            CustomerFinanceCard(
+                                row = pair[1],
+                                unpaidLabel = "Sisa Piutang",
+                                unpaidAccent = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         } else {
             items(buyerRows, key = { "buyer_${it.customerName}" }) { row ->

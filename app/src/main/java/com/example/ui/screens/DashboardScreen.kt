@@ -26,12 +26,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Speed
@@ -75,6 +79,7 @@ import com.example.R
 import com.example.data.model.BusinessProfile
 import com.example.data.model.UiState
 import com.example.domain.Formatters
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 
@@ -83,12 +88,16 @@ fun DashboardScreen(
     appViewModel: AppViewModel,
     userDisplayName: String?,
     userEmail: String?,
-    onNavigateToNota10: () -> Unit,
+    onNavigateToNota30: () -> Unit,
     onNavigateToNota300: () -> Unit,
     onNavigateToSales: () -> Unit,
     onNavigateToBukuBesar: () -> Unit,
+    onNavigateToCustomers: () -> Unit,
+    onNavigateToReceivableList: () -> Unit,
+    onNavigateToPayableList: () -> Unit,
     onNavigateToRiwayat: () -> Unit,
     onNavigateToCommodities: () -> Unit,
+    onNavigateToDevices: () -> Unit,
     onSignOutConfirmed: () -> Unit
 ) {
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
@@ -97,7 +106,10 @@ fun DashboardScreen(
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
+    val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
+    val registeredDevices by appViewModel.registeredDevices.collectAsStateWithLifecycle()
+    val deviceAccessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -114,6 +126,7 @@ fun DashboardScreen(
 
     val purchaseCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
     val saleCount = (salesState as? UiState.Success)?.data?.size ?: 0
+    val adaptive = LocalAdaptiveLayout.current
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -129,7 +142,7 @@ fun DashboardScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 640.dp),
+                    .widthIn(max = adaptive.maxContentWidth),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -282,10 +295,39 @@ fun DashboardScreen(
                     }
                 }
 
-                // Section: Nota Timbang (Two separate cards side-by-side: Nota 10 & Nota 300)
+                // Live Total Piutang & Total Utang Clickable Strip (right below Kas Tunai & Kas Bank)
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        DebtDashboardTile(
+                            title = "TOTAL PIUTANG",
+                            subtitle = "${financialSummary.activeReceivablePartyCount} orang • Piutang kita",
+                            amount = financialSummary.totalReceivableFromBuyers,
+                            icon = Icons.Filled.ArrowDownward,
+                            accent = MaterialTheme.colorScheme.secondary,
+                            tag = "dashboard_total_piutang_card",
+                            onClick = onNavigateToReceivableList,
+                            modifier = Modifier.weight(1f)
+                        )
+                        DebtDashboardTile(
+                            title = "TOTAL UTANG",
+                            subtitle = "${financialSummary.activePayablePartyCount} orang • Utang kita",
+                            amount = financialSummary.totalPayableToSellers,
+                            icon = Icons.Filled.ArrowUpward,
+                            accent = MaterialTheme.colorScheme.error,
+                            tag = "dashboard_total_utang_card",
+                            onClick = onNavigateToPayableList,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Section: Nota Timbang (Two separate cards side-by-side: Nota 30 & Nota 300)
                 item {
                     Text(
-                        text = "NOTA TIMBANG (PEMBELIAN)",
+                        text = "NOTA TIMBANG (BELI & JUAL)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp)
@@ -298,18 +340,18 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         NotaModeCard(
-                            title = "Nota 10",
-                            subtitle = "10 kolom ringkas (2×5) + suara",
+                            title = "Nota 30",
+                            subtitle = "30 kotak (2× 3×5) ringkas + suara",
                             badge = "RINGKAS",
                             icon = Icons.Filled.Speed,
                             accentColor = MaterialTheme.colorScheme.secondary,
-                            tag = "menu_nota_10_card",
-                            onClick = onNavigateToNota10,
+                            tag = "menu_nota_30_card",
+                            onClick = onNavigateToNota30,
                             modifier = Modifier.weight(1f)
                         )
                         NotaModeCard(
                             title = "Nota 300",
-                            subtitle = "300 kolom lengkap (20 blok) + suara",
+                            subtitle = "300 kotak (beli & kirim jual) + suara",
                             badge = "LENGKAP",
                             icon = Icons.Filled.Scale,
                             accentColor = MaterialTheme.colorScheme.primary,
@@ -329,52 +371,185 @@ fun DashboardScreen(
                     )
                 }
 
-                item {
-                    MenuNavigationCard(
-                        title = "Penjualan (FIFO)",
-                        description = "Catat penjualan, modal FIFO otomatis, selisih penyusutan, & kas masuk",
-                        icon = Icons.Filled.PointOfSale,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        trailingLabel = "$saleCount jual",
-                        tag = "menu_sales_card",
-                        onClick = onNavigateToSales
-                    )
-                }
+                if (adaptive.useTwoColumnCards) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Penjualan (FIFO)",
+                                    description = "Catat penjualan, modal FIFO otomatis, selisih penyusutan, & kas masuk",
+                                    icon = Icons.Filled.PointOfSale,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    trailingLabel = "$saleCount jual",
+                                    tag = "menu_sales_card",
+                                    onClick = onNavigateToSales
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Buku Besar & Keuangan",
+                                    description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
+                                    icon = Icons.Filled.AccountBalanceWallet,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    trailingLabel = "Analitik",
+                                    tag = "menu_buku_besar_card",
+                                    onClick = onNavigateToBukuBesar
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Catatan Customer",
+                                    description = "Daftar Nasabah/Supplier & Buyer, alamat/desa, telepon, saldo awal & cicilan",
+                                    icon = Icons.Filled.People,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    trailingLabel = "${partySummaries.size} orang",
+                                    tag = "menu_customers_card",
+                                    onClick = onNavigateToCustomers
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = stringResource(id = R.string.menu_riwayat),
+                                    description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA & print",
+                                    icon = Icons.Filled.History,
+                                    accentColor = MaterialTheme.colorScheme.tertiary,
+                                    trailingLabel = "${purchaseCount + saleCount} data",
+                                    tag = "menu_riwayat_card",
+                                    onClick = onNavigateToRiwayat
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Kelola Jenis Barang",
+                                    description = "Edit nama komoditas, batas berat/karung, & potongan karung otomatis",
+                                    icon = Icons.Filled.Inventory2,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    trailingLabel = "${commodityConfigs.size} barang",
+                                    tag = "menu_commodities_card",
+                                    onClick = onNavigateToCommodities
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Akses & Perangkat",
+                                    description = "PIN Admin, kunci HP karyawan khusus Nota 30, & kontrol jarak jauh",
+                                    icon = Icons.Filled.AdminPanelSettings,
+                                    accentColor = if (deviceAccessState.hasAdminPin) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.secondary
+                                    },
+                                    trailingLabel = if (deviceAccessState.hasAdminPin) {
+                                        "${registeredDevices.size} HP • PIN Aktif"
+                                    } else {
+                                        "${registeredDevices.size} HP"
+                                    },
+                                    tag = "menu_devices_card",
+                                    onClick = onNavigateToDevices
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        MenuNavigationCard(
+                            title = "Penjualan (FIFO)",
+                            description = "Catat penjualan, modal FIFO otomatis, selisih penyusutan, & kas masuk",
+                            icon = Icons.Filled.PointOfSale,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            trailingLabel = "$saleCount jual",
+                            tag = "menu_sales_card",
+                            onClick = onNavigateToSales
+                        )
+                    }
 
-                item {
-                    MenuNavigationCard(
-                        title = "Buku Besar & Keuangan",
-                        description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
-                        icon = Icons.Filled.AccountBalanceWallet,
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        trailingLabel = "Analitik",
-                        tag = "menu_buku_besar_card",
-                        onClick = onNavigateToBukuBesar
-                    )
-                }
+                    item {
+                        MenuNavigationCard(
+                            title = "Buku Besar & Keuangan",
+                            description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
+                            icon = Icons.Filled.AccountBalanceWallet,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            trailingLabel = "Analitik",
+                            tag = "menu_buku_besar_card",
+                            onClick = onNavigateToBukuBesar
+                        )
+                    }
 
-                item {
-                    MenuNavigationCard(
-                        title = stringResource(id = R.string.menu_riwayat),
-                        description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA",
-                        icon = Icons.Filled.History,
-                        accentColor = MaterialTheme.colorScheme.tertiary,
-                        trailingLabel = "${purchaseCount + saleCount} data",
-                        tag = "menu_riwayat_card",
-                        onClick = onNavigateToRiwayat
-                    )
-                }
+                    item {
+                        MenuNavigationCard(
+                            title = "Catatan Customer",
+                            description = "Daftar Nasabah/Supplier & Buyer, alamat/desa, telepon, saldo awal & cicilan",
+                            icon = Icons.Filled.People,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            trailingLabel = "${partySummaries.size} orang",
+                            tag = "menu_customers_card",
+                            onClick = onNavigateToCustomers
+                        )
+                    }
 
-                item {
-                    MenuNavigationCard(
-                        title = "Kelola Jenis Barang",
-                        description = "Edit nama komoditas, batas berat/karung, & potongan karung otomatis",
-                        icon = Icons.Filled.Inventory2,
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        trailingLabel = "${commodityConfigs.size} barang",
-                        tag = "menu_commodities_card",
-                        onClick = onNavigateToCommodities
-                    )
+                    item {
+                        MenuNavigationCard(
+                            title = stringResource(id = R.string.menu_riwayat),
+                            description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA",
+                            icon = Icons.Filled.History,
+                            accentColor = MaterialTheme.colorScheme.tertiary,
+                            trailingLabel = "${purchaseCount + saleCount} data",
+                            tag = "menu_riwayat_card",
+                            onClick = onNavigateToRiwayat
+                        )
+                    }
+
+                    item {
+                        MenuNavigationCard(
+                            title = "Kelola Jenis Barang",
+                            description = "Edit nama komoditas, batas berat/karung, & potongan karung otomatis",
+                            icon = Icons.Filled.Inventory2,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            trailingLabel = "${commodityConfigs.size} barang",
+                            tag = "menu_commodities_card",
+                            onClick = onNavigateToCommodities
+                        )
+                    }
+
+                    item {
+                        MenuNavigationCard(
+                            title = "Akses & Perangkat",
+                            description = "PIN Admin, kunci HP karyawan khusus Nota 30, & kontrol jarak jauh",
+                            icon = Icons.Filled.AdminPanelSettings,
+                            accentColor = if (deviceAccessState.hasAdminPin) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            trailingLabel = if (deviceAccessState.hasAdminPin) {
+                                "${registeredDevices.size} HP • PIN Aktif"
+                            } else {
+                                "${registeredDevices.size} HP"
+                            },
+                            tag = "menu_devices_card",
+                            onClick = onNavigateToDevices
+                        )
+                    }
                 }
 
                 item {
@@ -482,6 +657,68 @@ fun DashboardScreen(
                 TextButton(onClick = { showSignOutDialog = false }) { Text("Batal") }
             }
         )
+    }
+}
+
+@Composable
+private fun DebtDashboardTile(
+    title: String,
+    subtitle: String,
+    amount: Double,
+    icon: ImageVector,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = accent.copy(alpha = 0.12f),
+        modifier = modifier
+            .clip(MaterialTheme.shapes.large)
+            .border(1.dp, accent.copy(alpha = 0.42f), MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = Formatters.formatRupiah(amount),
+                style = TabularNumericStyle.copy(fontSize = 15.sp),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

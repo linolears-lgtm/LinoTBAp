@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -63,10 +64,16 @@ import com.example.data.model.SyncedTransaction
 import com.example.data.model.UiState
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
+import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.screens.riwayat.SaleDetailDialog
+import com.example.ui.screens.riwayat.SaleDetailPane
 import com.example.ui.screens.riwayat.TransactionDetailDialog
+import com.example.ui.screens.riwayat.TransactionDetailPane
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.util.ReceiptExporter
+import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -76,18 +83,25 @@ fun RiwayatScreen(
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val adaptive = LocalAdaptiveLayout.current
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedPurchaseDetail by remember { mutableStateOf<SyncedTransaction?>(null) }
+    var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
+    var dialogPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingDeletePurchase by remember { mutableStateOf<WeighingTransaction?>(null) }
-    var selectedSaleDetail by remember { mutableStateOf<SyncedSale?>(null) }
+    var selectedSaleKey by remember { mutableStateOf<String?>(null) }
+    var dialogSale by remember { mutableStateOf<SyncedSale?>(null) }
     var pendingDeleteSale by remember { mutableStateOf<SalesTransaction?>(null) }
+    var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
+    var pendingPrintSale by remember { mutableStateOf<SyncedSale?>(null) }
 
-    val purchaseCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
-    val saleCount = (salesState as? UiState.Success)?.data?.size ?: 0
+    val purchases = (transactionsState as? UiState.Success)?.data.orEmpty()
+    val sales = (salesState as? UiState.Success)?.data.orEmpty()
+    val purchaseCount = purchases.size
+    val saleCount = sales.size
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -109,16 +123,18 @@ fun RiwayatScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("riwayat_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Kembali"
-                            )
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("riwayat_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -167,23 +183,94 @@ fun RiwayatScreen(
                         if (state.data.isEmpty()) {
                             EmptyRiwayatState(
                                 title = "Belum Ada Riwayat Pembelian",
-                                subtitle = "Nota timbang 10 atau 300 yang Anda simpan akan muncul di sini."
+                                subtitle = "Nota timbang 30 atau 300 yang Anda simpan akan muncul di sini."
                             )
+                        } else if (adaptive.useListDetail) {
+                            val activePurchase = state.data.firstOrNull { purchaseKey(it) == selectedPurchaseKey }
+                                ?: state.data.firstOrNull()
+                            val activeKey = activePurchase?.let { purchaseKey(it) }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(0.45f)
+                                        .fillMaxHeight(),
+                                    contentPadding = PaddingValues(bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(
+                                        items = state.data,
+                                        key = { purchaseKey(it) }
+                                    ) { syncedItem ->
+                                        val key = purchaseKey(syncedItem)
+                                        TransactionHistoryCard(
+                                            item = syncedItem,
+                                            isSelected = key == activeKey,
+                                            onClick = { selectedPurchaseKey = key },
+                                            onDeleteClick = { pendingDeletePurchase = syncedItem.transaction }
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(0.55f)
+                                        .fillMaxHeight()
+                                ) {
+                                    if (activePurchase != null) {
+                                        TransactionDetailPane(
+                                            item = activePurchase,
+                                            profile = businessProfile,
+                                            onPrintNota = { pendingPrintPurchase = activePurchase },
+                                            onSharePng = {
+                                                ReceiptExporter.shareReceiptPngToWhatsApp(
+                                                    context,
+                                                    activePurchase.transaction,
+                                                    businessProfile
+                                                )
+                                            },
+                                            onShareText = {
+                                                ReceiptExporter.shareTextToWhatsApp(
+                                                    context,
+                                                    activePurchase.transaction,
+                                                    businessProfile
+                                                )
+                                            },
+                                            onDeleteClick = { pendingDeletePurchase = activePurchase.transaction },
+                                            canDelete = true
+                                        )
+                                    } else {
+                                        EmptyDetailPanePlaceholder(
+                                            title = "Pilih Transaksi Pembelian",
+                                            subtitle = "Ketuk salah satu nota di sebelah kiri untuk melihat rincian dan cetak ulang."
+                                        )
+                                    }
+                                }
+                            }
                         } else {
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .widthIn(max = 680.dp),
+                                    .widthIn(max = adaptive.maxContentWidth),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
                                     items = state.data,
-                                    key = { item -> item.transaction.id.ifBlank { "${item.transaction.transactionDateMillis}_${item.transaction.sellerName}" } }
+                                    key = { purchaseKey(it) }
                                 ) { syncedItem ->
                                     TransactionHistoryCard(
                                         item = syncedItem,
-                                        onClick = { selectedPurchaseDetail = syncedItem },
+                                        isSelected = false,
+                                        onClick = {
+                                            selectedPurchaseKey = purchaseKey(syncedItem)
+                                            dialogPurchase = syncedItem
+                                        },
                                         onDeleteClick = { pendingDeletePurchase = syncedItem.transaction }
                                     )
                                 }
@@ -209,21 +296,76 @@ fun RiwayatScreen(
                                 title = "Belum Ada Riwayat Penjualan",
                                 subtitle = "Transaksi penjualan yang Anda catat di menu Penjualan akan muncul di sini."
                             )
+                        } else if (adaptive.useListDetail) {
+                            val activeSale = state.data.firstOrNull { saleKey(it) == selectedSaleKey }
+                                ?: state.data.firstOrNull()
+                            val activeKey = activeSale?.let { saleKey(it) }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(0.45f)
+                                        .fillMaxHeight(),
+                                    contentPadding = PaddingValues(bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(
+                                        items = state.data,
+                                        key = { saleKey(it) }
+                                    ) { syncedSale ->
+                                        val key = saleKey(syncedSale)
+                                        SaleHistoryCard(
+                                            item = syncedSale,
+                                            isSelected = key == activeKey,
+                                            onClick = { selectedSaleKey = key },
+                                            onDeleteClick = { pendingDeleteSale = syncedSale.sale }
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(0.55f)
+                                        .fillMaxHeight()
+                                ) {
+                                    if (activeSale != null) {
+                                        SaleDetailPane(
+                                            item = activeSale,
+                                            onPrintNota = { pendingPrintSale = activeSale },
+                                            onDeleteClick = { pendingDeleteSale = activeSale.sale }
+                                        )
+                                    } else {
+                                        EmptyDetailPanePlaceholder(
+                                            title = "Pilih Transaksi Penjualan",
+                                            subtitle = "Ketuk salah satu penjualan di sebelah kiri untuk melihat rincian FIFO dan cetak ulang."
+                                        )
+                                    }
+                                }
+                            }
                         } else {
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .widthIn(max = 680.dp),
+                                    .widthIn(max = adaptive.maxContentWidth),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
                                     items = state.data,
-                                    key = { item -> item.sale.id.ifBlank { "${item.sale.saleDateMillis}_${item.sale.buyerName}" } }
+                                    key = { saleKey(it) }
                                 ) { syncedSale ->
                                     SaleHistoryCard(
                                         item = syncedSale,
-                                        onClick = { selectedSaleDetail = syncedSale },
+                                        isSelected = false,
+                                        onClick = {
+                                            selectedSaleKey = saleKey(syncedSale)
+                                            dialogSale = syncedSale
+                                        },
                                         onDeleteClick = { pendingDeleteSale = syncedSale.sale }
                                     )
                                 }
@@ -235,12 +377,13 @@ fun RiwayatScreen(
         }
     }
 
-    val detailPurchase = selectedPurchaseDetail
+    val detailPurchase = if (!adaptive.useListDetail) dialogPurchase else null
     if (detailPurchase != null) {
         TransactionDetailDialog(
             item = detailPurchase,
             profile = businessProfile,
-            onDismiss = { selectedPurchaseDetail = null },
+            onDismiss = { dialogPurchase = null },
+            onPrintNota = { pendingPrintPurchase = detailPurchase },
             onSharePng = {
                 ReceiptExporter.shareReceiptPngToWhatsApp(context, detailPurchase.transaction, businessProfile)
             },
@@ -248,21 +391,50 @@ fun RiwayatScreen(
                 ReceiptExporter.shareTextToWhatsApp(context, detailPurchase.transaction, businessProfile)
             },
             onDeleteClick = {
-                selectedPurchaseDetail = null
+                dialogPurchase = null
                 pendingDeletePurchase = detailPurchase.transaction
             }
         )
     }
 
-    val detailSale = selectedSaleDetail
+    val detailSale = if (!adaptive.useListDetail) dialogSale else null
     if (detailSale != null) {
         SaleDetailDialog(
             item = detailSale,
-            onDismiss = { selectedSaleDetail = null },
+            onDismiss = { dialogSale = null },
+            onPrintNota = { pendingPrintSale = detailSale },
             onDeleteClick = {
-                selectedSaleDetail = null
+                dialogSale = null
                 pendingDeleteSale = detailSale.sale
             }
+        )
+    }
+
+    val printPurchase = pendingPrintPurchase
+    if (printPurchase != null) {
+        PrintReceiptOptionsDialog(
+            title = "Print Ulang Nota Timbang",
+            onExportToRawBtApp = {
+                ThermalReceiptPrinter.exportPurchaseImageToSystem(context, printPurchase.transaction, businessProfile)
+            },
+            onPrintViaSystemService = {
+                ThermalReceiptPrinter.printPurchaseViaAndroidService(context, printPurchase.transaction, businessProfile)
+            },
+            onDismiss = { pendingPrintPurchase = null }
+        )
+    }
+
+    val printSale = pendingPrintSale
+    if (printSale != null) {
+        PrintReceiptOptionsDialog(
+            title = "Print Ulang Nota Penjualan",
+            onExportToRawBtApp = {
+                ThermalReceiptPrinter.exportSaleImageToSystem(context, printSale.sale, businessProfile)
+            },
+            onPrintViaSystemService = {
+                ThermalReceiptPrinter.printSaleViaAndroidService(context, printSale.sale, businessProfile)
+            },
+            onDismiss = { pendingPrintSale = null }
         )
     }
 
@@ -329,6 +501,12 @@ fun RiwayatScreen(
     }
 }
 
+private fun purchaseKey(item: SyncedTransaction): String =
+    item.transaction.id.ifBlank { "${item.transaction.transactionDateMillis}_${item.transaction.sellerName}" }
+
+private fun saleKey(item: SyncedSale): String =
+    item.sale.id.ifBlank { "${item.sale.saleDateMillis}_${item.sale.buyerName}" }
+
 @Composable
 private fun ErrorCenteredBox(message: String) {
     Box(
@@ -374,19 +552,26 @@ private fun EmptyRiwayatState(title: String, subtitle: String) {
 @Composable
 private fun TransactionHistoryCard(
     item: SyncedTransaction,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val tx = item.transaction
     val syncColor = if (item.pendingSync) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .border(if (isSelected) 2.dp else 1.dp, borderColor, MaterialTheme.shapes.large)
             .clickable(onClick = onClick)
             .testTag("history_item_card")
     ) {
@@ -506,19 +691,26 @@ private fun TransactionHistoryCard(
 @Composable
 private fun SaleHistoryCard(
     item: SyncedSale,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val sale = item.sale
     val syncColor = if (item.pendingSync) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .border(if (isSelected) 2.dp else 1.dp, borderColor, MaterialTheme.shapes.large)
             .clickable(onClick = onClick)
             .testTag("sale_history_card")
     ) {
@@ -531,11 +723,29 @@ private fun SaleHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = Formatters.formatDateTime(sale.saleDateMillis),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = Formatters.formatDateTime(sale.saleDateMillis),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (sale.hasWeighingDetails) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "Nota 300 • ${sale.weights.size} ktk",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)

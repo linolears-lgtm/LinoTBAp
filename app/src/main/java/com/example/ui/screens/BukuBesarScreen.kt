@@ -72,6 +72,7 @@ import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
 import com.example.ui.screens.ledger.LedgerFinanceTab
 import com.example.ui.screens.ledger.LedgerProfitTab
+import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 import java.util.Calendar
@@ -175,6 +176,8 @@ fun BukuBesarScreen(
             .sortedByDescending { it.totalValueRp }
     }
 
+    val adaptive = LocalAdaptiveLayout.current
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
@@ -196,16 +199,18 @@ fun BukuBesarScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("buku_besar_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Kembali"
-                            )
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("buku_besar_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -352,10 +357,11 @@ private fun PurchasesAndStockTab(
     onOpenDateRange: () -> Unit,
     onClearDateRange: () -> Unit
 ) {
+    val adaptive = LocalAdaptiveLayout.current
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 680.dp),
+            .widthIn(max = adaptive.maxContentWidth),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -377,25 +383,55 @@ private fun PurchasesAndStockTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    DynamicFilterDropdownRow(
-                        label = "Nama Penjual",
-                        placeholder = "Pilih penjual tersimpan",
-                        selectedValue = selectedSeller,
-                        options = sellerOptions,
-                        onSelect = onSelectSeller,
-                        onClear = onClearSeller,
-                        testTagPrefix = "filter_seller"
-                    )
+                    if (adaptive.useTwoColumnCards) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                DynamicFilterDropdownRow(
+                                    label = "Nama Penjual",
+                                    placeholder = "Pilih penjual tersimpan",
+                                    selectedValue = selectedSeller,
+                                    options = sellerOptions,
+                                    onSelect = onSelectSeller,
+                                    onClear = onClearSeller,
+                                    testTagPrefix = "filter_seller"
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                DynamicFilterDropdownRow(
+                                    label = "Jenis Barang",
+                                    placeholder = "Pilih barang tersimpan",
+                                    selectedValue = selectedCommodity,
+                                    options = commodityOptions,
+                                    onSelect = onSelectCommodity,
+                                    onClear = onClearCommodity,
+                                    testTagPrefix = "filter_commodity"
+                                )
+                            }
+                        }
+                    } else {
+                        DynamicFilterDropdownRow(
+                            label = "Nama Penjual",
+                            placeholder = "Pilih penjual tersimpan",
+                            selectedValue = selectedSeller,
+                            options = sellerOptions,
+                            onSelect = onSelectSeller,
+                            onClear = onClearSeller,
+                            testTagPrefix = "filter_seller"
+                        )
 
-                    DynamicFilterDropdownRow(
-                        label = "Jenis Barang",
-                        placeholder = "Pilih barang tersimpan",
-                        selectedValue = selectedCommodity,
-                        options = commodityOptions,
-                        onSelect = onSelectCommodity,
-                        onClear = onClearCommodity,
-                        testTagPrefix = "filter_commodity"
-                    )
+                        DynamicFilterDropdownRow(
+                            label = "Jenis Barang",
+                            placeholder = "Pilih barang tersimpan",
+                            selectedValue = selectedCommodity,
+                            options = commodityOptions,
+                            onSelect = onSelectCommodity,
+                            onClear = onClearCommodity,
+                            testTagPrefix = "filter_commodity"
+                        )
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -448,7 +484,7 @@ private fun PurchasesAndStockTab(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (adaptive.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -469,11 +505,6 @@ private fun PurchasesAndStockTab(
                         modifier = Modifier.weight(1f),
                         tag = "metric_total_netto"
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
                     LedgerMetricCard(
                         title = "Total Karung",
                         value = "$totalKarung karung",
@@ -491,6 +522,51 @@ private fun PurchasesAndStockTab(
                         tag = "metric_total_nilai"
                     )
                 }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LedgerMetricCard(
+                            title = "Total Berat Bruto",
+                            value = Formatters.formatKg(totalBrutoKg),
+                            icon = Icons.Filled.Scale,
+                            accent = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                            tag = "metric_total_bruto"
+                        )
+                        LedgerMetricCard(
+                            title = "Total Berat Netto",
+                            value = Formatters.formatKg(totalNettoKg),
+                            icon = Icons.Filled.TrendingUp,
+                            accent = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            tag = "metric_total_netto"
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LedgerMetricCard(
+                            title = "Total Karung",
+                            value = "$totalKarung karung",
+                            icon = Icons.Filled.Inventory2,
+                            accent = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f),
+                            tag = "metric_total_karung"
+                        )
+                        LedgerMetricCard(
+                            title = "Total Nilai Beli",
+                            value = Formatters.formatRupiah(totalNilaiRp),
+                            icon = Icons.Filled.AccountBalanceWallet,
+                            accent = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            tag = "metric_total_nilai"
+                        )
+                    }
+                }
             }
         }
 
@@ -504,52 +580,25 @@ private fun PurchasesAndStockTab(
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
-            items(commodityStocks, key = { "stock_${it.commodityName}" }) { stock ->
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                ) {
+            if (adaptive.useTwoColumnCards) {
+                val pairedStocks = commodityStocks.chunked(2)
+                items(pairedStocks, key = { pair -> "stock_pair_${pair.first().commodityName}" }) { pair ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stock.commodityName,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "Beli ${Formatters.formatKg(stock.totalPurchasedKg)} • Jual Stok ${Formatters.formatKg(stock.totalStockSoldKg)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (kotlin.math.abs(stock.totalVarianceKg) > 0.0001) {
-                                Text(
-                                    text = "Selisih tercatat: ${Formatters.formatSignedKg(stock.totalVarianceKg)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (stock.totalVarianceKg < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "Sisa ${Formatters.formatKg(stock.remainingStockKg)}",
-                                style = TabularNumericStyle.copy(fontSize = 14.sp),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = Formatters.formatRupiah(stock.inventoryValueRp),
-                                style = TabularNumericStyle.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.secondary
-                            )
+                        Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = pair[0]) }
+                        if (pair.size > 1) {
+                            Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = pair[1]) }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
+                }
+            } else {
+                items(commodityStocks, key = { "stock_${it.commodityName}" }) { stock ->
+                    CommodityStockCard(stock = stock)
                 }
             }
         }
@@ -588,47 +637,118 @@ private fun PurchasesAndStockTab(
                     }
                 }
             }
-        } else {
-            items(breakdowns, key = { "bd_${it.commodityName}" }) { row ->
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+        } else if (adaptive.useTwoColumnCards) {
+            val pairedBreakdowns = breakdowns.chunked(2)
+            items(pairedBreakdowns, key = { pair -> "bd_pair_${pair.first().commodityName}" }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = row.commodityName,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "${row.txCount} nota • Bruto ${Formatters.formatKg(row.totalGrossKg)} • ${row.totalSacks} krg",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = Formatters.formatRupiah(row.totalValueRp),
-                                style = TabularNumericStyle.copy(fontSize = 14.sp),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "Netto ${Formatters.formatKg(row.totalNetKg)}",
-                                style = TabularNumericStyle.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
+                    Box(modifier = Modifier.weight(1f)) { CommodityBreakdownCard(row = pair[0]) }
+                    if (pair.size > 1) {
+                        Box(modifier = Modifier.weight(1f)) { CommodityBreakdownCard(row = pair[1]) }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
+            }
+        } else {
+            items(breakdowns, key = { "bd_${it.commodityName}" }) { row ->
+                CommodityBreakdownCard(row = row)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommodityStockCard(stock: CommodityStockSummary) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stock.commodityName,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Beli ${Formatters.formatKg(stock.totalPurchasedKg)} • Jual Stok ${Formatters.formatKg(stock.totalStockSoldKg)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (kotlin.math.abs(stock.totalVarianceKg) > 0.0001) {
+                    Text(
+                        text = "Selisih tercatat: ${Formatters.formatSignedKg(stock.totalVarianceKg)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (stock.totalVarianceKg < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "Sisa ${Formatters.formatKg(stock.remainingStockKg)}",
+                    style = TabularNumericStyle.copy(fontSize = 14.sp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = Formatters.formatRupiah(stock.inventoryValueRp),
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommodityBreakdownCard(row: CommodityBreakdown) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = row.commodityName,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "${row.txCount} nota • Bruto ${Formatters.formatKg(row.totalGrossKg)} • ${row.totalSacks} krg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = Formatters.formatRupiah(row.totalValueRp),
+                    style = TabularNumericStyle.copy(fontSize = 14.sp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Netto ${Formatters.formatKg(row.totalNetKg)}",
+                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.secondary
+                )
             }
         }
     }
