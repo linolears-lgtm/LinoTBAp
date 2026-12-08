@@ -27,10 +27,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & accept licenses
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept all Android SDK licenses
+      - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
       - name: Decode debug keystore
@@ -48,33 +48,46 @@ jobs:
       - name: Build Android APK
         run: ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Prepare APK filename
-        id: apk
+      - name: Prepare APK and release metadata
+        id: release_meta
         run: |
           APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_SOURCE" ]; then
             echo "APK tidak ditemukan di $APK_SOURCE"
             exit 1
           fi
+
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          APK_NAME="NotaTimbang-v1.0-build-${RUN_NUM}.apk"
           mkdir -p release-artifacts
-          cp "$APK_SOURCE" "release-artifacts/NotaTimbang-v1.0-build-${{ github.run_number }}.apk"
-          echo "apk_path=release-artifacts/NotaTimbang-v1.0-build-${{ github.run_number }}.apk" >> "$GITHUB_OUTPUT"
+          cp "$APK_SOURCE" "release-artifacts/${APK_NAME}"
+
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            RELEASE_NAME="Nota Timbang & Buku Besar (${GITHUB_REF_NAME})"
+          else
+            TAG_NAME="v1.0-build-${RUN_NUM}"
+            RELEASE_NAME="Nota Timbang & Buku Besar (Build ${RUN_NUM})"
+          fi
+
+          echo "apk_path=release-artifacts/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=NotaTimbang-APK-build-${RUN_NUM}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NotaTimbang-APK-build-${{ github.run_number }}
-          path: ${{ steps.apk.outputs.apk_path }}
+          name: "${{ steps.release_meta.outputs.artifact_name }}"
+          path: "${{ steps.release_meta.outputs.apk_path }}"
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0-build-{0}', github.run_number) }}
-          name: Nota Timbang & Buku Besar (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})
-          body: |
-            APK otomatis dibuat oleh GitHub Actions untuk **Nota Timbang & Buku Besar**.
-            Unduh file `.apk` di bawah pada bagian **Assets** untuk memasang di perangkat Android.
-          files: ${{ steps.apk.outputs.apk_path }}
+          tag_name: "${{ steps.release_meta.outputs.tag_name }}"
+          name: "${{ steps.release_meta.outputs.release_name }}"
+          body: "APK otomatis dibuat oleh GitHub Actions untuk Nota Timbang & Buku Besar. Unduh file .apk pada bagian Assets di bawah untuk memasang di perangkat Android."
+          files: "${{ steps.release_meta.outputs.apk_path }}"
           draft: false
           prerelease: false
