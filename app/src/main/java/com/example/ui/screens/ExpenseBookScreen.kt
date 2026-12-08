@@ -157,9 +157,12 @@ fun ExpenseBookScreen(
     }
 
     val yearOptions = remember(allSyncedExpenses, currentYear) {
-        val years = allSyncedExpenses.map {
-            Calendar.getInstance().apply { timeInMillis = it.expense.expenseDateMillis }.get(Calendar.YEAR)
-        }.toMutableSet()
+        val cal = Calendar.getInstance()
+        val years = mutableSetOf<Int>()
+        allSyncedExpenses.forEach {
+            cal.timeInMillis = it.expense.expenseDateMillis
+            years.add(cal.get(Calendar.YEAR))
+        }
         for (y in (currentYear - 4)..(currentYear + 1)) years.add(y)
         years.sortedDescending()
     }
@@ -360,7 +363,7 @@ fun ExpenseBookScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Summary Card
-                        item(key = "expense_summary_card") {
+                        item(key = "expense_summary_card", contentType = "summary") {
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -435,7 +438,7 @@ fun ExpenseBookScreen(
                         }
 
                         // Filter Card
-                        item(key = "expense_filter_card") {
+                        item(key = "expense_filter_card", contentType = "filter") {
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -731,7 +734,7 @@ fun ExpenseBookScreen(
                         }
 
                         // List Header
-                        item(key = "expense_list_header") {
+                        item(key = "expense_list_header", contentType = "section_header") {
                             Text(
                                 text = "DAFTAR CATATAN PENGELUARAN (${filteredExpenses.size})",
                                 style = MaterialTheme.typography.labelMedium,
@@ -741,7 +744,7 @@ fun ExpenseBookScreen(
                         }
 
                         if (filteredExpenses.isEmpty()) {
-                            item(key = "expense_empty_card") {
+                            item(key = "expense_empty_card", contentType = "empty_box") {
                                 Surface(
                                     shape = MaterialTheme.shapes.large,
                                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -797,7 +800,8 @@ fun ExpenseBookScreen(
                             val pairs = filteredExpenses.chunked(2)
                             items(
                                 items = pairs,
-                                key = { pair -> "exp_pair_${pair.first().expense.id.ifBlank { pair.first().expense.expenseDateMillis.toString() }}" }
+                                key = { pair -> "exp_pair_${pair.first().expense.id.ifBlank { pair.first().expense.expenseDateMillis.toString() }}" },
+                                contentType = { "expense_pair_card" }
                             ) { pair ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -827,7 +831,8 @@ fun ExpenseBookScreen(
                         } else {
                             items(
                                 items = filteredExpenses,
-                                key = { it.expense.id.ifBlank { "${it.expense.expenseDateMillis}_${it.expense.categoryName}" } }
+                                key = { it.expense.id.ifBlank { "${it.expense.expenseDateMillis}_${it.expense.categoryName}" } },
+                                contentType = { "expense_card" }
                             ) { synced ->
                                 ExpenseItemCard(
                                     synced = synced,

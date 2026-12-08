@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,11 +67,14 @@ import com.example.data.model.WeighingTransaction
 import com.example.domain.ExpenseCategoryBreakdown
 import com.example.domain.Formatters
 import com.example.domain.GlobalBalanceSheet
+import com.example.domain.GlobalFinancialReport
 import com.example.domain.GlobalIncomeStatement
 import com.example.domain.GlobalPeriodMode
 import com.example.domain.GlobalReportCalculator
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 
@@ -104,31 +108,36 @@ fun LedgerProfitTab(
     var commodityDropdownOpen by remember { mutableStateOf(false) }
 
     val yearOptions = remember(purchases, sales, expenses, currentYear) {
+        val cal = Calendar.getInstance()
         val years = mutableSetOf<Int>()
         purchases.forEach {
-            years.add(Calendar.getInstance().apply { timeInMillis = it.transactionDateMillis }.get(Calendar.YEAR))
+            cal.timeInMillis = it.transactionDateMillis
+            years.add(cal.get(Calendar.YEAR))
         }
         sales.forEach {
-            years.add(Calendar.getInstance().apply { timeInMillis = it.saleDateMillis }.get(Calendar.YEAR))
+            cal.timeInMillis = it.saleDateMillis
+            years.add(cal.get(Calendar.YEAR))
         }
         expenses.forEach {
-            years.add(Calendar.getInstance().apply { timeInMillis = it.expenseDateMillis }.get(Calendar.YEAR))
+            cal.timeInMillis = it.expenseDateMillis
+            years.add(cal.get(Calendar.YEAR))
         }
         for (y in (currentYear - 4)..(currentYear + 1)) years.add(y)
         years.sortedDescending()
     }
 
     val commodityOptions = remember(sales, availableCommodities) {
+        val localeId = Locale("id", "ID")
         val map = linkedMapOf<String, String>()
         sales.forEach { s ->
-            val key = s.commodityName.trim().lowercase(Locale("id", "ID"))
+            val key = s.commodityName.trim().lowercase(localeId)
             if (key.isNotEmpty() && key !in map) map[key] = s.commodityName.trim()
         }
         availableCommodities.forEach { name ->
-            val key = name.trim().lowercase(Locale("id", "ID"))
+            val key = name.trim().lowercase(localeId)
             if (key.isNotEmpty() && key !in map) map[key] = name.trim()
         }
-        map.values.sortedBy { it.lowercase(Locale("id", "ID")) }
+        map.values.sortedBy { it.lowercase(localeId) }
     }
 
     val bounds = remember(
@@ -153,7 +162,17 @@ fun LedgerProfitTab(
         )
     }
 
-    val report = remember(
+    val report by produceState(
+        initialValue = GlobalFinancialReport(
+            periodLabel = bounds.label,
+            rangeStartMillis = bounds.startMillis,
+            rangeEndMillis = bounds.endMillis,
+            incomeStatement = GlobalIncomeStatement(),
+            balanceSheet = GlobalBalanceSheet(),
+            expenseBreakdown = emptyList(),
+            periodSales = emptyList(),
+            periodExpenses = emptyList()
+        ),
         bounds,
         profile,
         contacts,
@@ -163,16 +182,18 @@ fun LedgerProfitTab(
         expenses,
         selectedCommodity
     ) {
-        GlobalReportCalculator.calculate(
-            bounds = bounds,
-            profile = profile,
-            contacts = contacts,
-            purchases = purchases,
-            sales = sales,
-            debtEntries = debtEntries,
-            expenses = expenses,
-            selectedCommodity = selectedCommodity
-        )
+        value = withContext(Dispatchers.Default) {
+            GlobalReportCalculator.calculate(
+                bounds = bounds,
+                profile = profile,
+                contacts = contacts,
+                purchases = purchases,
+                sales = sales,
+                debtEntries = debtEntries,
+                expenses = expenses,
+                selectedCommodity = selectedCommodity
+            )
+        }
     }
 
     val income = report.incomeStatement
@@ -189,7 +210,7 @@ fun LedgerProfitTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. Period & Scope Filter Card
-        item(key = "global_filter_card") {
+        item(key = "global_filter_card", contentType = "filter") {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -431,7 +452,7 @@ fun LedgerProfitTab(
         }
 
         // 2. Hero KPI Summary Row (4-col on Expanded, 2x2 on Compact)
-        item(key = "global_kpi_cards") {
+        item(key = "global_kpi_cards", contentType = "kpi") {
             if (adaptive.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -492,7 +513,7 @@ fun LedgerProfitTab(
         }
 
         // 3. Section A: Laporan Laba Rugi Lengkap
-        item(key = "global_income_statement_card") {
+        item(key = "global_income_statement_card", contentType = "statement") {
             IncomeStatementCard(
                 periodLabel = report.periodLabel,
                 income = income
@@ -500,7 +521,7 @@ fun LedgerProfitTab(
         }
 
         // 4. Section B: Posisi Neraca (Per Akhir Periode)
-        item(key = "global_balance_sheet_card") {
+        item(key = "global_balance_sheet_card", contentType = "balance_sheet") {
             BalanceSheetCard(
                 asOfDateMillis = report.rangeEndMillis,
                 balanceSheet = balanceSheet,
@@ -509,7 +530,7 @@ fun LedgerProfitTab(
         }
 
         // 5. Section C: Rekap Pengeluaran per Peruntukan (%)
-        item(key = "global_expense_breakdown_header") {
+        item(key = "global_expense_breakdown_header", contentType = "section_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -539,7 +560,7 @@ fun LedgerProfitTab(
         }
 
         if (expenseBreakdown.isEmpty()) {
-            item(key = "global_expense_breakdown_empty") {
+            item(key = "global_expense_breakdown_empty", contentType = "empty_box") {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -573,7 +594,11 @@ fun LedgerProfitTab(
             }
         } else if (adaptive.useTwoColumnCards) {
             val paired = expenseBreakdown.withIndex().toList().chunked(2)
-            items(paired, key = { pair -> "exp_bd_pair_${pair.first().value.categoryName}" }) { pair ->
+            items(
+                items = paired,
+                key = { pair -> "exp_bd_pair_${pair.first().value.categoryName}" },
+                contentType = { "expense_breakdown_pair" }
+            ) { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -600,7 +625,8 @@ fun LedgerProfitTab(
         } else {
             items(
                 items = expenseBreakdown.withIndex().toList(),
-                key = { "exp_bd_${it.value.categoryName}" }
+                key = { "exp_bd_${it.value.categoryName}" },
+                contentType = { "expense_breakdown" }
             ) { indexed ->
                 ExpenseBreakdownRowCard(
                     rank = indexed.index + 1,
@@ -610,7 +636,7 @@ fun LedgerProfitTab(
         }
 
         // 6. Section D: Rincian Penjualan Periode Ini
-        item(key = "profit_list_header") {
+        item(key = "profit_list_header", contentType = "section_header") {
             Text(
                 text = "RINCIAN PENJUALAN PERIODE INI (${filteredSales.size} TRANSAKSI)",
                 style = MaterialTheme.typography.labelMedium,
@@ -620,7 +646,7 @@ fun LedgerProfitTab(
         }
 
         if (filteredSales.isEmpty()) {
-            item(key = "profit_empty") {
+            item(key = "profit_empty", contentType = "empty_box") {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -637,8 +663,9 @@ fun LedgerProfitTab(
         } else if (adaptive.useTwoColumnCards) {
             val pairedSales = filteredSales.chunked(2)
             items(
-                pairedSales,
-                key = { pair -> "profit_pair_${pair.first().id.ifBlank { pair.first().saleDateMillis.toString() }}" }
+                items = pairedSales,
+                key = { pair -> "profit_pair_${pair.first().id.ifBlank { pair.first().saleDateMillis.toString() }}" },
+                contentType = { "sale_row_pair" }
             ) { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -659,14 +686,15 @@ fun LedgerProfitTab(
             }
         } else {
             items(
-                filteredSales,
-                key = { it.id.ifBlank { "${it.saleDateMillis}_${it.buyerName}" } }
+                items = filteredSales,
+                key = { it.id.ifBlank { "${it.saleDateMillis}_${it.buyerName}" } },
+                contentType = { "sale_row" }
             ) { sale ->
                 ProfitSaleRowCard(sale = sale)
             }
         }
 
-        item(key = "profit_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
+        item(key = "profit_bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(16.dp)) }
     }
 }
 

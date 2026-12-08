@@ -99,14 +99,42 @@ object CommodityRules {
 
 object Formatters {
     private val indonesianLocale = Locale("id", "ID")
-    private val symbols = DecimalFormatSymbols(indonesianLocale).apply {
-        groupingSeparator = '.'
-        decimalSeparator = ','
-    }
-    private val weightFormat = DecimalFormat("#,##0.##", symbols)
-    private val rupiahFormat = DecimalFormat("#,##0", symbols)
+    private val monthShortNames = listOf(
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+        "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+    )
 
-    fun formatKg(value: Double): String = "${weightFormat.format(value)} kg"
+    private val weightFormat = object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat {
+            val symbols = DecimalFormatSymbols(indonesianLocale).apply {
+                groupingSeparator = '.'
+                decimalSeparator = ','
+            }
+            return DecimalFormat("#,##0.##", symbols)
+        }
+    }
+
+    private val rupiahFormat = object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat {
+            val symbols = DecimalFormatSymbols(indonesianLocale).apply {
+                groupingSeparator = '.'
+                decimalSeparator = ','
+            }
+            return DecimalFormat("#,##0", symbols)
+        }
+    }
+
+    private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("dd MMM yyyy, HH:mm", indonesianLocale)
+    }
+
+    private val dateShortFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("dd/MM/yyyy", indonesianLocale)
+    }
+
+    fun formatKg(value: Double): String = "${weightFormat.get()!!.format(value)} kg"
 
     fun formatSignedKg(value: Double): String {
         val prefix = when {
@@ -114,36 +142,25 @@ object Formatters {
             value < -0.0001 -> "-"
             else -> ""
         }
-        return "$prefix${weightFormat.format(abs(value))} kg"
+        return "$prefix${weightFormat.get()!!.format(abs(value))} kg"
     }
 
-    fun formatWeightPlain(value: Double): String = weightFormat.format(value)
+    fun formatWeightPlain(value: Double): String = weightFormat.get()!!.format(value)
 
     fun formatRupiah(value: Double): String {
         val rounded = value.roundToLong()
-        return if (rounded < 0L) {
-            "-Rp ${rupiahFormat.format(abs(rounded))}"
-        } else {
-            "Rp ${rupiahFormat.format(rounded)}"
-        }
+        val formatted = rupiahFormat.get()!!.format(abs(rounded))
+        return if (rounded < 0L) "-Rp $formatted" else "Rp $formatted"
     }
 
-    fun formatDateTime(epochMillis: Long): String {
-        val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", indonesianLocale)
-        return sdf.format(Date(epochMillis))
-    }
+    fun formatDateTime(epochMillis: Long): String =
+        dateTimeFormat.get()!!.format(Date(epochMillis))
 
-    fun formatDateShort(epochMillis: Long): String {
-        val sdf = SimpleDateFormat("dd/MM/yyyy", indonesianLocale)
-        return sdf.format(Date(epochMillis))
-    }
+    fun formatDateShort(epochMillis: Long): String =
+        dateShortFormat.get()!!.format(Date(epochMillis))
 
     fun formatMonthYear(monthZeroBased: Int, year: Int): String {
-        val months = listOf(
-            "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-            "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
-        )
-        val label = months.getOrElse(monthZeroBased.coerceIn(0, 11)) { "Jan" }
+        val label = monthShortNames.getOrElse(monthZeroBased.coerceIn(0, 11)) { "Jan" }
         return "$label $year"
     }
 }

@@ -40,8 +40,14 @@ object IndonesianVoiceParser {
         "setengah" to "0.5"
     )
 
+    private val idLocale = Locale("id", "ID")
+    private val decimalWordRegex = Regex("\\b(koma|titik|point)\\b")
+    private val whitespaceRegex = Regex("\\s+")
+    private val spacedDotRegex = Regex("\\s*\\.\\s*")
+    private val numberExtractRegex = Regex("\\d+(?:\\.\\d+)?")
+
     fun parse(rawSpeech: String): VoiceAction {
-        val cleaned = rawSpeech.trim().lowercase(Locale("id", "ID"))
+        val cleaned = rawSpeech.trim().lowercase(idLocale)
         if (cleaned.isEmpty()) return VoiceAction.Unrecognized(rawSpeech)
 
         if (undoKeywords.any { cleaned.contains(it) }) {
@@ -49,13 +55,13 @@ object IndonesianVoiceParser {
         }
 
         val mapped = cleaned
-            .replace(Regex("\\b(koma|titik|point)\\b"), ".")
+            .replace(decimalWordRegex, ".")
             .replace(",", ".")
-            .split(Regex("\\s+"))
+            .split(whitespaceRegex)
             .joinToString(" ") { token -> wordToDigit[token] ?: token }
-            .replace(Regex("\\s*\\.\\s*"), ".")
+            .replace(spacedDotRegex, ".")
 
-        val match = Regex("\\d+(?:\\.\\d+)?").find(mapped)
+        val match = numberExtractRegex.find(mapped)
         val number = match?.value
         return if (number != null && (number.toDoubleOrNull() ?: 0.0) > 0.0) {
             VoiceAction.Number(number)
@@ -99,7 +105,12 @@ class TwoWayVoiceController(
     private var isListening = false
     private var restartRunnable: Runnable? = null
 
-    init {
+    /**
+     * Lazy TTS bootstrap: avoids spawning Android's TextToSpeech service & allocating
+     * 30-60 MB of RAM on low-RAM phones until the user actually taps "Input Suara".
+     */
+    private fun ensureTtsInitialized() {
+        if (tts != null || ttsFailed) return
         try {
             tts = TextToSpeech(appContext) { status ->
                 mainHandler.post {
@@ -226,6 +237,7 @@ class TwoWayVoiceController(
     }
 
     private fun speakAndThen(text: String, onComplete: () -> Unit) {
+        ensureTtsInitialized()
         if (ttsFailed || tts == null) {
             isSystemSpeaking = false
             onSpeakingChanged(false)

@@ -155,11 +155,13 @@ fun BukuBesarScreen(
         dateRangeStartMillis,
         dateRangeEndMillis
     ) {
+        val startBound = dateRangeStartMillis?.let { startOfDayMillis(it) }
+        val endBound = dateRangeEndMillis?.let { endOfDayMillis(it) }
         allTransactions.filter { tx ->
             val matchSeller = selectedSeller == null || tx.sellerName.equals(selectedSeller, ignoreCase = true)
             val matchCommodity = selectedCommodity == null || tx.commodityName.equals(selectedCommodity, ignoreCase = true)
-            val matchStart = dateRangeStartMillis == null || tx.transactionDateMillis >= startOfDayMillis(dateRangeStartMillis!!)
-            val matchEnd = dateRangeEndMillis == null || tx.transactionDateMillis <= endOfDayMillis(dateRangeEndMillis!!)
+            val matchStart = startBound == null || tx.transactionDateMillis >= startBound
+            val matchEnd = endBound == null || tx.transactionDateMillis <= endBound
             matchSeller && matchCommodity && matchStart && matchEnd
         }
     }
@@ -381,7 +383,7 @@ private fun PurchasesAndStockTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
+        item(key = "purchase_filter_card", contentType = "filter") {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -499,7 +501,7 @@ private fun PurchasesAndStockTab(
             }
         }
 
-        item {
+        item(key = "purchase_metrics_card", contentType = "metrics") {
             if (adaptive.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -588,7 +590,7 @@ private fun PurchasesAndStockTab(
 
         // Live FIFO Inventory Remaining Stock
         if (commodityStocks.isNotEmpty()) {
-            item {
+            item(key = "stock_section_header", contentType = "section_header") {
                 Text(
                     text = "SISA STOK FIFO & AKUMULASI SELISIH",
                     style = MaterialTheme.typography.labelMedium,
@@ -598,7 +600,11 @@ private fun PurchasesAndStockTab(
             }
             if (adaptive.useTwoColumnCards) {
                 val pairedStocks = commodityStocks.chunked(2)
-                items(pairedStocks, key = { pair -> "stock_pair_${pair.first().commodityName}" }) { pair ->
+                items(
+                    items = pairedStocks,
+                    key = { pair -> "stock_pair_${pair.first().commodityName}" },
+                    contentType = { "stock_pair_card" }
+                ) { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -613,13 +619,17 @@ private fun PurchasesAndStockTab(
                     }
                 }
             } else {
-                items(commodityStocks, key = { "stock_${it.commodityName}" }) { stock ->
+                items(
+                    items = commodityStocks,
+                    key = { "stock_${it.commodityName}" },
+                    contentType = { "stock_card" }
+                ) { stock ->
                     CommodityStockCard(stock = stock)
                 }
             }
         }
 
-        item {
+        item(key = "breakdown_section_header", contentType = "section_header") {
             Text(
                 text = "REKAP PEMBELIAN PER JENIS BARANG",
                 style = MaterialTheme.typography.labelMedium,
@@ -629,7 +639,7 @@ private fun PurchasesAndStockTab(
         }
 
         if (breakdowns.isEmpty()) {
-            item {
+            item(key = "breakdown_empty_card", contentType = "empty_box") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -655,7 +665,11 @@ private fun PurchasesAndStockTab(
             }
         } else if (adaptive.useTwoColumnCards) {
             val pairedBreakdowns = breakdowns.chunked(2)
-            items(pairedBreakdowns, key = { pair -> "bd_pair_${pair.first().commodityName}" }) { pair ->
+            items(
+                items = pairedBreakdowns,
+                key = { pair -> "bd_pair_${pair.first().commodityName}" },
+                contentType = { "breakdown_pair_card" }
+            ) { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -670,7 +684,11 @@ private fun PurchasesAndStockTab(
                 }
             }
         } else {
-            items(breakdowns, key = { "bd_${it.commodityName}" }) { row ->
+            items(
+                items = breakdowns,
+                key = { "bd_${it.commodityName}" },
+                contentType = { "breakdown_card" }
+            ) { row ->
                 CommodityBreakdownCard(row = row)
             }
         }

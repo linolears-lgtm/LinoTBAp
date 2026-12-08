@@ -77,6 +77,7 @@ import com.example.domain.Formatters
 import com.example.ui.components.EditableComboBox
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.screens.nota.CollapsibleSummaryDock
+import com.example.ui.screens.nota.FocusRequesterPool
 import com.example.ui.screens.nota.SaveDraftSuccessDialog
 import com.example.ui.screens.nota.SaveSuccessDialog
 import com.example.ui.screens.nota.VoiceAssistantControlBar
@@ -122,9 +123,11 @@ fun NotaTimbangScreen(
     }
 
     val listState = rememberLazyListState()
-    val focusRequesters = remember(state.gridCapacity) {
-        List(state.gridCapacity) { FocusRequester() }
+    val focusRequesterPool = remember(state.gridCapacity) {
+        FocusRequesterPool(List(state.gridCapacity) { FocusRequester() })
     }
+    val onCellValueChangeStable = remember(notaViewModel) { notaViewModel::updateCell }
+    val onMoveToNextCellStable = remember(notaViewModel) { notaViewModel::requestFocusNextCell }
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -254,7 +257,7 @@ fun NotaTimbangScreen(
                 delay(60L)
             }
             runCatching {
-                focusRequesters[nextIdx].requestFocus()
+                focusRequesterPool.items[nextIdx].requestFocus()
             }
         }
         notaViewModel.consumePendingFocusCell()
@@ -723,39 +726,44 @@ fun NotaTimbangScreen(
 
                 items(
                     count = blockRowCount,
-                    key = { rowIdx -> "weighing_block_row_${state.gridCapacity}_${blocksPerRow}_$rowIdx" }
+                    key = { rowIdx -> "weighing_block_row_${state.gridCapacity}_${blocksPerRow}_$rowIdx" },
+                    contentType = { "weighing_block_row_$blocksPerRow" }
                 ) { rowIdx ->
+                    val activeVoiceIdx = if (state.isVoiceActive) state.activeVoiceIndex else null
+                    val cellsPerBlock = state.cellsPerBlock
                     if (blocksPerRow == 2) {
-                        val firstBlock = rowIdx * 2
-                        val secondBlock = firstBlock + 1
+                        val firstBlockIdx = rowIdx * 2
+                        val secondBlockIdx = firstBlockIdx + 1
+                        val firstBlock = state.blocks.getOrNull(firstBlockIdx)
+                        val secondBlock = if (secondBlockIdx < state.visibleBlocks) state.blocks.getOrNull(secondBlockIdx) else null
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             Box(modifier = Modifier.weight(1f)) {
-                                WeighingBlockCard(
-                                    blockIndex = firstBlock,
-                                    colsPerBlock = state.colsPerBlock,
-                                    totalCells = state.gridCapacity,
-                                    cells = state.cells,
-                                    activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
-                                    focusRequesters = focusRequesters,
-                                    onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
-                                    onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
-                                )
-                            }
-                            if (secondBlock < state.visibleBlocks) {
-                                Box(modifier = Modifier.weight(1f)) {
+                                if (firstBlock != null) {
                                     WeighingBlockCard(
-                                        blockIndex = secondBlock,
+                                        block = firstBlock,
                                         colsPerBlock = state.colsPerBlock,
                                         totalCells = state.gridCapacity,
-                                        cells = state.cells,
-                                        activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
-                                        focusRequesters = focusRequesters,
-                                        onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
-                                        onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
+                                        activeVoiceCellInBlock = activeVoiceIdx?.takeIf { it / cellsPerBlock == firstBlockIdx },
+                                        focusRequesterPool = focusRequesterPool,
+                                        onCellValueChange = onCellValueChangeStable,
+                                        onMoveToNextCell = onMoveToNextCellStable
+                                    )
+                                }
+                            }
+                            if (secondBlock != null) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    WeighingBlockCard(
+                                        block = secondBlock,
+                                        colsPerBlock = state.colsPerBlock,
+                                        totalCells = state.gridCapacity,
+                                        activeVoiceCellInBlock = activeVoiceIdx?.takeIf { it / cellsPerBlock == secondBlockIdx },
+                                        focusRequesterPool = focusRequesterPool,
+                                        onCellValueChange = onCellValueChangeStable,
+                                        onMoveToNextCell = onMoveToNextCellStable
                                     )
                                 }
                             } else {
@@ -763,16 +771,18 @@ fun NotaTimbangScreen(
                             }
                         }
                     } else {
-                        WeighingBlockCard(
-                            blockIndex = rowIdx,
-                            colsPerBlock = state.colsPerBlock,
-                            totalCells = state.gridCapacity,
-                            cells = state.cells,
-                            activeVoiceIndex = if (state.isVoiceActive) state.activeVoiceIndex else null,
-                            focusRequesters = focusRequesters,
-                            onCellValueChange = { idx, text -> notaViewModel.updateCell(idx, text) },
-                            onMoveToNextCell = { idx -> notaViewModel.requestFocusNextCell(idx) }
-                        )
+                        val block = state.blocks.getOrNull(rowIdx)
+                        if (block != null) {
+                            WeighingBlockCard(
+                                block = block,
+                                colsPerBlock = state.colsPerBlock,
+                                totalCells = state.gridCapacity,
+                                activeVoiceCellInBlock = activeVoiceIdx?.takeIf { it / cellsPerBlock == rowIdx },
+                                focusRequesterPool = focusRequesterPool,
+                                onCellValueChange = onCellValueChangeStable,
+                                onMoveToNextCell = onMoveToNextCellStable
+                            )
+                        }
                     }
                 }
 

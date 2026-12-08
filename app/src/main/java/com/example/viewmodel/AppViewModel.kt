@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -338,6 +340,7 @@ class AppViewModel(
 
     val pendingDraftCount: StateFlow<Int> = weighingDraftsState
         .map { state -> if (state is UiState.Success) state.data.size else 0 }
+        .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -355,11 +358,14 @@ class AppViewModel(
         val draftPending = if (draftState is UiState.Success) draftState.data.count { it.pendingSync } else 0
         val expPending = if (expState is UiState.Success) expState.data.count { it.pendingSync } else 0
         txPending + salePending + draftPending + expPending
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = 0
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = 0
+        )
 
     val savedSellers: StateFlow<List<String>> = combine(contacts, catalogFlow, transactionsState) { contactList, catalog, txState ->
         val map = linkedMapOf<String, String>()
@@ -379,11 +385,14 @@ class AppViewModel(
             }
         }
         map.values.sortedBy { it.lowercase(idLocale) }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     val savedBuyers: StateFlow<List<String>> = combine(contacts, catalogFlow, salesState) { contactList, catalog, saleState ->
         val map = linkedMapOf<String, String>()
@@ -403,11 +412,14 @@ class AppViewModel(
             }
         }
         map.values.sortedBy { it.lowercase(idLocale) }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     val allPartyNames: StateFlow<List<String>> = combine(
         savedSellers,
@@ -428,11 +440,14 @@ class AppViewModel(
             }
         }
         map.values.sortedBy { it.lowercase(idLocale) }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     val savedCommodities: StateFlow<List<String>> = combine(
         commodityConfigs,
@@ -458,11 +473,14 @@ class AppViewModel(
             }
         }
         map.values.toList()
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = CommodityRules.defaultCommodities
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = CommodityRules.defaultCommodities
+        )
 
     val savedExpenseCategories: StateFlow<List<String>> = combine(
         catalogFlow,
@@ -482,11 +500,14 @@ class AppViewModel(
             }
         }
         map.values.sortedBy { it.lowercase(idLocale) }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     val partySummaries: StateFlow<List<PartyLedgerSummary>> = combine(
         contacts,
@@ -502,11 +523,14 @@ class AppViewModel(
             sales = sales,
             debtEntries = entries
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     private val debtAndExpensesFlow = combine(debtEntries, expensesState) { entries, expState ->
         val expenses = if (expState is UiState.Success) expState.data.map { it.expense } else emptyList()
@@ -563,11 +587,14 @@ class AppViewModel(
             activePayablePartyCount = payableCount,
             activeReceivablePartyCount = receivableCount
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = FinancialSummary()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = FinancialSummary()
+        )
 
     val commodityStocks: StateFlow<List<CommodityStockSummary>> = combine(
         transactionsState,
@@ -576,11 +603,14 @@ class AppViewModel(
         val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
         val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
         FifoCalculator.computeAllCommodityStocks(purchases, sales)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = emptyList()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()

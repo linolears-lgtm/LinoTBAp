@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.CommodityConfig
@@ -23,6 +24,17 @@ data class VoiceWriteOutcome(
     val gridCapacity: Int
 )
 
+@Immutable
+data class WeighingBlockSnapshot(
+    val blockIndex: Int,
+    val startBox: Int,
+    val endBox: Int,
+    val cellValues: List<String>,
+    val colSubtotals: List<Double>,
+    val blockTotal: Double
+)
+
+@Immutable
 data class NotaUiState(
     val gridCapacity: Int = CAPACITY_300,
     val transactionDateMillis: Long = System.currentTimeMillis(),
@@ -31,6 +43,8 @@ data class NotaUiState(
     val noteInput: String = "",
     val commodityConfigs: List<CommodityConfig> = CommodityRules.defaultCommodityConfigs,
     val cells: List<String> = List(CAPACITY_300) { "" },
+    val parsedWeights: List<Double> = List(CAPACITY_300) { 0.0 },
+    val blocks: List<WeighingBlockSnapshot> = buildInitialBlocks(CAPACITY_300),
     val visibleBlocks: Int = DEFAULT_VISIBLE_BLOCKS_300,
     val deductionType: DeductionType = DeductionType.PERCENT,
     val deductionInput: String = "",
@@ -48,7 +62,25 @@ data class NotaUiState(
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedTransaction: WeighingTransaction? = null,
-    val savedDraft: WeighingDraft? = null
+    val savedDraft: WeighingDraft? = null,
+    // Pre-computed aggregates (eliminates O(300 x 10) reparsing per keystroke on Main Thread)
+    val filledCount: Int = 0,
+    val grossWeightKg: Double = 0.0,
+    val sackThresholdKg: Double = 80.0,
+    val sackTarePerSackKg: Double = 0.0,
+    val sackCount: Int = 0,
+    val autoSackDeductionKg: Double = 0.0,
+    val weightAfterSackKg: Double = 0.0,
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val pricePerKg: Double = 0.0,
+    val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val totalPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val overpaidAmount: Double = 0.0
 ) {
     val isCompactThirtyMode: Boolean
         get() = gridCapacity == CAPACITY_30
@@ -61,73 +93,6 @@ data class NotaUiState(
 
     val cellsPerBlock: Int
         get() = ROWS_PER_BLOCK * colsPerBlock
-
-    val parsedWeights: List<Double>
-        get() = cells.map { CommodityRules.parseDecimalInput(it) }
-
-    val filledCount: Int
-        get() = parsedWeights.count { it > 0.0 }
-
-    val grossWeightKg: Double
-        get() = parsedWeights.sum()
-
-    val sackThresholdKg: Double
-        get() = CommodityRules.sackThresholdKg(commodityName, commodityConfigs)
-
-    val sackTarePerSackKg: Double
-        get() = CommodityRules.autoSackTareKg(commodityName, commodityConfigs)
-
-    val sackCount: Int
-        get() = CommodityRules.calculateTotalSacks(parsedWeights, sackThresholdKg)
-
-    val autoSackDeductionKg: Double
-        get() {
-            if (sackTarePerSackKg <= 0.0 || sackCount <= 0 || grossWeightKg <= 0.0) return 0.0
-            return (sackCount * sackTarePerSackKg).coerceIn(0.0, grossWeightKg)
-        }
-
-    val weightAfterSackKg: Double
-        get() = (grossWeightKg - autoSackDeductionKg).coerceAtLeast(0.0)
-
-    val deductionValue: Double
-        get() = CommodityRules.parseDecimalInput(deductionInput)
-
-    /**
-     * Confirmed order: Bruto minus automatic sack tare FIRST, then apply manual % or Kg deduction.
-     */
-    val deductionKg: Double
-        get() {
-            val base = weightAfterSackKg
-            if (base <= 0.0) return 0.0
-            return when (deductionType) {
-                DeductionType.PERCENT -> (base * (deductionValue / 100.0)).coerceIn(0.0, base)
-                DeductionType.KG -> deductionValue.coerceIn(0.0, base)
-            }
-        }
-
-    val netWeightKg: Double
-        get() = (weightAfterSackKg - deductionKg).coerceAtLeast(0.0)
-
-    val pricePerKg: Double
-        get() = CommodityRules.parseDecimalInput(pricePerKgInput)
-
-    val totalPrice: Double
-        get() = netWeightKg * pricePerKg
-
-    val cashPaid: Double
-        get() = CommodityRules.parseDecimalInput(cashPaidInput)
-
-    val bankPaid: Double
-        get() = CommodityRules.parseDecimalInput(bankPaidInput)
-
-    val totalPaid: Double
-        get() = cashPaid + bankPaid
-
-    val unpaidAmount: Double
-        get() = (totalPrice - totalPaid).coerceAtLeast(0.0)
-
-    val overpaidAmount: Double
-        get() = (totalPaid - totalPrice).coerceAtLeast(0.0)
 
     val visibleCellCount: Int
         get() = (visibleBlocks * cellsPerBlock).coerceAtMost(gridCapacity)
@@ -143,6 +108,61 @@ data class NotaUiState(
         const val TOTAL_BLOCKS_30 = 2   // 2 blocks × (3×5) = 30 cells
         const val TOTAL_BLOCKS_300 = 20 // 20 blocks × (3×5) = 300 cells
         const val DEFAULT_VISIBLE_BLOCKS_300 = 3 // 45 cells
+
+        fun buildBlockSnapshot(
+            blockIndex: Int,
+            gridCapacity: Int,
+            cells: List<String>,
+            parsedWeights: List<Double>
+        ): WeighingBlockSnapshot {
+            val cellsPerBlock = ROWS_PER_BLOCK * COLS_PER_BLOCK
+            val baseIdx = blockIndex * cellsPerBlock
+            val startBox = baseIdx + 1
+            val endBox = (startBox + cellsPerBlock - 1).coerceAtMost(gridCapacity)
+            val blockCells = ArrayList<String>(cellsPerBlock)
+            for (i in 0 until cellsPerBlock) {
+                val idx = baseIdx + i
+                blockCells.add(if (idx in cells.indices) cells[idx] else "")
+            }
+            val subtotals = ArrayList<Double>(COLS_PER_BLOCK)
+            var blockTotal = 0.0
+            for (col in 0 until COLS_PER_BLOCK) {
+                var sum = 0.0
+                for (row in 0 until ROWS_PER_BLOCK) {
+                    val idx = baseIdx + col * ROWS_PER_BLOCK + row
+                    if (idx in parsedWeights.indices) {
+                        sum += parsedWeights[idx]
+                    }
+                }
+                subtotals.add(sum)
+                blockTotal += sum
+            }
+            return WeighingBlockSnapshot(
+                blockIndex = blockIndex,
+                startBox = startBox,
+                endBox = endBox,
+                cellValues = blockCells,
+                colSubtotals = subtotals,
+                blockTotal = blockTotal
+            )
+        }
+
+        fun buildAllBlocks(
+            gridCapacity: Int,
+            cells: List<String>,
+            parsedWeights: List<Double>
+        ): List<WeighingBlockSnapshot> {
+            val totalBlocks = if (gridCapacity == CAPACITY_30) TOTAL_BLOCKS_30 else TOTAL_BLOCKS_300
+            return List(totalBlocks) { blockIdx ->
+                buildBlockSnapshot(blockIdx, gridCapacity, cells, parsedWeights)
+            }
+        }
+
+        fun buildInitialBlocks(gridCapacity: Int): List<WeighingBlockSnapshot> {
+            val emptyCells = List(gridCapacity) { "" }
+            val emptyWeights = List(gridCapacity) { 0.0 }
+            return buildAllBlocks(gridCapacity, emptyCells, emptyWeights)
+        }
     }
 }
 
@@ -157,10 +177,159 @@ class NotaViewModel(
         NotaUiState(
             gridCapacity = gridCapacity,
             cells = List(gridCapacity) { "" },
+            parsedWeights = List(gridCapacity) { 0.0 },
+            blocks = NotaUiState.buildInitialBlocks(gridCapacity),
             visibleBlocks = initialVisibleBlocks
-        )
+        ).recomputeAll()
     )
     val uiState: StateFlow<NotaUiState> = _uiState.asStateFlow()
+
+    private fun NotaUiState.recomputeFinancials(
+        nextGrossWeightKg: Double = grossWeightKg,
+        nextSackCount: Int = sackCount,
+        nextThresholdKg: Double = sackThresholdKg,
+        nextTarePerSackKg: Double = sackTarePerSackKg
+    ): NotaUiState {
+        val autoSack = if (nextTarePerSackKg <= 0.0 || nextSackCount <= 0 || nextGrossWeightKg <= 0.0) {
+            0.0
+        } else {
+            (nextSackCount * nextTarePerSackKg).coerceIn(0.0, nextGrossWeightKg)
+        }
+        val afterSack = (nextGrossWeightKg - autoSack).coerceAtLeast(0.0)
+        val dedVal = CommodityRules.parseDecimalInput(deductionInput)
+        val dedKg = if (afterSack <= 0.0) {
+            0.0
+        } else {
+            when (deductionType) {
+                DeductionType.PERCENT -> (afterSack * (dedVal / 100.0)).coerceIn(0.0, afterSack)
+                DeductionType.KG -> dedVal.coerceIn(0.0, afterSack)
+            }
+        }
+        val netKg = (afterSack - dedKg).coerceAtLeast(0.0)
+        val price = CommodityRules.parseDecimalInput(pricePerKgInput)
+        val total = netKg * price
+        val cash = CommodityRules.parseDecimalInput(cashPaidInput)
+        val bank = CommodityRules.parseDecimalInput(bankPaidInput)
+        val paid = cash + bank
+        val unpaid = (total - paid).coerceAtLeast(0.0)
+        val overpaid = (paid - total).coerceAtLeast(0.0)
+        return copy(
+            grossWeightKg = nextGrossWeightKg,
+            sackThresholdKg = nextThresholdKg,
+            sackTarePerSackKg = nextTarePerSackKg,
+            sackCount = nextSackCount,
+            autoSackDeductionKg = autoSack,
+            weightAfterSackKg = afterSack,
+            deductionValue = dedVal,
+            deductionKg = dedKg,
+            netWeightKg = netKg,
+            pricePerKg = price,
+            totalPrice = total,
+            cashPaid = cash,
+            bankPaid = bank,
+            totalPaid = paid,
+            unpaidAmount = unpaid,
+            overpaidAmount = overpaid
+        )
+    }
+
+    private fun NotaUiState.recomputeAll(): NotaUiState {
+        val weights = cells.map { CommodityRules.parseDecimalInput(it) }
+        val threshold = CommodityRules.sackThresholdKg(commodityName, commodityConfigs)
+        val tare = CommodityRules.autoSackTareKg(commodityName, commodityConfigs)
+        var filled = 0
+        var gross = 0.0
+        var sacks = 0
+        for (w in weights) {
+            if (w > 0.0) {
+                filled += 1
+                gross += w
+                sacks += CommodityRules.sacksForSingleWeight(w, threshold)
+            }
+        }
+        val allBlocks = NotaUiState.buildAllBlocks(gridCapacity, cells, weights)
+        return copy(
+            parsedWeights = weights,
+            blocks = allBlocks,
+            filledCount = filled
+        ).recomputeFinancials(
+            nextGrossWeightKg = gross,
+            nextSackCount = sacks,
+            nextThresholdKg = threshold,
+            nextTarePerSackKg = tare
+        )
+    }
+
+    private fun NotaUiState.recomputeCommodityRulesOnly(): NotaUiState {
+        val threshold = CommodityRules.sackThresholdKg(commodityName, commodityConfigs)
+        val tare = CommodityRules.autoSackTareKg(commodityName, commodityConfigs)
+        var sacks = 0
+        for (w in parsedWeights) {
+            if (w > 0.0) {
+                sacks += CommodityRules.sacksForSingleWeight(w, threshold)
+            }
+        }
+        return recomputeFinancials(
+            nextGrossWeightKg = grossWeightKg,
+            nextSackCount = sacks,
+            nextThresholdKg = threshold,
+            nextTarePerSackKg = tare
+        )
+    }
+
+    /**
+     * O(1) incremental cell mutation: updates only the 1 affected cell & 1 block snapshot so
+     * Compose skips all other visible blocks completely while typing!
+     */
+    private fun NotaUiState.applySingleCellChange(
+        cellIndex: Int,
+        sanitizedValue: String,
+        nextVisibleBlocks: Int = visibleBlocks,
+        nextActiveVoiceIndex: Int? = activeVoiceIndex,
+        nextVoiceStatusText: String = voiceStatusText,
+        clearError: Boolean = true
+    ): NotaUiState {
+        val oldWeight = parsedWeights[cellIndex]
+        val newWeight = CommodityRules.parseDecimalInput(sanitizedValue)
+
+        val updatedCells = cells.toMutableList()
+        updatedCells[cellIndex] = sanitizedValue
+
+        val updatedWeights = parsedWeights.toMutableList()
+        updatedWeights[cellIndex] = newWeight
+
+        val blockIndex = cellIndex / cellsPerBlock
+        val updatedBlocks = blocks.toMutableList()
+        if (blockIndex in updatedBlocks.indices) {
+            updatedBlocks[blockIndex] = NotaUiState.buildBlockSnapshot(
+                blockIndex = blockIndex,
+                gridCapacity = gridCapacity,
+                cells = updatedCells,
+                parsedWeights = updatedWeights
+            )
+        }
+
+        val filledDelta = (if (newWeight > 0.0) 1 else 0) - (if (oldWeight > 0.0) 1 else 0)
+        val nextFilled = (filledCount + filledDelta).coerceAtLeast(0)
+        val nextGross = (grossWeightKg - oldWeight + newWeight).coerceAtLeast(0.0)
+        val sackDelta = CommodityRules.sacksForSingleWeight(newWeight, sackThresholdKg) -
+            CommodityRules.sacksForSingleWeight(oldWeight, sackThresholdKg)
+        val nextSacks = (sackCount + sackDelta).coerceAtLeast(0)
+
+        return copy(
+            cells = updatedCells,
+            parsedWeights = updatedWeights,
+            blocks = updatedBlocks,
+            visibleBlocks = nextVisibleBlocks,
+            activeVoiceIndex = nextActiveVoiceIndex,
+            voiceStatusText = nextVoiceStatusText,
+            errorMessage = if (clearError) null else errorMessage,
+            filledCount = nextFilled
+        ).recomputeFinancials(
+            nextGrossWeightKg = nextGross,
+            nextSackCount = nextSacks
+        )
+    }
 
     fun syncCommodityConfigs(configs: List<CommodityConfig>) {
         if (configs.isEmpty()) return
@@ -169,7 +338,7 @@ class NotaViewModel(
             state.copy(
                 commodityConfigs = configs,
                 commodityName = currentName
-            )
+            ).recomputeCommodityRulesOnly()
         }
     }
 
@@ -182,7 +351,10 @@ class NotaViewModel(
     }
 
     fun updateCommodityName(name: String) {
-        _uiState.update { it.copy(commodityName = name.take(80), errorMessage = null) }
+        _uiState.update {
+            it.copy(commodityName = name.take(80), errorMessage = null)
+                .recomputeCommodityRulesOnly()
+        }
     }
 
     fun updateNoteInput(note: String) {
@@ -239,7 +411,7 @@ class NotaViewModel(
             visibleBlocks = neededBlocks,
             activeSourceDraftId = draft.id.ifBlank { null },
             activeSourceDraftInfo = infoLabel
-        )
+        ).recomputeAll()
     }
 
     fun updateCell(cellIndex: Int, rawValue: String) {
@@ -247,8 +419,7 @@ class NotaViewModel(
         if (cellIndex !in 0 until capacity) return
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
         _uiState.update { state ->
-            val updated = state.cells.toMutableList()
-            updated[cellIndex] = sanitized
+            if (state.cells[cellIndex] == sanitized) return@update state
             var nextVisibleBlocks = state.visibleBlocks
             if (!state.isCompactThirtyMode) {
                 val visibleLimit = state.visibleBlocks * state.cellsPerBlock
@@ -256,10 +427,10 @@ class NotaViewModel(
                     nextVisibleBlocks = (nextVisibleBlocks + 3).coerceAtMost(state.totalBlocks)
                 }
             }
-            state.copy(
-                cells = updated,
-                visibleBlocks = nextVisibleBlocks,
-                errorMessage = null
+            state.applySingleCellChange(
+                cellIndex = cellIndex,
+                sanitizedValue = sanitized,
+                nextVisibleBlocks = nextVisibleBlocks
             )
         }
     }
@@ -308,27 +479,27 @@ class NotaViewModel(
     }
 
     fun updateDeductionType(type: DeductionType) {
-        _uiState.update { it.copy(deductionType = type) }
+        _uiState.update { it.copy(deductionType = type).recomputeFinancials() }
     }
 
     fun updateDeductionInput(rawValue: String) {
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
-        _uiState.update { it.copy(deductionInput = sanitized) }
+        _uiState.update { it.copy(deductionInput = sanitized).recomputeFinancials() }
     }
 
     fun updatePricePerKgInput(rawValue: String) {
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
-        _uiState.update { it.copy(pricePerKgInput = sanitized, errorMessage = null) }
+        _uiState.update { it.copy(pricePerKgInput = sanitized, errorMessage = null).recomputeFinancials() }
     }
 
     fun updateCashPaidInput(rawValue: String) {
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
-        _uiState.update { it.copy(cashPaidInput = sanitized, errorMessage = null) }
+        _uiState.update { it.copy(cashPaidInput = sanitized, errorMessage = null).recomputeFinancials() }
     }
 
     fun updateBankPaidInput(rawValue: String) {
         val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
-        _uiState.update { it.copy(bankPaidInput = sanitized, errorMessage = null) }
+        _uiState.update { it.copy(bankPaidInput = sanitized, errorMessage = null).recomputeFinancials() }
     }
 
     fun payFullCash() {
@@ -338,7 +509,7 @@ class NotaViewModel(
                 cashPaidInput = if (amount > 0L) amount.toString() else "",
                 bankPaidInput = "",
                 errorMessage = null
-            )
+            ).recomputeFinancials()
         }
     }
 
@@ -349,13 +520,13 @@ class NotaViewModel(
                 cashPaidInput = "",
                 bankPaidInput = if (amount > 0L) amount.toString() else "",
                 errorMessage = null
-            )
+            ).recomputeFinancials()
         }
     }
 
     fun clearPayments() {
         _uiState.update {
-            it.copy(cashPaidInput = "", bankPaidInput = "", errorMessage = null)
+            it.copy(cashPaidInput = "", bankPaidInput = "", errorMessage = null).recomputeFinancials()
         }
     }
 
@@ -363,7 +534,7 @@ class NotaViewModel(
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
     }
 
-    // ==================== ASISTEN SUARA DUA ARAH (10 / 300 KOLOM) ====================
+    // ==================== ASISTEN SUARA DUA ARAH (30 / 300 KOLOM) ====================
 
     fun startVoiceSession(): Int {
         val state = _uiState.value
@@ -441,18 +612,15 @@ class NotaViewModel(
             state.visibleBlocks
         }
 
-        val updatedCells = state.cells.toMutableList()
-        updatedCells[targetIndex] = sanitized
-
         val isAllFull = targetIndex >= state.gridCapacity - 1
 
-        _uiState.update {
-            it.copy(
-                cells = updatedCells,
-                visibleBlocks = nextVisibleBlocks,
-                activeVoiceIndex = targetIndex,
-                voiceStatusText = "Tertulis: $sanitized",
-                errorMessage = null
+        _uiState.update { current ->
+            current.applySingleCellChange(
+                cellIndex = targetIndex,
+                sanitizedValue = sanitized,
+                nextVisibleBlocks = nextVisibleBlocks,
+                nextActiveVoiceIndex = targetIndex,
+                nextVoiceStatusText = "Tertulis: $sanitized"
             )
         }
 
@@ -499,12 +667,12 @@ class NotaViewModel(
         _uiState.update { state ->
             val currentIdx = state.activeVoiceIndex ?: return@update state
             val targetIdx = if (currentIdx > 0) currentIdx - 1 else 0
-            val updatedCells = state.cells.toMutableList()
-            updatedCells[targetIdx] = ""
-            state.copy(
-                cells = updatedCells,
-                activeVoiceIndex = targetIdx,
-                voiceStatusText = "Angka dihapus"
+            state.applySingleCellChange(
+                cellIndex = targetIdx,
+                sanitizedValue = "",
+                nextActiveVoiceIndex = targetIdx,
+                nextVoiceStatusText = "Angka dihapus",
+                clearError = false
             )
         }
     }
@@ -537,8 +705,10 @@ class NotaViewModel(
             commodityName = prev.commodityName.ifBlank { prev.commodityConfigs.firstOrNull()?.name ?: "Cengkeh" },
             commodityConfigs = prev.commodityConfigs,
             cells = List(prev.gridCapacity) { "" },
+            parsedWeights = List(prev.gridCapacity) { 0.0 },
+            blocks = NotaUiState.buildInitialBlocks(prev.gridCapacity),
             visibleBlocks = initialVisibleBlocks
-        )
+        ).recomputeCommodityRulesOnly()
     }
 
     fun buildSaleDraft(): WeighingSaleDraft? {
@@ -551,8 +721,7 @@ class NotaViewModel(
 
         val nonZeroWeights = mutableListOf<Double>()
         val nonZeroIndices = mutableListOf<Long>()
-        current.cells.forEachIndexed { idx, raw ->
-            val value = CommodityRules.parseDecimalInput(raw)
+        current.parsedWeights.forEachIndexed { idx, value ->
             if (value > 0.0) {
                 nonZeroWeights.add(value)
                 nonZeroIndices.add((idx + 1).toLong())
@@ -605,8 +774,7 @@ class NotaViewModel(
 
         val nonZeroWeights = mutableListOf<Double>()
         val nonZeroIndices = mutableListOf<Long>()
-        current.cells.forEachIndexed { idx, raw ->
-            val value = CommodityRules.parseDecimalInput(raw)
+        current.parsedWeights.forEachIndexed { idx, value ->
             if (value > 0.0) {
                 nonZeroWeights.add(value)
                 nonZeroIndices.add((idx + 1).toLong())
@@ -670,8 +838,7 @@ class NotaViewModel(
 
         val nonZeroWeights = mutableListOf<Double>()
         val nonZeroIndices = mutableListOf<Long>()
-        current.cells.forEachIndexed { idx, raw ->
-            val value = CommodityRules.parseDecimalInput(raw)
+        current.parsedWeights.forEachIndexed { idx, value ->
             if (value > 0.0) {
                 nonZeroWeights.add(value)
                 nonZeroIndices.add((idx + 1).toLong())

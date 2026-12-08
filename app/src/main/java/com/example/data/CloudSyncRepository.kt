@@ -3,7 +3,6 @@ package com.example.data
 import com.example.data.model.WeighingTransaction
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -48,24 +47,24 @@ private interface AppsScriptApi {
  * Cukup tempel URL Web App Google Apps Script pada menu Pengaturan Usaha di dalam aplikasi.
  */
 class CloudSyncRepository {
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val api: AppsScriptApi by lazy {
+        val okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
+        val moshi = Moshi.Builder().build()
 
-    private val api: AppsScriptApi = Retrofit.Builder()
-        .baseUrl("https://script.google.com/")
-        .client(okHttpClient)
-        .addConverterFactory(MoshiConverterFactory.create(moshi))
-        .build()
-        .create(AppsScriptApi::class.java)
+        Retrofit.Builder()
+            .baseUrl("https://script.google.com/")
+            .client(okHttpClient)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(AppsScriptApi::class.java)
+    }
 
     suspend fun pushToAppsScript(
         webAppUrl: String,

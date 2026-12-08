@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,13 +45,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.NotaUiState
+import com.example.viewmodel.WeighingBlockSnapshot
 
 val VoiceReadyBlue = Color(0xFF0284C7)
 val VoiceStopRed = Color(0xFFDC2626)
+
+@Immutable
+class FocusRequesterPool(val items: List<FocusRequester>)
 
 @Composable
 fun VoiceAssistantControlBar(
@@ -166,35 +170,25 @@ fun VoiceAssistantControlBar(
     }
 }
 
+/**
+ * Isolated, skippable weighing block card: receives only its own @Immutable [WeighingBlockSnapshot],
+ * a stable [FocusRequesterPool], and stable ViewModel callbacks so typing in one block never
+ * recomposes any other visible block on low-CPU devices.
+ */
 @Composable
 fun WeighingBlockCard(
-    blockIndex: Int,
+    block: WeighingBlockSnapshot,
     colsPerBlock: Int,
     totalCells: Int,
-    cells: List<String>,
-    activeVoiceIndex: Int?,
-    focusRequesters: List<FocusRequester>,
+    activeVoiceCellInBlock: Int?,
+    focusRequesterPool: FocusRequesterPool,
     onCellValueChange: (Int, String) -> Unit,
     onMoveToNextCell: (Int) -> Unit
 ) {
     val rowsPerBlock = NotaUiState.ROWS_PER_BLOCK
     val cellsPerBlock = rowsPerBlock * colsPerBlock
-    val startBox = blockIndex * cellsPerBlock + 1
-    val endBox = (startBox + cellsPerBlock - 1).coerceAtMost(totalCells)
-
-    val colSubtotals = (0 until colsPerBlock).map { col ->
-        var sum = 0.0
-        for (row in 0 until rowsPerBlock) {
-            val cellIdx = blockIndex * cellsPerBlock + col * rowsPerBlock + row
-            if (cellIdx in cells.indices) {
-                sum += CommodityRules.parseDecimalInput(cells[cellIdx])
-            }
-        }
-        sum
-    }
-
-    val isBlockVoiceActive = activeVoiceIndex != null &&
-        activeVoiceIndex / cellsPerBlock == blockIndex
+    val baseIdx = block.blockIndex * cellsPerBlock
+    val isBlockVoiceActive = activeVoiceCellInBlock != null
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -221,9 +215,9 @@ fun WeighingBlockCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val blockHeader = if (totalCells == NotaUiState.CAPACITY_30) {
-                    "BLOK ${blockIndex + 1} • KOTAK $startBox–$endBox (3×5)"
+                    "BLOK ${block.blockIndex + 1} • KOTAK ${block.startBox}–${block.endBox} (3×5)"
                 } else {
-                    "BLOK ${blockIndex + 1} • KOTAK $startBox–$endBox"
+                    "BLOK ${block.blockIndex + 1} • KOTAK ${block.startBox}–${block.endBox}"
                 }
                 Text(
                     text = blockHeader,
@@ -234,10 +228,9 @@ fun WeighingBlockCard(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
-                val blockTotal = colSubtotals.sum()
-                if (blockTotal > 0.0) {
+                if (block.blockTotal > 0.0) {
                     Text(
-                        text = Formatters.formatKg(blockTotal),
+                        text = Formatters.formatKg(block.blockTotal),
                         style = TabularNumericStyle.copy(fontSize = 12.sp),
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -257,16 +250,18 @@ fun WeighingBlockCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         for (row in 0 until rowsPerBlock) {
-                            val cellIndex = blockIndex * cellsPerBlock + col * rowsPerBlock + row
-                            if (cellIndex !in cells.indices) continue
+                            val localIndex = col * rowsPerBlock + row
+                            val cellIndex = baseIdx + localIndex
+                            if (cellIndex >= totalCells || localIndex !in block.cellValues.indices) continue
                             WeighingCellInput(
+                                cellIndex = cellIndex,
                                 boxNumber = cellIndex + 1,
-                                value = cells[cellIndex],
-                                isActiveVoiceTarget = activeVoiceIndex == cellIndex,
-                                focusRequester = focusRequesters[cellIndex],
+                                value = block.cellValues[localIndex],
+                                isActiveVoiceTarget = activeVoiceCellInBlock == cellIndex,
+                                focusRequester = focusRequesterPool.items[cellIndex],
                                 isLastCell = cellIndex == totalCells - 1,
-                                onValueChange = { onCellValueChange(cellIndex, it) },
-                                onNextAction = { onMoveToNextCell(cellIndex) }
+                                onCellValueChange = onCellValueChange,
+                                onMoveToNextCell = onMoveToNextCell
                             )
                         }
 
@@ -275,7 +270,7 @@ fun WeighingBlockCard(
                             modifier = Modifier.padding(top = 2.dp)
                         )
 
-                        val subtotal = colSubtotals[col]
+                        val subtotal = block.colSubtotals.getOrElse(col) { 0.0 }
                         Surface(
                             shape = MaterialTheme.shapes.extraSmall,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -310,13 +305,14 @@ fun WeighingBlockCard(
 
 @Composable
 private fun WeighingCellInput(
+    cellIndex: Int,
     boxNumber: Int,
     value: String,
     isActiveVoiceTarget: Boolean,
     focusRequester: FocusRequester,
     isLastCell: Boolean,
-    onValueChange: (String) -> Unit,
-    onNextAction: () -> Unit,
+    onCellValueChange: (Int, String) -> Unit,
+    onMoveToNextCell: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isFilled = value.isNotEmpty()
@@ -357,7 +353,7 @@ private fun WeighingCellInput(
 
         BasicTextField(
             value = value,
-            onValueChange = onValueChange,
+            onValueChange = { onCellValueChange(cellIndex, it) },
             singleLine = true,
             textStyle = TabularNumericStyle.copy(
                 fontSize = 15.sp,
@@ -369,7 +365,7 @@ private fun WeighingCellInput(
                 imeAction = if (isLastCell) ImeAction.Done else ImeAction.Next
             ),
             keyboardActions = KeyboardActions(
-                onNext = { onNextAction() }
+                onNext = { onMoveToNextCell(cellIndex) }
             ),
             cursorBrush = SolidColor(
                 if (isActiveVoiceTarget) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary

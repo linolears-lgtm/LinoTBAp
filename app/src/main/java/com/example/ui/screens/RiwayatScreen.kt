@@ -98,8 +98,12 @@ fun RiwayatScreen(
     var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingPrintSale by remember { mutableStateOf<SyncedSale?>(null) }
 
-    val purchases = (transactionsState as? UiState.Success)?.data.orEmpty()
-    val sales = (salesState as? UiState.Success)?.data.orEmpty()
+    val purchases = remember(transactionsState) {
+        (transactionsState as? UiState.Success)?.data.orEmpty()
+    }
+    val sales = remember(salesState) {
+        (salesState as? UiState.Success)?.data.orEmpty()
+    }
     val purchaseCount = purchases.size
     val saleCount = sales.size
 
@@ -205,7 +209,8 @@ fun RiwayatScreen(
                                 ) {
                                     items(
                                         items = state.data,
-                                        key = { purchaseKey(it) }
+                                        key = { purchaseKey(it) },
+                                        contentType = { "purchase_card" }
                                     ) { syncedItem ->
                                         val key = purchaseKey(syncedItem)
                                         TransactionHistoryCard(
@@ -262,7 +267,8 @@ fun RiwayatScreen(
                             ) {
                                 items(
                                     items = state.data,
-                                    key = { purchaseKey(it) }
+                                    key = { purchaseKey(it) },
+                                    contentType = { "purchase_card" }
                                 ) { syncedItem ->
                                     TransactionHistoryCard(
                                         item = syncedItem,
@@ -316,7 +322,8 @@ fun RiwayatScreen(
                                 ) {
                                     items(
                                         items = state.data,
-                                        key = { saleKey(it) }
+                                        key = { saleKey(it) },
+                                        contentType = { "sale_card" }
                                     ) { syncedSale ->
                                         val key = saleKey(syncedSale)
                                         SaleHistoryCard(
@@ -357,7 +364,8 @@ fun RiwayatScreen(
                             ) {
                                 items(
                                     items = state.data,
-                                    key = { saleKey(it) }
+                                    key = { saleKey(it) },
+                                    contentType = { "sale_card" }
                                 ) { syncedSale ->
                                     SaleHistoryCard(
                                         item = syncedSale,

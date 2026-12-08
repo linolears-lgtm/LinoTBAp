@@ -151,27 +151,6 @@ private fun AuthenticatedAppNav(
         }
     )
 
-    val nota30ViewModel: NotaViewModel = viewModel(
-        key = "nota30_vm_$currentUserId",
-        factory = viewModelFactory {
-            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_30) }
-        }
-    )
-
-    val nota300ViewModel: NotaViewModel = viewModel(
-        key = "nota300_vm_$currentUserId",
-        factory = viewModelFactory {
-            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
-        }
-    )
-
-    val salesViewModel: SalesViewModel = viewModel(
-        key = "sales_vm_$currentUserId",
-        factory = viewModelFactory {
-            initializer { SalesViewModel() }
-        }
-    )
-
     val deviceAccessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
 
     if (!deviceAccessState.isInitialized) {
@@ -201,16 +180,49 @@ private fun AuthenticatedAppNav(
         return
     }
 
-    // Staff locked mode NEVER displays Admin NavigationRail
+    val nota30ViewModel: NotaViewModel = viewModel(
+        key = "nota30_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_30) }
+        }
+    )
+
+    // Staff locked mode NEVER displays Admin NavigationRail and never allocates SalesViewModel
+    // (or Nota 300 ViewModel when locked to Nota 30 only)
     if (deviceAccessState.effectiveRole.isStaff) {
+        val allowTimbang300 = deviceAccessState.effectiveRole.canAccessTimbang300
+        val staffNota300ViewModel: NotaViewModel? = if (allowTimbang300) {
+            viewModel(
+                key = "nota300_vm_$currentUserId",
+                factory = viewModelFactory {
+                    initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
+                }
+            )
+        } else {
+            null
+        }
         StaffLockedFlow(
             appViewModel = appViewModel,
             nota30ViewModel = nota30ViewModel,
-            nota300ViewModel = nota300ViewModel,
-            allowTimbang300 = deviceAccessState.effectiveRole.canAccessTimbang300
+            nota300ViewModel = staffNota300ViewModel,
+            allowTimbang300 = allowTimbang300
         )
         return
     }
+
+    val nota300ViewModel: NotaViewModel = viewModel(
+        key = "nota300_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
+        }
+    )
+
+    val salesViewModel: SalesViewModel = viewModel(
+        key = "sales_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { SalesViewModel() }
+        }
+    )
 
     val pendingDraftCount by appViewModel.pendingDraftCount.collectAsStateWithLifecycle()
     val navController = rememberNavController()

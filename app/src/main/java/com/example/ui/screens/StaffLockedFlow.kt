@@ -80,7 +80,7 @@ import java.util.Calendar
 fun StaffLockedFlow(
     appViewModel: AppViewModel,
     nota30ViewModel: NotaViewModel,
-    nota300ViewModel: NotaViewModel,
+    nota300ViewModel: NotaViewModel?,
     allowTimbang300: Boolean
 ) {
     var showTodayHistory by remember { mutableStateOf(false) }
@@ -91,9 +91,9 @@ fun StaffLockedFlow(
         showTodayHistory = false
     }
 
-    val isDraft300Active = allowTimbang300 && activeStaffTab == 1
+    val isDraft300Active = allowTimbang300 && activeStaffTab == 1 && nota300ViewModel != null
 
-    val modeSwitcher: (@Composable () -> Unit)? = if (allowTimbang300) {
+    val modeSwitcher: (@Composable () -> Unit)? = if (allowTimbang300 && nota300ViewModel != null) {
         {
             Column(modifier = Modifier.fillMaxWidth()) {
                 PrimaryTabRow(
@@ -130,7 +130,7 @@ fun StaffLockedFlow(
     } else {
         NotaTimbangScreen(
             appViewModel = appViewModel,
-            notaViewModel = if (isDraft300Active) nota300ViewModel else nota30ViewModel,
+            notaViewModel = if (isDraft300Active) nota300ViewModel!! else nota30ViewModel,
             onNavigateBack = { /* Locked to staff mode */ },
             isStaffLockedMode = true,
             isStaffDraft300Mode = isDraft300Active,
@@ -374,7 +374,8 @@ private fun StaffTodayHistoryScreen(
                                     ) {
                                         items(
                                             items = todayDrafts,
-                                            key = { draftKey(it) }
+                                            key = { draftKey(it) },
+                                            contentType = { "draft_card" }
                                         ) { syncedDraft ->
                                             val key = draftKey(syncedDraft)
                                             WeighingDraftCard(
@@ -430,7 +431,8 @@ private fun StaffTodayHistoryScreen(
                                 ) {
                                     items(
                                         items = todayDrafts,
-                                        key = { draftKey(it) }
+                                        key = { draftKey(it) },
+                                        contentType = { "draft_card" }
                                     ) { syncedDraft ->
                                         WeighingDraftCard(
                                             item = syncedDraft,
@@ -516,7 +518,8 @@ private fun StaffTodayHistoryScreen(
                             ) {
                                 items(
                                     items = todayTransactions,
-                                    key = { staffTxKey(it) }
+                                    key = { staffTxKey(it) },
+                                    contentType = { "staff_tx_card" }
                                 ) { syncedItem ->
                                     val key = staffTxKey(syncedItem)
                                     StaffTodayHistoryCard(
@@ -573,7 +576,8 @@ private fun StaffTodayHistoryScreen(
                         ) {
                             items(
                                 items = todayTransactions,
-                                key = { staffTxKey(it) }
+                                key = { staffTxKey(it) },
+                                contentType = { "staff_tx_card" }
                             ) { syncedItem ->
                                 StaffTodayHistoryCard(
                                     item = syncedItem,
