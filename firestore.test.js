@@ -452,6 +452,21 @@ test("CatalogEntry: supports SELLER, BUYER, and COMMODITY; invalid types & cross
       })
   );
 
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("catalog")
+      .doc("expense_gaji_karyawan_a")
+      .set({
+        userId: ALICE_UID,
+        entryType: "EXPENSE_CATEGORY",
+        name: "Gaji Karyawan-A",
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
   await assertFails(
     aliceDb
       .collection("users")
@@ -709,10 +724,19 @@ test("DeviceAccess: owner CRUD for ADMIN & STAFF_NOTA_30 devices; invalid role &
 
   await assertSucceeds(
     devRef.update({
+      deviceName: "HP Karyawan Timbang 300",
+      role: "STAFF_NOTA_30_300",
+      lastActiveMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    devRef.update({
       deviceName: "HP Karyawan Depan",
       role: "ADMIN",
       lastActiveMillis: Date.now(),
-      updatedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 
@@ -759,5 +783,206 @@ test("DeviceAccess: owner CRUD for ADMIN & STAFF_NOTA_30 devices; invalid role &
 
   await assertSucceeds(devRef.delete());
 });
+
+test("WeighingDraft: owner CRUD & orderBy query succeed; invalid bounds & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("weighingDrafts").get()
+  );
+
+  const draftRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("weighingDrafts")
+    .doc("draft_nota300_01");
+
+  const validDraft = {
+    userId: ALICE_UID,
+    weighingDateMillis: Date.now(),
+    partyName: "Pak Rahman",
+    commodityName: "Cengkeh",
+    note: "Truk DD 1234 AB",
+    weights: [48.5, 52.0, 61.5],
+    weightCellIndices: [1, 2, 3],
+    grossWeightKg: 162.0,
+    sackCount: 3,
+    sackTarePerSackKg: 0.2,
+    autoSackDeductionKg: 0.6,
+    netAfterSackKg: 161.4,
+    createdByDeviceId: "dev_karyawan_01",
+    createdByDeviceName: "Tablet Timbangan 1",
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  await assertSucceeds(draftRef.set(validDraft));
+
+  // Matches Kotlin query: orderBy("weighingDateMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .orderBy("weighingDateMillis", "desc")
+      .get()
+  );
+
+  // Reject blank partyName (required by user confirmation)
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_blank_party")
+      .set({ ...validDraft, partyName: "" })
+  );
+
+  // Reject mismatched weightCellIndices length
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_bad_indices")
+      .set({ ...validDraft, weightCellIndices: [1, 2] })
+  );
+
+  // Reject ghost price field on draft
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_ghost_price")
+      .set({ ...validDraft, pricePerKg: 120000 })
+  );
+
+  // Cross-user denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("weighingDrafts").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_nota300_01")
+      .delete()
+  );
+
+  // Owner (Admin finalize) delete succeeds
+  await assertSucceeds(draftRef.delete());
+});
+
+test("ExpenseEntry: owner CRUD & orderBy query succeed; invalid bounds & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get()
+  );
+
+  const expRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("expenses")
+    .doc("exp_01");
+
+  const validExpense = {
+    userId: ALICE_UID,
+    expenseDateMillis: Date.now(),
+    categoryName: "Gaji Karyawan-A",
+    amount: 750000.0,
+    paymentMethod: "CASH",
+    note: "Gaji mingguan",
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  await assertSucceeds(expRef.set(validExpense));
+
+  await assertSucceeds(
+    expRef.update({
+      categoryName: "Beli Bensin",
+      amount: 150000.0,
+      paymentMethod: "BANK",
+      note: "Solar truk angkut",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Matches Kotlin query: orderBy("expenseDateMillis", DESCENDING)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .orderBy("expenseDateMillis", "desc")
+      .get()
+  );
+
+  // Reject amount <= 0
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .doc("exp_zero")
+      .set({ ...validExpense, amount: 0.0 })
+  );
+
+  // Reject empty categoryName
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .doc("exp_blank_cat")
+      .set({ ...validExpense, categoryName: "" })
+  );
+
+  // Reject invalid paymentMethod
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .doc("exp_bad_method")
+      .set({ ...validExpense, paymentMethod: "EWALLET" })
+  );
+
+  // Reject ghost field
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .doc("exp_ghost")
+      .set({ ...validExpense, approvedBy: "admin" })
+  );
+
+  // Cross-user denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("expenses").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("expenses")
+      .doc("exp_01")
+      .delete()
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(expRef.delete());
+});
+
 
 

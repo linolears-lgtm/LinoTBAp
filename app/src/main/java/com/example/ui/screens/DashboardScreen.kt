@@ -33,10 +33,12 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storefront
@@ -90,7 +92,9 @@ fun DashboardScreen(
     userEmail: String?,
     onNavigateToNota30: () -> Unit,
     onNavigateToNota300: () -> Unit,
+    onNavigateToDraftQueue: () -> Unit,
     onNavigateToSales: () -> Unit,
+    onNavigateToExpenses: () -> Unit,
     onNavigateToBukuBesar: () -> Unit,
     onNavigateToCustomers: () -> Unit,
     onNavigateToReceivableList: () -> Unit,
@@ -102,9 +106,11 @@ fun DashboardScreen(
 ) {
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by appViewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val pendingDraftCount by appViewModel.pendingDraftCount.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
+    val expensesState by appViewModel.expensesState.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
@@ -126,6 +132,7 @@ fun DashboardScreen(
 
     val purchaseCount = (transactionsState as? UiState.Success)?.data?.size ?: 0
     val saleCount = (salesState as? UiState.Success)?.data?.size ?: 0
+    val expenseCount = (expensesState as? UiState.Success)?.data?.size ?: 0
     val adaptive = LocalAdaptiveLayout.current
 
     Scaffold(
@@ -362,6 +369,25 @@ fun DashboardScreen(
                     }
                 }
 
+                // Antrean Draf Timbang 300 Karyawan
+                item {
+                    val hasPending = pendingDraftCount > 0
+                    val accent = if (hasPending) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+                    MenuNavigationCard(
+                        title = "Antrean Draf Timbang 300",
+                        description = if (hasPending) {
+                            "Ada $pendingDraftCount draf timbangan karyawan menunggu diproses ke Pembelian atau Penjualan."
+                        } else {
+                            "Hasil timbangan 300 dari perangkat karyawan akan masuk ke sini secara real-time."
+                        },
+                        icon = Icons.Filled.Inbox,
+                        accentColor = accent,
+                        trailingLabel = if (hasPending) "$pendingDraftCount menunggu" else "0 draf",
+                        tag = "menu_draft_queue_card",
+                        onClick = onNavigateToDraftQueue
+                    )
+                }
+
                 item {
                     Text(
                         text = "PENJUALAN, BUKU BESAR & PENGATURAN",
@@ -391,13 +417,13 @@ fun DashboardScreen(
                             }
                             Box(modifier = Modifier.weight(1f)) {
                                 MenuNavigationCard(
-                                    title = "Buku Besar & Keuangan",
-                                    description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
-                                    icon = Icons.Filled.AccountBalanceWallet,
-                                    accentColor = MaterialTheme.colorScheme.secondary,
-                                    trailingLabel = "Analitik",
-                                    tag = "menu_buku_besar_card",
-                                    onClick = onNavigateToBukuBesar
+                                    title = "Buku Pengeluaran",
+                                    description = "Catat gaji, bensin, & biaya operasional dengan peruntukan otomatis diingat",
+                                    icon = Icons.Filled.ReceiptLong,
+                                    accentColor = MaterialTheme.colorScheme.error,
+                                    trailingLabel = "$expenseCount beban",
+                                    tag = "menu_expenses_card",
+                                    onClick = onNavigateToExpenses
                                 )
                             }
                         }
@@ -408,6 +434,17 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.Top
                         ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Buku Besar & Neraca",
+                                    description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan global",
+                                    icon = Icons.Filled.AccountBalanceWallet,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    trailingLabel = "Global",
+                                    tag = "menu_buku_besar_card",
+                                    onClick = onNavigateToBukuBesar
+                                )
+                            }
                             Box(modifier = Modifier.weight(1f)) {
                                 MenuNavigationCard(
                                     title = "Catatan Customer",
@@ -419,6 +456,14 @@ fun DashboardScreen(
                                     onClick = onNavigateToCustomers
                                 )
                             }
+                        }
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
                             Box(modifier = Modifier.weight(1f)) {
                                 MenuNavigationCard(
                                     title = stringResource(id = R.string.menu_riwayat),
@@ -430,14 +475,6 @@ fun DashboardScreen(
                                     onClick = onNavigateToRiwayat
                                 )
                             }
-                        }
-                    }
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
                             Box(modifier = Modifier.weight(1f)) {
                                 MenuNavigationCard(
                                     title = "Kelola Jenis Barang",
@@ -449,26 +486,26 @@ fun DashboardScreen(
                                     onClick = onNavigateToCommodities
                                 )
                             }
-                            Box(modifier = Modifier.weight(1f)) {
-                                MenuNavigationCard(
-                                    title = "Akses & Perangkat",
-                                    description = "PIN Admin, kunci HP karyawan khusus Nota 30, & kontrol jarak jauh",
-                                    icon = Icons.Filled.AdminPanelSettings,
-                                    accentColor = if (deviceAccessState.hasAdminPin) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.secondary
-                                    },
-                                    trailingLabel = if (deviceAccessState.hasAdminPin) {
-                                        "${registeredDevices.size} HP • PIN Aktif"
-                                    } else {
-                                        "${registeredDevices.size} HP"
-                                    },
-                                    tag = "menu_devices_card",
-                                    onClick = onNavigateToDevices
-                                )
-                            }
                         }
+                    }
+                    item {
+                        MenuNavigationCard(
+                            title = "Akses & Perangkat",
+                            description = "PIN Admin, atur HP karyawan (Nota 30 / Timbang 300), & kontrol jarak jauh",
+                            icon = Icons.Filled.AdminPanelSettings,
+                            accentColor = if (deviceAccessState.hasAdminPin) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            trailingLabel = if (deviceAccessState.hasAdminPin) {
+                                "${registeredDevices.size} HP • PIN Aktif"
+                            } else {
+                                "${registeredDevices.size} HP"
+                            },
+                            tag = "menu_devices_card",
+                            onClick = onNavigateToDevices
+                        )
                     }
                 } else {
                     item {
@@ -485,11 +522,23 @@ fun DashboardScreen(
 
                     item {
                         MenuNavigationCard(
-                            title = "Buku Besar & Keuangan",
-                            description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan laba rugi",
+                            title = "Buku Pengeluaran",
+                            description = "Catat gaji, bensin, & biaya operasional dengan peruntukan otomatis diingat",
+                            icon = Icons.Filled.ReceiptLong,
+                            accentColor = MaterialTheme.colorScheme.error,
+                            trailingLabel = "$expenseCount beban",
+                            tag = "menu_expenses_card",
+                            onClick = onNavigateToExpenses
+                        )
+                    }
+
+                    item {
+                        MenuNavigationCard(
+                            title = "Buku Besar & Neraca",
+                            description = "Stok FIFO, saldo kas tunai/bank, hutang/piutang, & laporan global",
                             icon = Icons.Filled.AccountBalanceWallet,
                             accentColor = MaterialTheme.colorScheme.secondary,
-                            trailingLabel = "Analitik",
+                            trailingLabel = "Global",
                             tag = "menu_buku_besar_card",
                             onClick = onNavigateToBukuBesar
                         )
@@ -534,7 +583,7 @@ fun DashboardScreen(
                     item {
                         MenuNavigationCard(
                             title = "Akses & Perangkat",
-                            description = "PIN Admin, kunci HP karyawan khusus Nota 30, & kontrol jarak jauh",
+                            description = "PIN Admin, atur HP karyawan (Nota 30 / Timbang 300), & kontrol jarak jauh",
                             icon = Icons.Filled.AdminPanelSettings,
                             accentColor = if (deviceAccessState.hasAdminPin) {
                                 MaterialTheme.colorScheme.primary

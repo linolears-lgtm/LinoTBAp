@@ -46,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,6 +77,7 @@ import com.example.domain.Formatters
 import com.example.ui.components.EditableComboBox
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.screens.nota.CollapsibleSummaryDock
+import com.example.ui.screens.nota.SaveDraftSuccessDialog
 import com.example.ui.screens.nota.SaveSuccessDialog
 import com.example.ui.screens.nota.VoiceAssistantControlBar
 import com.example.ui.screens.nota.VoiceReadyBlue
@@ -102,12 +104,15 @@ fun NotaTimbangScreen(
     onOpenCommodityManager: () -> Unit = {},
     onSendToSales: ((WeighingSaleDraft) -> Unit)? = null,
     isStaffLockedMode: Boolean = false,
+    isStaffDraft300Mode: Boolean = false,
+    staffModeSwitcher: (@Composable () -> Unit)? = null,
     onOpenStaffTodayHistory: (() -> Unit)? = null,
     onRequestAdminUnlock: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val state by notaViewModel.uiState.collectAsStateWithLifecycle()
     val savedSellers by appViewModel.savedSellers.collectAsStateWithLifecycle()
+    val allPartyNames by appViewModel.allPartyNames.collectAsStateWithLifecycle()
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
@@ -221,7 +226,10 @@ fun NotaTimbangScreen(
     val adaptive = LocalAdaptiveLayout.current
     val blocksPerRow = if (adaptive.useTwoBlocksPerRow) 2 else 1
     val blockRowCount = (state.visibleBlocks + blocksPerRow - 1) / blocksPerRow
-    val blockListOffset = 3 + if (state.errorMessage != null) 1 else 0
+    val hasActiveDraftBanner = !isStaffDraft300Mode && state.activeSourceDraftId != null
+    val blockListOffset = 3 +
+        (if (hasActiveDraftBanner) 1 else 0) +
+        (if (state.errorMessage != null) 1 else 0)
 
     LaunchedEffect(state.activeVoiceIndex, state.isVoiceActive, state.visibleBlocks, blocksPerRow) {
         val activeIdx = state.activeVoiceIndex
@@ -252,11 +260,15 @@ fun NotaTimbangScreen(
         notaViewModel.consumePendingFocusCell()
     }
 
-    val screenTitle = if (state.isCompactThirtyMode) "Nota Timbang 30" else "Nota Timbang 300"
-    val screenSubtitle = if (isStaffLockedMode) {
-        "Mode Karyawan • ${state.filledCount} / ${state.gridCapacity} kotak"
-    } else {
-        "${state.filledCount} / ${state.gridCapacity} kotak terisi"
+    val screenTitle = when {
+        isStaffDraft300Mode -> "Timbang 300 (Draf)"
+        state.isCompactThirtyMode -> "Nota Timbang 30"
+        else -> "Nota Timbang 300"
+    }
+    val screenSubtitle = when {
+        isStaffDraft300Mode -> "Mode Karyawan (Timbangan Saja) • ${state.filledCount} / ${state.gridCapacity} kotak"
+        isStaffLockedMode -> "Mode Karyawan • ${state.filledCount} / ${state.gridCapacity} kotak"
+        else -> "${state.filledCount} / ${state.gridCapacity} kotak terisi"
     }
 
     Scaffold(
@@ -410,11 +422,17 @@ fun NotaTimbangScreen(
                         voiceController.stopSession()
                         notaViewModel.stopVoiceSession("Mode Siap")
                     }
-                    notaViewModel.saveTransaction { tx ->
-                        appViewModel.saveWeighingTransaction(tx)
+                    if (isStaffDraft300Mode) {
+                        notaViewModel.saveAsWeighingDraft { draft ->
+                            appViewModel.saveWeighingDraft(draft)
+                        }
+                    } else {
+                        notaViewModel.saveTransaction { tx, sourceDraftId ->
+                            appViewModel.saveWeighingTransaction(tx, sourceDraftId)
+                        }
                     }
                 },
-                onSendToSalesClick = if (!state.isCompactThirtyMode && onSendToSales != null) {
+                onSendToSalesClick = if (!isStaffDraft300Mode && !state.isCompactThirtyMode && onSendToSales != null) {
                     {
                         if (state.isVoiceActive) {
                             voiceController.stopSession()
@@ -427,24 +445,75 @@ fun NotaTimbangScreen(
                     }
                 } else {
                     null
-                }
+                },
+                isDraftOnlyMode = isStaffDraft300Mode
             )
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+                .padding(innerPadding)
         ) {
-            LazyColumn(
-                state = listState,
+            staffModeSwitcher?.invoke()
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = adaptive.maxContentWidth),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (hasActiveDraftBanner) {
+                        item(key = "active_draft_source_banner") {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                                        MaterialTheme.shapes.medium
+                                    )
+                                    .testTag("active_source_draft_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "MEMPROSES DRAF TIMBANG KARYAWAN",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${state.activeSourceDraftInfo.orEmpty()} • Draf otomatis terhapus setelah transaksi disimpan.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { notaViewModel.clearActiveSourceDraft() },
+                                        modifier = Modifier.testTag("detach_source_draft_button")
+                                    ) {
+                                        Text("Lepas")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 item(key = "voice_assistant_bar") {
                     VoiceAssistantControlBar(
                         isVoiceActive = state.isVoiceActive,
@@ -530,6 +599,19 @@ fun NotaTimbangScreen(
                             val commoditySupporting =
                                 "Batas 1 krg: <= ${Formatters.formatWeightPlain(state.sackThresholdKg)} kg$tareHint"
 
+                            val partyLabel = if (isStaffDraft300Mode) {
+                                "Nama Orang / Pihak (Wajib)"
+                            } else {
+                                "Nama Penjual / Pelanggan"
+                            }
+                            val partyPlaceholder = if (isStaffDraft300Mode) {
+                                "Ketik atau pilih nama penjual / pembeli..."
+                            } else {
+                                "Ketik atau pilih nama penjual..."
+                            }
+                            val partySuggestions = if (isStaffDraft300Mode) allPartyNames else savedSellers
+                            val commodityLabel = if (isStaffDraft300Mode) "Jenis Barang (Wajib)" else "Jenis Barang"
+
                             if (adaptive.useTwoColumnCards) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -538,17 +620,17 @@ fun NotaTimbangScreen(
                                 ) {
                                     Box(modifier = Modifier.weight(1f)) {
                                         EditableComboBox(
-                                            label = "Nama Penjual / Pelanggan",
+                                            label = partyLabel,
                                             value = state.sellerName,
                                             onValueChange = { notaViewModel.updateSellerName(it) },
-                                            suggestions = savedSellers,
-                                            placeholder = "Ketik atau pilih nama penjual...",
+                                            suggestions = partySuggestions,
+                                            placeholder = partyPlaceholder,
                                             testTagPrefix = "seller_combobox"
                                         )
                                     }
                                     Box(modifier = Modifier.weight(1f)) {
                                         EditableComboBox(
-                                            label = "Jenis Barang",
+                                            label = commodityLabel,
                                             value = state.commodityName,
                                             onValueChange = { notaViewModel.updateCommodityName(it) },
                                             suggestions = savedCommodities,
@@ -560,22 +642,35 @@ fun NotaTimbangScreen(
                                 }
                             } else {
                                 EditableComboBox(
-                                    label = "Nama Penjual / Pelanggan",
+                                    label = partyLabel,
                                     value = state.sellerName,
                                     onValueChange = { notaViewModel.updateSellerName(it) },
-                                    suggestions = savedSellers,
-                                    placeholder = "Ketik atau pilih nama penjual...",
+                                    suggestions = partySuggestions,
+                                    placeholder = partyPlaceholder,
                                     testTagPrefix = "seller_combobox"
                                 )
 
                                 EditableComboBox(
-                                    label = "Jenis Barang",
+                                    label = commodityLabel,
                                     value = state.commodityName,
                                     onValueChange = { notaViewModel.updateCommodityName(it) },
                                     suggestions = savedCommodities,
                                     placeholder = "Pilih atau ketik komoditas...",
                                     testTagPrefix = "commodity_combobox",
                                     supportingText = commoditySupporting
+                                )
+                            }
+
+                            if (isStaffDraft300Mode) {
+                                OutlinedTextField(
+                                    value = state.noteInput,
+                                    onValueChange = { notaViewModel.updateNoteInput(it) },
+                                    label = { Text("Catatan Muatan / Plat (Opsional)") },
+                                    placeholder = { Text("Mis. Truk kuning / pengiriman pagi") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("draft_note_input")
                                 )
                             }
 
@@ -726,6 +821,7 @@ fun NotaTimbangScreen(
 
                 item(key = "grid_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
             }
+            }
         }
     }
 
@@ -806,6 +902,7 @@ fun NotaTimbangScreen(
     }
 
     var showPrintOptionsForSaved by remember { mutableStateOf(false) }
+    var showPrintOptionsForSavedDraft by remember { mutableStateOf(false) }
 
     val savedTx = state.savedTransaction
     if (savedTx != null) {
@@ -839,6 +936,42 @@ fun NotaTimbangScreen(
                     ThermalReceiptPrinter.printPurchaseViaAndroidService(context, savedTx, businessProfile)
                 },
                 onDismiss = { showPrintOptionsForSaved = false }
+            )
+        }
+    }
+
+    val savedDraft = state.savedDraft
+    if (savedDraft != null) {
+        SaveDraftSuccessDialog(
+            draft = savedDraft,
+            profile = businessProfile,
+            onPrintSlip = { showPrintOptionsForSavedDraft = true },
+            onSharePng = {
+                ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, savedDraft, businessProfile)
+            },
+            onShareText = {
+                ReceiptExporter.shareDraftTextToWhatsApp(context, savedDraft, businessProfile)
+            },
+            onFinishAndClear = {
+                showPrintOptionsForSavedDraft = false
+                notaViewModel.dismissSavedDraftDialog(resetAfter = true)
+            },
+            onKeepEditing = {
+                showPrintOptionsForSavedDraft = false
+                notaViewModel.dismissSavedDraftDialog(resetAfter = false)
+            }
+        )
+
+        if (showPrintOptionsForSavedDraft) {
+            PrintReceiptOptionsDialog(
+                title = "Print Slip Timbang 300",
+                onExportToRawBtApp = {
+                    ThermalReceiptPrinter.exportDraftImageToSystem(context, savedDraft, businessProfile)
+                },
+                onPrintViaSystemService = {
+                    ThermalReceiptPrinter.printDraftViaAndroidService(context, savedDraft, businessProfile)
+                },
+                onDismiss = { showPrintOptionsForSavedDraft = false }
             )
         }
     }

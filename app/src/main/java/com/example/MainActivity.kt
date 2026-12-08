@@ -43,7 +43,6 @@ import com.example.auth.signOutFromApp
 import com.example.data.CloudSyncRepository
 import com.example.data.FirestoreProvider
 import com.example.data.NotaRepository
-import com.example.data.model.DeviceRole
 import com.example.ui.components.AdminNavigationRail
 import com.example.ui.components.buildAdminRailDestinations
 import com.example.ui.screens.AuthScreen
@@ -54,6 +53,8 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DebtListMode
 import com.example.ui.screens.DebtListScreen
 import com.example.ui.screens.DeviceAccessScreen
+import com.example.ui.screens.DraftQueueScreen
+import com.example.ui.screens.ExpenseBookScreen
 import com.example.ui.screens.NotaTimbangScreen
 import com.example.ui.screens.RiwayatScreen
 import com.example.ui.screens.SalesScreen
@@ -73,9 +74,12 @@ import com.google.firebase.auth.auth
 private const val ROUTE_DASHBOARD = "dashboard"
 private const val ROUTE_NOTA_TIMBANG_30 = "nota_timbang_30"
 private const val ROUTE_NOTA_TIMBANG_300 = "nota_timbang_300"
+private const val ROUTE_DRAFT_QUEUE = "draft_queue"
 private const val ROUTE_PENJUALAN = "penjualan"
+private const val ROUTE_PENGELUARAN = "pengeluaran"
 private const val ROUTE_KELOLA_BARANG = "kelola_barang"
 private const val ROUTE_BUKU_BESAR = "buku_besar"
+private const val ROUTE_LAPORAN_GLOBAL = "laporan_global"
 private const val ROUTE_CUSTOMERS = "customers"
 private const val ROUTE_DEBT_RECEIVABLE = "debt_receivable"
 private const val ROUTE_DEBT_PAYABLE = "debt_payable"
@@ -198,26 +202,32 @@ private fun AuthenticatedAppNav(
     }
 
     // Staff locked mode NEVER displays Admin NavigationRail
-    if (deviceAccessState.effectiveRole == DeviceRole.STAFF_NOTA_30) {
+    if (deviceAccessState.effectiveRole.isStaff) {
         StaffLockedFlow(
             appViewModel = appViewModel,
-            nota30ViewModel = nota30ViewModel
+            nota30ViewModel = nota30ViewModel,
+            nota300ViewModel = nota300ViewModel,
+            allowTimbang300 = deviceAccessState.effectiveRole.canAccessTimbang300
         )
         return
     }
 
+    val pendingDraftCount by appViewModel.pendingDraftCount.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val rootAdaptive = LocalAdaptiveLayout.current
     val showRail = rootAdaptive.isMediumOrLarger
 
-    val railDestinations = remember {
+    val railDestinations = remember(pendingDraftCount) {
         buildAdminRailDestinations(
             dashboardRoute = ROUTE_DASHBOARD,
             nota30Route = ROUTE_NOTA_TIMBANG_30,
             nota300Route = ROUTE_NOTA_TIMBANG_300,
+            draftQueueRoute = ROUTE_DRAFT_QUEUE,
+            pendingDraftCount = pendingDraftCount,
             salesRoute = ROUTE_PENJUALAN,
+            expensesRoute = ROUTE_PENGELUARAN,
             bukuBesarRoute = ROUTE_BUKU_BESAR,
             customersRoute = ROUTE_CUSTOMERS,
             riwayatRoute = ROUTE_RIWAYAT,
@@ -264,7 +274,9 @@ private fun AuthenticatedAppNav(
                             userEmail = userEmail,
                             onNavigateToNota30 = { navigateTopLevel(ROUTE_NOTA_TIMBANG_30) },
                             onNavigateToNota300 = { navigateTopLevel(ROUTE_NOTA_TIMBANG_300) },
+                            onNavigateToDraftQueue = { navigateTopLevel(ROUTE_DRAFT_QUEUE) },
                             onNavigateToSales = { navigateTopLevel(ROUTE_PENJUALAN) },
+                            onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) },
                             onNavigateToBukuBesar = { navigateTopLevel(ROUTE_BUKU_BESAR) },
                             onNavigateToCustomers = { navigateTopLevel(ROUTE_CUSTOMERS) },
                             onNavigateToReceivableList = { navController.navigate(ROUTE_DEBT_RECEIVABLE) },
@@ -303,6 +315,21 @@ private fun AuthenticatedAppNav(
                         )
                     }
 
+                    composable(ROUTE_DRAFT_QUEUE) {
+                        DraftQueueScreen(
+                            appViewModel = appViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onProcessAsPurchase = { draft ->
+                                nota300ViewModel.loadFromWeighingDraft(draft)
+                                navigateTopLevel(ROUTE_NOTA_TIMBANG_300)
+                            },
+                            onProcessAsSale = { draft ->
+                                salesViewModel.applyWeighingDraft(draft.toWeighingSaleDraft())
+                                navigateTopLevel(ROUTE_PENJUALAN)
+                            }
+                        )
+                    }
+
                     composable(ROUTE_PENJUALAN) {
                         SalesScreen(
                             appViewModel = appViewModel,
@@ -312,6 +339,14 @@ private fun AuthenticatedAppNav(
                             onWeighingDraftConsumed = {
                                 nota300ViewModel.resetForm()
                             }
+                        )
+                    }
+
+                    composable(ROUTE_PENGELUARAN) {
+                        ExpenseBookScreen(
+                            appViewModel = appViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateToGlobalReport = { navigateTopLevel(ROUTE_LAPORAN_GLOBAL) }
                         )
                     }
 
@@ -325,7 +360,17 @@ private fun AuthenticatedAppNav(
                     composable(ROUTE_BUKU_BESAR) {
                         BukuBesarScreen(
                             appViewModel = appViewModel,
-                            onNavigateBack = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) }
+                        )
+                    }
+
+                    composable(ROUTE_LAPORAN_GLOBAL) {
+                        BukuBesarScreen(
+                            appViewModel = appViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) },
+                            initialTab = 2
                         )
                     }
 

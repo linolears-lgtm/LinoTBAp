@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.DeductionType
 import com.example.data.model.UiState
 import com.example.domain.Formatters
 import com.example.ui.components.EditableComboBox
@@ -367,7 +369,11 @@ fun SalesScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "LAMPIRAN TIMBANGAN NOTA 300",
+                                                text = if (attachedDraft.sourceDraftId != null) {
+                                                    "LAMPIRAN DRAF TIMBANG 300"
+                                                } else {
+                                                    "LAMPIRAN TIMBANGAN NOTA 300"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.secondary
@@ -378,6 +384,19 @@ fun SalesScreen(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+                                        if (attachedDraft.sourceDraftId != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "Draf Karyawan • otomatis terhapus dari antrean saat disimpan",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = MaterialTheme.colorScheme.tertiary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
                                         SalesSummaryRow("Bruto Timbangan", Formatters.formatKg(attachedDraft.grossWeightKg))
                                         if (attachedDraft.autoSackDeductionKg > 0.0) {
                                             SalesSummaryRow(
@@ -385,9 +404,58 @@ fun SalesScreen(
                                                 "-${Formatters.formatKg(attachedDraft.autoSackDeductionKg)}"
                                             )
                                         }
+
+                                        // Inline Potongan Lanjutan Admin (% atau Kg)
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        )
+                                        Text(
+                                            text = "POTONGAN LANJUTAN (OPSIONAL — ADMIN)",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilterChip(
+                                                selected = state.attachedDeductionType == DeductionType.PERCENT,
+                                                onClick = { salesViewModel.updateAttachedDeductionType(DeductionType.PERCENT) },
+                                                label = { Text("%", fontSize = 12.sp) },
+                                                modifier = Modifier.testTag("sales_attached_ded_percent")
+                                            )
+                                            FilterChip(
+                                                selected = state.attachedDeductionType == DeductionType.KG,
+                                                onClick = { salesViewModel.updateAttachedDeductionType(DeductionType.KG) },
+                                                label = { Text("Kg", fontSize = 12.sp) },
+                                                modifier = Modifier.testTag("sales_attached_ded_kg")
+                                            )
+                                            OutlinedTextField(
+                                                value = state.attachedDeductionInput,
+                                                onValueChange = { salesViewModel.updateAttachedDeductionInput(it) },
+                                                label = {
+                                                    Text(
+                                                        if (state.attachedDeductionType == DeductionType.PERCENT) {
+                                                            "Pot. (%)"
+                                                        } else {
+                                                            "Pot. (Kg)"
+                                                        }
+                                                    )
+                                                },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("sales_attached_ded_input")
+                                            )
+                                        }
+
                                         if (attachedDraft.deductionKg > 0.0) {
                                             SalesSummaryRow(
-                                                "Potongan Manual",
+                                                "Potongan Lanjutan",
                                                 "-${Formatters.formatKg(attachedDraft.deductionKg)}"
                                             )
                                         }
@@ -784,8 +852,8 @@ fun SalesScreen(
                         onClick = {
                             salesViewModel.saveSale(
                                 onWeighingDraftConsumed = onWeighingDraftConsumed
-                            ) { sale ->
-                                appViewModel.saveSalesTransaction(sale)
+                            ) { sale, sourceDraftId ->
+                                appViewModel.saveSalesTransaction(sale, sourceDraftId = sourceDraftId)
                             }
                         },
                         enabled = !state.isSaving,

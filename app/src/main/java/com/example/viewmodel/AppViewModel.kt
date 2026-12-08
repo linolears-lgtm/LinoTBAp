@@ -13,10 +13,15 @@ import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
+import com.example.data.model.ExpenseEntry
+import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
+import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
+import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.CommodityStockSummary
@@ -64,6 +69,9 @@ data class FinancialSummary(
     val totalDebtCashOut: Double = 0.0,
     val totalDebtBankIn: Double = 0.0,
     val totalDebtBankOut: Double = 0.0,
+    val totalCashOutExpenses: Double = 0.0,
+    val totalBankOutExpenses: Double = 0.0,
+    val totalExpenses: Double = 0.0,
     val totalPayableToSellers: Double = 0.0,
     val totalReceivableFromBuyers: Double = 0.0,
     val activePayablePartyCount: Int = 0,
@@ -166,7 +174,7 @@ class AppViewModel(
         }
 
         DeviceAccessState(
-            isInitialized = ready || cachedRole == DeviceRole.STAFF_NOTA_30,
+            isInitialized = ready || cachedRole?.isStaff == true,
             currentDeviceId = currentDeviceId,
             currentDeviceName = record?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
             effectiveRole = effectiveRole,
@@ -177,7 +185,7 @@ class AppViewModel(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = DeviceAccessState(
-            isInitialized = deviceIdentityStore.getCachedRole(currentUserId) == DeviceRole.STAFF_NOTA_30,
+            isInitialized = deviceIdentityStore.getCachedRole(currentUserId)?.isStaff == true,
             currentDeviceId = currentDeviceId,
             currentDeviceName = defaultDeviceName,
             effectiveRole = deviceIdentityStore.getCachedRole(currentUserId) ?: DeviceRole.STAFF_NOTA_30,
@@ -292,10 +300,61 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
-    val pendingSyncCount: StateFlow<Int> = combine(transactionsState, salesState) { txState, saleState ->
+    val weighingDraftsState: StateFlow<UiState<List<SyncedWeighingDraft>>> =
+        repository.observeWeighingDrafts(currentUserId)
+            .map<List<SyncedWeighingDraft>, UiState<List<SyncedWeighingDraft>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing weighingDrafts", rootError)
+                emit(UiState.Error(rootError.message ?: "Gagal memuat antrean draf timbangan."))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val expensesState: StateFlow<UiState<List<SyncedExpenseEntry>>> =
+        repository.observeExpenses(currentUserId)
+            .map<List<SyncedExpenseEntry>, UiState<List<SyncedExpenseEntry>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing expenses", rootError)
+                emit(UiState.Error(rootError.message ?: "Gagal memuat buku pengeluaran."))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val pendingDraftCount: StateFlow<Int> = weighingDraftsState
+        .map { state -> if (state is UiState.Success) state.data.size else 0 }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = 0
+        )
+
+    val pendingSyncCount: StateFlow<Int> = combine(
+        transactionsState,
+        salesState,
+        weighingDraftsState,
+        expensesState
+    ) { txState, saleState, draftState, expState ->
         val txPending = if (txState is UiState.Success) txState.data.count { it.pendingSync } else 0
         val salePending = if (saleState is UiState.Success) saleState.data.count { it.pendingSync } else 0
-        txPending + salePending
+        val draftPending = if (draftState is UiState.Success) draftState.data.count { it.pendingSync } else 0
+        val expPending = if (expState is UiState.Success) expState.data.count { it.pendingSync } else 0
+        txPending + salePending + draftPending + expPending
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -350,6 +409,31 @@ class AppViewModel(
         initialValue = emptyList()
     )
 
+    val allPartyNames: StateFlow<List<String>> = combine(
+        savedSellers,
+        savedBuyers,
+        weighingDraftsState
+    ) { sellers, buyers, draftState ->
+        val map = linkedMapOf<String, String>()
+        (sellers + buyers).forEach { name ->
+            val clean = name.trim()
+            val key = clean.lowercase(idLocale)
+            if (key.isNotEmpty() && key !in map) map[key] = clean
+        }
+        if (draftState is UiState.Success) {
+            draftState.data.forEach { synced ->
+                val clean = synced.draft.partyName.trim()
+                val key = clean.lowercase(idLocale)
+                if (key.isNotEmpty() && key !in map) map[key] = clean
+            }
+        }
+        map.values.sortedBy { it.lowercase(idLocale) }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyList()
+    )
+
     val savedCommodities: StateFlow<List<String>> = combine(
         commodityConfigs,
         catalogFlow,
@@ -380,6 +464,30 @@ class AppViewModel(
         initialValue = CommodityRules.defaultCommodities
     )
 
+    val savedExpenseCategories: StateFlow<List<String>> = combine(
+        catalogFlow,
+        expensesState
+    ) { catalog, expState ->
+        val map = linkedMapOf<String, String>()
+        catalog.filter { it.resolvedType() == CatalogType.EXPENSE_CATEGORY }.forEach { entry ->
+            val name = entry.name.trim()
+            val key = name.lowercase(idLocale)
+            if (key.isNotEmpty() && key !in map) map[key] = name
+        }
+        if (expState is UiState.Success) {
+            expState.data.forEach { synced ->
+                val name = synced.expense.categoryName.trim()
+                val key = name.lowercase(idLocale)
+                if (key.isNotEmpty() && key !in map) map[key] = name
+            }
+        }
+        map.values.sortedBy { it.lowercase(idLocale) }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptyList()
+    )
+
     val partySummaries: StateFlow<List<PartyLedgerSummary>> = combine(
         contacts,
         transactionsState,
@@ -400,13 +508,18 @@ class AppViewModel(
         initialValue = emptyList()
     )
 
+    private val debtAndExpensesFlow = combine(debtEntries, expensesState) { entries, expState ->
+        val expenses = if (expState is UiState.Success) expState.data.map { it.expense } else emptyList()
+        entries to expenses
+    }
+
     val financialSummary: StateFlow<FinancialSummary> = combine(
         businessProfile,
         transactionsState,
         salesState,
         partySummaries,
-        debtEntries
-    ) { profile, txState, saleState, summaries, entries ->
+        debtAndExpensesFlow
+    ) { profile, txState, saleState, summaries, (entries, expenses) ->
         val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
         val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
 
@@ -417,6 +530,13 @@ class AppViewModel(
 
         val debtImpact = PartyBalanceCalculator.computeDebtCashImpact(entries)
 
+        val cashOutExpenses = expenses
+            .filter { it.resolvedPaymentMethod() == PaymentMethod.CASH }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+        val bankOutExpenses = expenses
+            .filter { it.resolvedPaymentMethod() == PaymentMethod.BANK }
+            .sumOf { it.amount.coerceAtLeast(0.0) }
+
         val totalPayable = summaries.sumOf { it.currentPayable }
         val totalReceivable = summaries.sumOf { it.currentReceivable }
         val payableCount = summaries.count { it.currentPayable > 0.5 }
@@ -425,8 +545,8 @@ class AppViewModel(
         FinancialSummary(
             initialCashBalance = profile.initialCashBalance,
             initialBankBalance = profile.initialBankBalance,
-            currentCashBalance = profile.initialCashBalance + cashIn + debtImpact.cashIn - cashOut - debtImpact.cashOut,
-            currentBankBalance = profile.initialBankBalance + bankIn + debtImpact.bankIn - bankOut - debtImpact.bankOut,
+            currentCashBalance = profile.initialCashBalance + cashIn + debtImpact.cashIn - cashOut - debtImpact.cashOut - cashOutExpenses,
+            currentBankBalance = profile.initialBankBalance + bankIn + debtImpact.bankIn - bankOut - debtImpact.bankOut - bankOutExpenses,
             totalCashOutPurchases = cashOut,
             totalBankOutPurchases = bankOut,
             totalCashInSales = cashIn,
@@ -435,6 +555,9 @@ class AppViewModel(
             totalDebtCashOut = debtImpact.cashOut,
             totalDebtBankIn = debtImpact.bankIn,
             totalDebtBankOut = debtImpact.bankOut,
+            totalCashOutExpenses = cashOutExpenses,
+            totalBankOutExpenses = bankOutExpenses,
+            totalExpenses = cashOutExpenses + bankOutExpenses,
             totalPayableToSellers = totalPayable,
             totalReceivableFromBuyers = totalReceivable,
             activePayablePartyCount = payableCount,
@@ -593,7 +716,10 @@ class AppViewModel(
         }
     }
 
-    suspend fun saveWeighingTransaction(transaction: WeighingTransaction): Result<WeighingTransaction> {
+    suspend fun saveWeighingTransaction(
+        transaction: WeighingTransaction,
+        sourceDraftId: String? = null
+    ): Result<WeighingTransaction> {
         val knownSellers = savedSellers.value
             .map { it.lowercase(idLocale) }
             .toSet()
@@ -607,6 +733,14 @@ class AppViewModel(
             isOnline = isOnline.value
         )
         result.onSuccess { saved ->
+            if (!sourceDraftId.isNullOrBlank()) {
+                viewModelScope.launch {
+                    repository.deleteWeighingDraft(
+                        draftId = sourceDraftId,
+                        isOnline = isOnline.value
+                    )
+                }
+            }
             val scriptUrl = businessProfile.value.appsScriptUrl.trim()
             if (scriptUrl.startsWith("https://") && isOnline.value) {
                 viewModelScope.launch {
@@ -623,15 +757,57 @@ class AppViewModel(
         return result
     }
 
-    suspend fun saveSalesTransaction(sale: SalesTransaction): Result<SalesTransaction> {
+    suspend fun saveSalesTransaction(
+        sale: SalesTransaction,
+        sourceDraftId: String? = null
+    ): Result<SalesTransaction> {
         val knownBuyers = savedBuyers.value
             .map { it.lowercase(idLocale) }
             .toSet()
-        return repository.saveSale(
+        val result = repository.saveSale(
             sale = sale,
             knownBuyers = knownBuyers,
             isOnline = isOnline.value
         )
+        result.onSuccess {
+            if (!sourceDraftId.isNullOrBlank()) {
+                viewModelScope.launch {
+                    repository.deleteWeighingDraft(
+                        draftId = sourceDraftId,
+                        isOnline = isOnline.value
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun saveWeighingDraft(draft: WeighingDraft): Result<WeighingDraft> {
+        val deviceName = deviceAccessState.value.currentDeviceName.ifBlank { defaultDeviceName }
+        val enriched = draft.copy(
+            createdByDeviceId = currentDeviceId,
+            createdByDeviceName = deviceName
+        )
+        return repository.saveWeighingDraft(
+            draft = enriched,
+            isOnline = isOnline.value
+        )
+    }
+
+    fun deleteWeighingDraft(draftId: String, showBanner: Boolean = true) {
+        viewModelScope.launch {
+            val result = repository.deleteWeighingDraft(
+                draftId = draftId,
+                isOnline = isOnline.value
+            )
+            if (showBanner) {
+                result.onSuccess {
+                    _statusBanner.value = "Draf timbangan 300 berhasil dihapus."
+                }.onFailure { err ->
+                    _statusBanner.value = "Gagal menghapus draf: ${err.localizedMessage ?: "Coba lagi"}"
+                }
+            }
+        }
     }
 
     fun saveContact(
@@ -837,7 +1013,7 @@ class AppViewModel(
         newRole: DeviceRole,
         onError: (String) -> Unit = {}
     ) {
-        if (newRole == DeviceRole.STAFF_NOTA_30 && !businessProfile.value.hasAdminPin) {
+        if (newRole.isStaff && !businessProfile.value.hasAdminPin) {
             onError("Buat PIN Admin terlebih dahulu sebelum mengunci perangkat ke Mode Karyawan.")
             return
         }
@@ -853,10 +1029,10 @@ class AppViewModel(
                 if (device.deviceId == currentDeviceId) {
                     deviceIdentityStore.setCachedRole(currentUserId, newRole)
                 }
-                val actionLabel = if (newRole == DeviceRole.STAFF_NOTA_30) {
-                    "dikunci ke Mode Karyawan (Nota 30)"
-                } else {
-                    "dibuka menjadi Admin (Akses Penuh)"
+                val actionLabel = when (newRole) {
+                    DeviceRole.STAFF_NOTA_30 -> "diatur ke Mode Karyawan (Nota 30 Saja)"
+                    DeviceRole.STAFF_NOTA_30_300 -> "diatur ke Mode Karyawan (Nota 30 + Timbang 300)"
+                    DeviceRole.ADMIN -> "dibuka menjadi Admin (Akses Penuh)"
                 }
                 _statusBanner.value = "${device.deviceName} $actionLabel."
             }.onFailure { err ->
@@ -866,23 +1042,25 @@ class AppViewModel(
     }
 
     fun lockCurrentDeviceToStaff(
+        targetRole: DeviceRole = DeviceRole.STAFF_NOTA_30,
         onError: (String) -> Unit = {}
     ) {
         if (!businessProfile.value.hasAdminPin) {
             onError("Buat PIN Admin terlebih dahulu sebelum mengunci perangkat ini.")
             return
         }
+        val staffRole = if (targetRole.isStaff) targetRole else DeviceRole.STAFF_NOTA_30
         val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
         viewModelScope.launch {
             val result = repository.upsertDeviceAccess(
                 deviceId = currentDeviceId,
                 deviceName = existingDev?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
-                role = DeviceRole.STAFF_NOTA_30,
+                role = staffRole,
                 existsInCloud = existingDev != null,
                 isOnline = isOnline.value
             )
             result.onSuccess {
-                deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.STAFF_NOTA_30)
+                deviceIdentityStore.setCachedRole(currentUserId, staffRole)
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Gagal mengunci perangkat.")
             }
@@ -927,6 +1105,77 @@ class AppViewModel(
                 _statusBanner.value = "Perangkat \"${device.deviceName}\" dihapus dari daftar."
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus perangkat: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun saveExpense(
+        entry: ExpenseEntry,
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val knownCatKeys = catalogFlow.value
+                .filter { it.resolvedType() == CatalogType.EXPENSE_CATEGORY }
+                .map { it.name.trim().lowercase(idLocale) }
+                .toSet()
+            val result = repository.saveExpense(
+                entry = entry,
+                knownCategories = knownCatKeys,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = if (isOnline.value) {
+                    "Pengeluaran \"${saved.categoryName}\" tersimpan & memotong ${saved.resolvedPaymentMethod().label}."
+                } else {
+                    "Pengeluaran \"${saved.categoryName}\" tersimpan offline & menunggu sinkron cloud."
+                }
+                onComplete()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Gagal menyimpan pengeluaran."
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun updateExpense(
+        entry: ExpenseEntry,
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val knownCatKeys = catalogFlow.value
+                .filter { it.resolvedType() == CatalogType.EXPENSE_CATEGORY }
+                .map { it.name.trim().lowercase(idLocale) }
+                .toSet()
+            val result = repository.updateExpense(
+                entry = entry,
+                knownCategories = knownCatKeys,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = "Pengeluaran \"${saved.categoryName}\" berhasil diperbarui."
+                onComplete()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Gagal memperbarui pengeluaran."
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun deleteExpense(expenseId: String, categoryLabel: String = "") {
+        viewModelScope.launch {
+            val result = repository.deleteExpense(
+                expenseId = expenseId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                val suffix = if (categoryLabel.isNotBlank()) " \"$categoryLabel\"" else ""
+                _statusBanner.value = "Pengeluaran$suffix dihapus & saldo kas disesuaikan."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus pengeluaran: ${err.localizedMessage ?: "Coba lagi"}"
             }
         }
     }

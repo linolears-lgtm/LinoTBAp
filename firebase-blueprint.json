@@ -138,7 +138,7 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
-        "entryType": { "type": "string", "enum": ["SELLER", "BUYER", "COMMODITY"], "description": "Catalog type." },
+        "entryType": { "type": "string", "enum": ["SELLER", "BUYER", "COMMODITY", "EXPENSE_CATEGORY"], "description": "Catalog type." },
         "name": { "type": "string", "description": "Display name used in autocomplete dropdowns." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
@@ -188,12 +188,78 @@
         "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
         "deviceId": { "type": "string", "description": "Stable local installation device identifier matching document ID." },
         "deviceName": { "type": "string", "description": "Human-readable device label editable by Admin." },
-        "role": { "type": "string", "enum": ["ADMIN", "STAFF_NOTA_30"], "description": "Access role assigned to this device." },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF_NOTA_30", "STAFF_NOTA_30_300"], "description": "Access role assigned to this device." },
         "lastActiveMillis": { "type": "integer", "description": "Last seen timestamp in epoch milliseconds." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
       "required": ["userId", "deviceId", "deviceName", "role", "lastActiveMillis", "createdAt", "updatedAt"]
+    },
+    "WeighingDraft": {
+      "title": "WeighingDraft",
+      "description": "Pending Nota Timbang 300 weighing draft recorded by staff (weights, sacks, gross, auto sack tare, net after sack) awaiting Admin finalization into Pembelian or Penjualan FIFO.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "weighingDateMillis": { "type": "integer", "description": "Weighing timestamp in epoch milliseconds." },
+        "partyName": { "type": "string", "description": "Required customer/supplier or buyer name." },
+        "commodityName": { "type": "string", "description": "Required commodity name." },
+        "note": { "type": "string", "description": "Optional short note (plate number, lot info)." },
+        "weights": { "type": "array", "description": "Non-zero weight entries in kg (1..300)." },
+        "weightCellIndices": { "type": "array", "description": "1-based box indices matching weights." },
+        "grossWeightKg": { "type": "number", "description": "Total gross weight (Bruto) in kg." },
+        "sackCount": { "type": "integer", "description": "Calculated automatic sack count." },
+        "sackTarePerSackKg": { "type": "number", "description": "Auto sack tare applied per sack in kg (0 if disabled)." },
+        "autoSackDeductionKg": { "type": "number", "description": "Total automatic sack deduction in kg." },
+        "netAfterSackKg": { "type": "number", "description": "Net weight after automatic sack deduction (before Admin manual deductions)." },
+        "createdByDeviceId": { "type": "string", "description": "Device ID that created this draft." },
+        "createdByDeviceName": { "type": "string", "description": "Human-readable name of the device that created this draft." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "weighingDateMillis",
+        "partyName",
+        "commodityName",
+        "note",
+        "weights",
+        "weightCellIndices",
+        "grossWeightKg",
+        "sackCount",
+        "sackTarePerSackKg",
+        "autoSackDeductionKg",
+        "netAfterSackKg",
+        "createdByDeviceId",
+        "createdByDeviceName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExpenseEntry": {
+      "title": "ExpenseEntry",
+      "description": "Operational business expenditure record with remembered custom category, payment source (Kas Tunai or Kas Bank), and optional note.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "expenseDateMillis": { "type": "integer", "description": "Expenditure date timestamp in epoch milliseconds." },
+        "categoryName": { "type": "string", "description": "Custom remembered expenditure purpose/category (e.g., Gaji Karyawan-A, Beli Bensin)." },
+        "amount": { "type": "number", "description": "Expenditure amount in Rupiah (> 0)." },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "BANK"], "description": "Cash register deducted (Kas Tunai or Kas Bank)." },
+        "note": { "type": "string", "description": "Optional short note or receipt detail." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "expenseDateMillis",
+        "categoryName",
+        "amount",
+        "paymentMethod",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -227,7 +293,15 @@
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceAccess" },
-      "description": "Per-user registered devices for single-auth multi-level Admin vs Karyawan (Nota 30) access control."
+      "description": "Per-user registered devices for single-auth multi-level Admin vs Karyawan (Nota 30 or Nota 30 + Timbang 300) access control."
+    },
+    "/users/{userId}/weighingDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/WeighingDraft" },
+      "description": "Per-user pending Timbang 300 drafts recorded by staff and finalized into purchases or sales by Admin."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseEntry" },
+      "description": "Per-user operational expenditure ledger entries that deduct Kas Tunai/Bank and feed Global P&L and Balance Sheet reports."
     }
   }
 }

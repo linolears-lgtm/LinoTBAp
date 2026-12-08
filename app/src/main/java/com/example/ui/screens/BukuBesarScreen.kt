@@ -91,10 +91,16 @@ private data class CommodityBreakdown(
 @Composable
 fun BukuBesarScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToExpenses: () -> Unit = {},
+    initialTab: Int = 0
 ) {
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val contacts by appViewModel.contacts.collectAsStateWithLifecycle()
+    val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
+    val expensesState by appViewModel.expensesState.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
     val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
@@ -107,8 +113,8 @@ fun BukuBesarScreen(
         appViewModel.clearStatusBanner()
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Pembelian & Stok", "Keuangan", "Keuntungan")
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    val tabTitles = listOf("Pembelian & Stok", "Keuangan", "Laporan Global")
 
     var selectedSeller by remember { mutableStateOf<String?>(null) }
     var selectedCommodity by remember { mutableStateOf<String?>(null) }
@@ -121,6 +127,9 @@ fun BukuBesarScreen(
     }
     val allSales = remember(salesState) {
         (salesState as? UiState.Success)?.data?.map { it.sale }.orEmpty()
+    }
+    val allExpenses = remember(expensesState) {
+        (expensesState as? UiState.Success)?.data?.map { it.expense }.orEmpty()
     }
 
     val sellerOptions = remember(allTransactions) {
@@ -192,7 +201,7 @@ fun BukuBesarScreen(
                                 style = MaterialTheme.typography.titleLarge
                             )
                             Text(
-                                text = "${allTransactions.size} beli • ${allSales.size} jual",
+                                text = "${allTransactions.size} beli • ${allSales.size} jual • ${allExpenses.size} beban",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
@@ -259,14 +268,21 @@ fun BukuBesarScreen(
                         sales = allSales,
                         onSaveInitialBalances = { cash, bank ->
                             appViewModel.saveInitialBalances(cash, bank)
-                        }
+                        },
+                        onOpenExpenseBook = onNavigateToExpenses
                     )
                 }
 
                 selectedTab == 2 -> {
                     LedgerProfitTab(
+                        profile = businessProfile,
+                        contacts = contacts,
+                        purchases = allTransactions,
                         sales = allSales,
-                        availableCommodities = savedCommodities
+                        debtEntries = debtEntries,
+                        expenses = allExpenses,
+                        availableCommodities = savedCommodities,
+                        onOpenExpenseBook = onNavigateToExpenses
                     )
                 }
 

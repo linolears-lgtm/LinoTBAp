@@ -14,11 +14,15 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +43,8 @@ data class AdminRailDestination(
     val route: String,
     val label: String,
     val icon: ImageVector,
-    val testTag: String
+    val testTag: String,
+    val badgeCount: Int = 0
 )
 
 @Composable
@@ -64,9 +69,10 @@ fun AdminNavigationRail(
         ) {
             destinations.forEachIndexed { index, dest ->
                 val isSelected = currentRoute == dest.route ||
-                    (dest.route == "customers" && (currentRoute == "debt_receivable" || currentRoute == "debt_payable"))
+                    (dest.route == "customers" && (currentRoute == "debt_receivable" || currentRoute == "debt_payable")) ||
+                    (dest.route == "buku_besar" && currentRoute == "laporan_global")
 
-                if (index == 7) {
+                if (index == 9) {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         color = MaterialTheme.colorScheme.outlineVariant
@@ -77,11 +83,33 @@ fun AdminNavigationRail(
                     selected = isSelected,
                     onClick = { onSelectRoute(dest.route) },
                     icon = {
-                        Icon(
-                            imageVector = dest.icon,
-                            contentDescription = dest.label,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (dest.badgeCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ) {
+                                        Text(
+                                            text = if (dest.badgeCount > 99) "99+" else "${dest.badgeCount}",
+                                            fontSize = 9.sp
+                                        )
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = dest.icon,
+                                    contentDescription = dest.label,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = dest.icon,
+                                contentDescription = dest.label,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     },
                     label = {
                         Text(
@@ -112,7 +140,10 @@ fun buildAdminRailDestinations(
     dashboardRoute: String,
     nota30Route: String,
     nota300Route: String,
+    draftQueueRoute: String,
+    pendingDraftCount: Int = 0,
     salesRoute: String,
+    expensesRoute: String,
     bukuBesarRoute: String,
     customersRoute: String,
     riwayatRoute: String,
@@ -122,7 +153,9 @@ fun buildAdminRailDestinations(
     AdminRailDestination(dashboardRoute, "Beranda", Icons.Filled.Dashboard, "rail_dashboard"),
     AdminRailDestination(nota30Route, "Nota 30", Icons.Filled.Speed, "rail_nota_30"),
     AdminRailDestination(nota300Route, "Nota 300", Icons.Filled.Scale, "rail_nota_300"),
+    AdminRailDestination(draftQueueRoute, "Draf 300", Icons.Filled.Inbox, "rail_draft_queue", badgeCount = pendingDraftCount),
     AdminRailDestination(salesRoute, "Jual", Icons.Filled.PointOfSale, "rail_sales"),
+    AdminRailDestination(expensesRoute, "Beban", Icons.Filled.ReceiptLong, "rail_expenses"),
     AdminRailDestination(bukuBesarRoute, "Buku Besar", Icons.Filled.AccountBalanceWallet, "rail_buku_besar"),
     AdminRailDestination(customersRoute, "Customer", Icons.Filled.People, "rail_customers"),
     AdminRailDestination(riwayatRoute, "Riwayat", Icons.Filled.History, "rail_riwayat"),

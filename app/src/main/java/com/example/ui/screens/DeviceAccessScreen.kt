@@ -35,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,7 +88,7 @@ fun DeviceAccessScreen(
     val scope = rememberCoroutineScope()
 
     var showPinDialog by remember { mutableStateOf(false) }
-    var showConfirmLockCurrent by remember { mutableStateOf(false) }
+    var pendingLockCurrentRole by remember { mutableStateOf<DeviceRole?>(null) }
     var pendingRenameDevice by remember { mutableStateOf<DeviceAccess?>(null) }
     var pendingDeleteDevice by remember { mutableStateOf<DeviceAccess?>(null) }
 
@@ -256,39 +257,81 @@ fun DeviceAccessScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Di Mode Karyawan, pengguna hanya bisa membuka Nota Timbang 30 (timbang, isi harga & bayar, simpan, cetak nota) serta Riwayat Hari Ini untuk cetak ulang tanpa tombol hapus.",
+                                text = "Pilih tingkat akses Karyawan: khusus Nota Timbang 30 saja, atau Nota 30 ditambah Timbang 300 (catat draf timbangan tanpa harga & potongan lanjutan, diselesaikan oleh Admin).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    if (!accessState.hasAdminPin) {
-                                        showPinDialog = true
-                                    } else {
-                                        showConfirmLockCurrent = true
+                            if (!accessState.hasAdminPin) {
+                                OutlinedButton(
+                                    onClick = { showPinDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("lock_current_device_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Buat PIN Admin untuk Mulai Mengunci",
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30 },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("lock_current_device_nota30_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Nota 30 Saja",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("lock_current_device_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (accessState.hasAdminPin) {
-                                        "Kunci HP Ini ke Mode Karyawan (Nota 30)"
-                                    } else {
-                                        "Buat PIN Admin untuk Mulai Mengunci"
-                                    },
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                    OutlinedButton(
+                                        onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30_300 },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("lock_current_device_nota30_300_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Nota 30 + 300",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -343,11 +386,11 @@ fun DeviceAccessScreen(
                                         isCurrentDevice = isCurrent,
                                         hasAdminPin = accessState.hasAdminPin,
                                         onToggleRole = { targetRole ->
-                                            if (isCurrent && targetRole == DeviceRole.STAFF_NOTA_30) {
+                                            if (isCurrent && targetRole.isStaff) {
                                                 if (!accessState.hasAdminPin) {
                                                     showPinDialog = true
                                                 } else {
-                                                    showConfirmLockCurrent = true
+                                                    pendingLockCurrentRole = targetRole
                                                 }
                                             } else {
                                                 appViewModel.updateDeviceRole(
@@ -380,11 +423,11 @@ fun DeviceAccessScreen(
                             isCurrentDevice = isCurrent,
                             hasAdminPin = accessState.hasAdminPin,
                             onToggleRole = { targetRole ->
-                                if (isCurrent && targetRole == DeviceRole.STAFF_NOTA_30) {
+                                if (isCurrent && targetRole.isStaff) {
                                     if (!accessState.hasAdminPin) {
                                         showPinDialog = true
                                     } else {
-                                        showConfirmLockCurrent = true
+                                        pendingLockCurrentRole = targetRole
                                     }
                                 } else {
                                     appViewModel.updateDeviceRole(
@@ -420,9 +463,15 @@ fun DeviceAccessScreen(
         )
     }
 
-    if (showConfirmLockCurrent) {
+    val targetLockRole = pendingLockCurrentRole
+    if (targetLockRole != null) {
+        val roleDesc = if (targetLockRole == DeviceRole.STAFF_NOTA_30_300) {
+            "Perangkat ini akan langsung berpindah ke Mode Karyawan (Nota 30 + Draf Timbang 300 & Riwayat Hari Ini tanpa hapus/edit). Draf Timbang 300 hanya berisi timbangan & potongan karung, sedangkan potongan lanjutan dan harga diisi Admin."
+        } else {
+            "Perangkat ini akan langsung berpindah ke Mode Karyawan (khusus Nota Timbang 30 & Riwayat Hari Ini tanpa hapus). Anda bisa membuka kembali Mode Admin kapan saja dengan PIN Admin atau dari HP Admin lain."
+        }
         AlertDialog(
-            onDismissRequest = { showConfirmLockCurrent = false },
+            onDismissRequest = { pendingLockCurrentRole = null },
             icon = {
                 Icon(
                     imageVector = Icons.Filled.Lock,
@@ -430,17 +479,14 @@ fun DeviceAccessScreen(
                     tint = MaterialTheme.colorScheme.secondary
                 )
             },
-            title = { Text("Kunci Perangkat Ini?") },
-            text = {
-                Text(
-                    "Perangkat ini akan langsung berpindah ke Mode Karyawan (khusus Nota Timbang 30 & Riwayat Hari Ini tanpa hapus). Anda bisa membuka kembali Mode Admin kapan saja dengan PIN Admin atau dari HP Admin lain."
-                )
-            },
+            title = { Text("Kunci ke ${targetLockRole.shortLabel}?") },
+            text = { Text(roleDesc) },
             confirmButton = {
                 Button(
                     onClick = {
-                        showConfirmLockCurrent = false
+                        pendingLockCurrentRole = null
                         appViewModel.lockCurrentDeviceToStaff(
+                            targetRole = targetLockRole,
                             onError = { err ->
                                 scope.launch { snackbarHostState.showSnackbar(err) }
                             }
@@ -452,7 +498,7 @@ fun DeviceAccessScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showConfirmLockCurrent = false }) {
+                TextButton(onClick = { pendingLockCurrentRole = null }) {
                     Text("Batal")
                 }
             }
@@ -517,8 +563,12 @@ private fun DeviceAccessCard(
     onDeleteClick: () -> Unit
 ) {
     val role = device.resolvedRole()
-    val isStaff = role == DeviceRole.STAFF_NOTA_30
-    val accent = if (isStaff) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+    val isStaff = role.isStaff
+    val accent = when (role) {
+        DeviceRole.ADMIN -> MaterialTheme.colorScheme.primary
+        DeviceRole.STAFF_NOTA_30 -> MaterialTheme.colorScheme.secondary
+        DeviceRole.STAFF_NOTA_30_300 -> MaterialTheme.colorScheme.tertiary
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -613,50 +663,63 @@ private fun DeviceAccessCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (isStaff) {
-                    Button(
-                        onClick = { onToggleRole(DeviceRole.ADMIN) },
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "LEVEL AKSES PERANGKAT",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = role == DeviceRole.ADMIN,
+                        onClick = { if (role != DeviceRole.ADMIN) onToggleRole(DeviceRole.ADMIN) },
+                        label = { Text("Admin", fontSize = 11.sp, maxLines = 1) },
+                        leadingIcon = if (role == DeviceRole.ADMIN) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else null,
                         modifier = Modifier
-                            .height(40.dp)
-                            .testTag("promote_device_admin_${device.deviceId}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LockOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Jadikan Admin", style = MaterialTheme.typography.labelLarge)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = { onToggleRole(DeviceRole.STAFF_NOTA_30) },
+                            .weight(1f)
+                            .testTag("role_chip_admin_${device.deviceId}")
+                    )
+                    FilterChip(
+                        selected = role == DeviceRole.STAFF_NOTA_30,
                         enabled = hasAdminPin || !isCurrentDevice,
+                        onClick = {
+                            if (role != DeviceRole.STAFF_NOTA_30) onToggleRole(DeviceRole.STAFF_NOTA_30)
+                        },
+                        label = { Text("Nota 30", fontSize = 11.sp, maxLines = 1) },
                         modifier = Modifier
-                            .height(40.dp)
-                            .testTag("lock_device_staff_${device.deviceId}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Kunci Karyawan",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
+                            .weight(1f)
+                            .testTag("role_chip_nota30_${device.deviceId}")
+                    )
+                    FilterChip(
+                        selected = role == DeviceRole.STAFF_NOTA_30_300,
+                        enabled = hasAdminPin || !isCurrentDevice,
+                        onClick = {
+                            if (role != DeviceRole.STAFF_NOTA_30_300) onToggleRole(DeviceRole.STAFF_NOTA_30_300)
+                        },
+                        label = { Text("30 + 300", fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("role_chip_nota30_300_${device.deviceId}")
+                    )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
                     IconButton(
                         onClick = onRenameClick,
                         modifier = Modifier.size(44.dp)

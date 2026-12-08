@@ -25,7 +25,8 @@ enum class DeductionType(val label: String) {
 enum class CatalogType {
     SELLER,
     BUYER,
-    COMMODITY;
+    COMMODITY,
+    EXPENSE_CATEGORY;
 
     companion object {
         fun fromRaw(raw: String?): CatalogType =
@@ -266,12 +267,65 @@ data class WeighingSaleDraft(
     val deductionValue: Double,
     val deductionKg: Double,
     val netWeightKg: Double,
-    val pricePerKg: Double
+    val pricePerKg: Double,
+    val sourceDraftId: String? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WeighingDraft(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val weighingDateMillis: Long = System.currentTimeMillis(),
+    val partyName: String = "",
+    val commodityName: String = "",
+    val note: String = "",
+    val weights: List<Double> = emptyList(),
+    val weightCellIndices: List<Long> = emptyList(),
+    val grossWeightKg: Double = 0.0,
+    val sackCount: Long = 0L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
+    val netAfterSackKg: Double = 0.0,
+    val createdByDeviceId: String = "",
+    val createdByDeviceName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toWeighingSaleDraft(): WeighingSaleDraft = WeighingSaleDraft(
+        dateMillis = weighingDateMillis,
+        partyName = partyName,
+        commodityName = commodityName,
+        weights = weights,
+        weightCellIndices = weightCellIndices,
+        grossWeightKg = grossWeightKg,
+        sackCount = sackCount,
+        sackTarePerSackKg = sackTarePerSackKg,
+        autoSackDeductionKg = autoSackDeductionKg,
+        deductionType = DeductionType.PERCENT,
+        deductionValue = 0.0,
+        deductionKg = 0.0,
+        netWeightKg = netAfterSackKg,
+        pricePerKg = 0.0,
+        sourceDraftId = id.ifBlank { null }
+    )
+}
+
+data class SyncedWeighingDraft(
+    val draft: WeighingDraft,
+    val pendingSync: Boolean
 )
 
 enum class DeviceRole(val label: String, val shortLabel: String) {
     ADMIN("Admin (Akses Penuh)", "Admin"),
-    STAFF_NOTA_30("Karyawan (Terkunci Nota 30)", "Karyawan");
+    STAFF_NOTA_30("Karyawan (Nota 30 Saja)", "Nota 30"),
+    STAFF_NOTA_30_300("Karyawan (Nota 30 + Timbang 300)", "Nota 30 + 300");
+
+    val isStaff: Boolean
+        get() = this != ADMIN
+
+    val canAccessTimbang300: Boolean
+        get() = this != STAFF_NOTA_30
 
     companion object {
         fun fromRaw(raw: String?): DeviceRole =
@@ -293,5 +347,27 @@ data class DeviceAccess(
 ) {
     fun resolvedRole(): DeviceRole = DeviceRole.fromRaw(role)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class ExpenseEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val expenseDateMillis: Long = System.currentTimeMillis(),
+    val categoryName: String = "",
+    val amount: Double = 0.0,
+    val paymentMethod: String = PaymentMethod.CASH.name,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedPaymentMethod(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+}
+
+data class SyncedExpenseEntry(
+    val expense: ExpenseEntry,
+    val pendingSync: Boolean
+)
+
 
 

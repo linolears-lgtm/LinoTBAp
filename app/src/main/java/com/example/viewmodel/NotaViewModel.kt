@@ -4,9 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.CommodityConfig
 import com.example.data.model.DeductionType
+import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
+import com.example.domain.Formatters
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +28,7 @@ data class NotaUiState(
     val transactionDateMillis: Long = System.currentTimeMillis(),
     val sellerName: String = "",
     val commodityName: String = "Cengkeh",
+    val noteInput: String = "",
     val commodityConfigs: List<CommodityConfig> = CommodityRules.defaultCommodityConfigs,
     val cells: List<String> = List(CAPACITY_300) { "" },
     val visibleBlocks: Int = DEFAULT_VISIBLE_BLOCKS_300,
@@ -40,9 +43,12 @@ data class NotaUiState(
     val activeVoiceIndex: Int? = null,
     val voiceStatusText: String = "Mode Siap",
     val pendingFocusCellIndex: Int? = null,
+    val activeSourceDraftId: String? = null,
+    val activeSourceDraftInfo: String? = null,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
-    val savedTransaction: WeighingTransaction? = null
+    val savedTransaction: WeighingTransaction? = null,
+    val savedDraft: WeighingDraft? = null
 ) {
     val isCompactThirtyMode: Boolean
         get() = gridCapacity == CAPACITY_30
@@ -177,6 +183,63 @@ class NotaViewModel(
 
     fun updateCommodityName(name: String) {
         _uiState.update { it.copy(commodityName = name.take(80), errorMessage = null) }
+    }
+
+    fun updateNoteInput(note: String) {
+        _uiState.update { it.copy(noteInput = note.take(160), errorMessage = null) }
+    }
+
+    fun clearActiveSourceDraft() {
+        _uiState.update {
+            it.copy(
+                activeSourceDraftId = null,
+                activeSourceDraftInfo = null
+            )
+        }
+    }
+
+    fun loadFromWeighingDraft(draft: WeighingDraft) {
+        val prev = _uiState.value
+        val updatedCells = MutableList(prev.gridCapacity) { "" }
+        var maxFilledIndex = -1
+        draft.weights.forEachIndexed { idx, weight ->
+            if (weight > 0.0) {
+                val cellIndex = (draft.weightCellIndices.getOrElse(idx) { (idx + 1).toLong() } - 1L)
+                    .toInt()
+                    .coerceIn(0, prev.gridCapacity - 1)
+                val formatted = Formatters.formatWeightPlain(weight).replace(",", ".")
+                updatedCells[cellIndex] = formatted
+                if (cellIndex > maxFilledIndex) maxFilledIndex = cellIndex
+            }
+        }
+        val neededBlocks = if (prev.isCompactThirtyMode) {
+            prev.totalBlocks
+        } else {
+            val blockForMax = if (maxFilledIndex >= 0) (maxFilledIndex / prev.cellsPerBlock) + 1 else initialVisibleBlocks
+            blockForMax.coerceIn(initialVisibleBlocks, prev.totalBlocks)
+        }
+        val infoLabel = buildString {
+            append(draft.partyName.ifBlank { "Tanpa Nama" })
+            append(" • ")
+            append(draft.commodityName)
+            if (draft.createdByDeviceName.isNotBlank()) {
+                append(" (")
+                append(draft.createdByDeviceName)
+                append(")")
+            }
+        }
+        _uiState.value = NotaUiState(
+            gridCapacity = prev.gridCapacity,
+            transactionDateMillis = draft.weighingDateMillis,
+            sellerName = draft.partyName.take(100),
+            commodityName = draft.commodityName.ifBlank { prev.commodityName }.take(80),
+            noteInput = draft.note.take(160),
+            commodityConfigs = prev.commodityConfigs,
+            cells = updatedCells,
+            visibleBlocks = neededBlocks,
+            activeSourceDraftId = draft.id.ifBlank { null },
+            activeSourceDraftInfo = infoLabel
+        )
     }
 
     fun updateCell(cellIndex: Int, rawValue: String) {
@@ -458,6 +521,14 @@ class NotaViewModel(
         }
     }
 
+    fun dismissSavedDraftDialog(resetAfter: Boolean) {
+        if (resetAfter) {
+            resetForm()
+        } else {
+            _uiState.update { it.copy(savedDraft = null) }
+        }
+    }
+
     fun resetForm() {
         val prev = _uiState.value
         _uiState.value = NotaUiState(
@@ -511,12 +582,78 @@ class NotaViewModel(
             deductionValue = current.deductionValue,
             deductionKg = current.deductionKg,
             netWeightKg = current.netWeightKg,
-            pricePerKg = current.pricePerKg
+            pricePerKg = current.pricePerKg,
+            sourceDraftId = current.activeSourceDraftId
         )
     }
 
+    fun saveAsWeighingDraft(
+        onSave: suspend (WeighingDraft) -> Result<WeighingDraft>
+    ) {
+        val current = _uiState.value
+        val party = current.sellerName.trim()
+        val commodity = current.commodityName.trim()
+
+        if (party.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Nama orang / pihak wajib diisi.") }
+            return
+        }
+        if (commodity.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Jenis barang wajib diisi.") }
+            return
+        }
+
+        val nonZeroWeights = mutableListOf<Double>()
+        val nonZeroIndices = mutableListOf<Long>()
+        current.cells.forEachIndexed { idx, raw ->
+            val value = CommodityRules.parseDecimalInput(raw)
+            if (value > 0.0) {
+                nonZeroWeights.add(value)
+                nonZeroIndices.add((idx + 1).toLong())
+            }
+        }
+        if (nonZeroWeights.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Isi minimal satu kotak timbangan lebih dari 0 kg.") }
+            return
+        }
+
+        val draft = WeighingDraft(
+            weighingDateMillis = current.transactionDateMillis,
+            partyName = party,
+            commodityName = commodity,
+            note = current.noteInput.trim(),
+            weights = nonZeroWeights,
+            weightCellIndices = nonZeroIndices,
+            grossWeightKg = current.grossWeightKg,
+            sackCount = current.sackCount.toLong(),
+            sackTarePerSackKg = current.sackTarePerSackKg,
+            autoSackDeductionKg = current.autoSackDeductionKg,
+            netAfterSackKg = current.weightAfterSackKg
+        )
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = onSave(draft)
+            result.onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        savedDraft = saved
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = err.localizedMessage ?: "Gagal menyimpan draf timbangan."
+                    )
+                }
+            }
+        }
+    }
+
     fun saveTransaction(
-        onSave: suspend (WeighingTransaction) -> Result<WeighingTransaction>
+        onSave: suspend (WeighingTransaction, String?) -> Result<WeighingTransaction>
     ) {
         val current = _uiState.value
         val seller = current.sellerName.trim()
@@ -574,15 +711,18 @@ class NotaViewModel(
             bankPaid = current.bankPaid,
             unpaidAmount = current.unpaidAmount
         )
+        val draftIdToDelete = current.activeSourceDraftId
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            val result = onSave(tx)
+            val result = onSave(tx, draftIdToDelete)
             result.onSuccess { saved ->
                 _uiState.update {
                     it.copy(
                         isSaving = false,
-                        savedTransaction = saved
+                        savedTransaction = saved,
+                        activeSourceDraftId = null,
+                        activeSourceDraftInfo = null
                     )
                 }
             }.onFailure { err ->

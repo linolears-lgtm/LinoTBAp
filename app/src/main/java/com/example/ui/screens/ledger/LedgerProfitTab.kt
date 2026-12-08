@@ -11,20 +11,37 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,49 +50,70 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BusinessProfile
+import com.example.data.model.CustomerContact
+import com.example.data.model.DebtLedgerEntry
+import com.example.data.model.ExpenseEntry
 import com.example.data.model.SalesTransaction
+import com.example.data.model.WeighingTransaction
+import com.example.domain.ExpenseCategoryBreakdown
 import com.example.domain.Formatters
+import com.example.domain.GlobalBalanceSheet
+import com.example.domain.GlobalIncomeStatement
+import com.example.domain.GlobalPeriodMode
+import com.example.domain.GlobalReportCalculator
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import java.util.Calendar
 import java.util.Locale
 
-private enum class ProfitPeriodMode(val label: String) {
-    LAST_3_MONTHS("3 Bulan"),
-    LAST_6_MONTHS("6 Bulan"),
-    LAST_12_MONTHS("12 Bulan"),
-    CUSTOM("Kustom")
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerProfitTab(
+    profile: BusinessProfile,
+    contacts: List<CustomerContact>,
+    purchases: List<WeighingTransaction>,
     sales: List<SalesTransaction>,
-    availableCommodities: List<String>
+    debtEntries: List<DebtLedgerEntry>,
+    expenses: List<ExpenseEntry>,
+    availableCommodities: List<String>,
+    onOpenExpenseBook: () -> Unit = {}
 ) {
     val nowCal = remember { Calendar.getInstance() }
     val currentYear = nowCal.get(Calendar.YEAR)
     val currentMonth = nowCal.get(Calendar.MONTH)
 
-    var periodMode by remember { mutableStateOf(ProfitPeriodMode.LAST_3_MONTHS) }
-    var startMonth by remember { mutableIntStateOf(0) }
+    var periodMode by remember { mutableStateOf(GlobalPeriodMode.MONTHLY) }
+    var singleMonth by remember { mutableIntStateOf(currentMonth) }
+    var singleYear by remember { mutableIntStateOf(currentYear) }
+    var startMonth by remember { mutableIntStateOf((currentMonth - 2).coerceAtLeast(0)) }
     var startYear by remember { mutableIntStateOf(currentYear) }
     var endMonth by remember { mutableIntStateOf(currentMonth) }
     var endYear by remember { mutableIntStateOf(currentYear) }
+    var yearlyYear by remember { mutableIntStateOf(currentYear) }
 
     // null = Global (Semua Komoditas)
     var selectedCommodity by remember { mutableStateOf<String?>(null) }
     var commodityDropdownOpen by remember { mutableStateOf(false) }
 
-    val yearOptions = remember(sales, currentYear) {
-        val years = sales.map {
-            Calendar.getInstance().apply { timeInMillis = it.saleDateMillis }.get(Calendar.YEAR)
-        }.toMutableSet()
+    val yearOptions = remember(purchases, sales, expenses, currentYear) {
+        val years = mutableSetOf<Int>()
+        purchases.forEach {
+            years.add(Calendar.getInstance().apply { timeInMillis = it.transactionDateMillis }.get(Calendar.YEAR))
+        }
+        sales.forEach {
+            years.add(Calendar.getInstance().apply { timeInMillis = it.saleDateMillis }.get(Calendar.YEAR))
+        }
+        expenses.forEach {
+            years.add(Calendar.getInstance().apply { timeInMillis = it.expenseDateMillis }.get(Calendar.YEAR))
+        }
         for (y in (currentYear - 4)..(currentYear + 1)) years.add(y)
         years.sortedDescending()
     }
@@ -93,32 +131,54 @@ fun LedgerProfitTab(
         map.values.sortedBy { it.lowercase(Locale("id", "ID")) }
     }
 
-    val (rangeStartMillis, rangeEndMillis) = remember(
+    val bounds = remember(
         periodMode,
+        singleMonth,
+        singleYear,
         startMonth,
         startYear,
         endMonth,
-        endYear
+        endYear,
+        yearlyYear
     ) {
-        computePeriodBounds(periodMode, startMonth, startYear, endMonth, endYear)
+        GlobalReportCalculator.computePeriodBounds(
+            mode = periodMode,
+            singleMonth = singleMonth,
+            singleYear = singleYear,
+            startMonth = startMonth,
+            startYear = startYear,
+            endMonth = endMonth,
+            endYear = endYear,
+            yearlyYear = yearlyYear
+        )
     }
 
-    val filteredSales = remember(sales, rangeStartMillis, rangeEndMillis, selectedCommodity) {
-        sales.filter { sale ->
-            val inPeriod = sale.saleDateMillis in rangeStartMillis..rangeEndMillis
-            val inScope = selectedCommodity == null ||
-                sale.commodityName.equals(selectedCommodity, ignoreCase = true)
-            inPeriod && inScope
-        }
+    val report = remember(
+        bounds,
+        profile,
+        contacts,
+        purchases,
+        sales,
+        debtEntries,
+        expenses,
+        selectedCommodity
+    ) {
+        GlobalReportCalculator.calculate(
+            bounds = bounds,
+            profile = profile,
+            contacts = contacts,
+            purchases = purchases,
+            sales = sales,
+            debtEntries = debtEntries,
+            expenses = expenses,
+            selectedCommodity = selectedCommodity
+        )
     }
 
-    val totalRevenue = remember(filteredSales) { filteredSales.sumOf { it.totalRevenue } }
-    val totalFifoCost = remember(filteredSales) { filteredSales.sumOf { it.fifoCostTotal } }
-    val totalProfit = remember(filteredSales) { filteredSales.sumOf { it.profitAmount } }
-    val totalVarianceKg = remember(filteredSales) { filteredSales.sumOf { it.varianceKg } }
-    val totalStockSoldKg = remember(filteredSales) { filteredSales.sumOf { it.stockSoldKg } }
-    val totalActualSoldKg = remember(filteredSales) { filteredSales.sumOf { it.actualSoldKg } }
-    val marginPct = if (totalRevenue > 0.0) (totalProfit / totalRevenue) * 100.0 else 0.0
+    val income = report.incomeStatement
+    val balanceSheet = report.balanceSheet
+    val expenseBreakdown = report.expenseBreakdown
+    val filteredSales = report.periodSales
 
     val adaptive = LocalAdaptiveLayout.current
     LazyColumn(
@@ -128,8 +188,8 @@ fun LedgerProfitTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Filter Card: Period & Global / Commodity Scope
-        item(key = "profit_filter_card") {
+        // 1. Period & Scope Filter Card
+        item(key = "global_filter_card") {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -142,34 +202,151 @@ fun LedgerProfitTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "RENTANG WAKTU KEUNTUNGAN (FIFO)",
+                        text = "FILTER PERIODE LAPORAN GLOBAL",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.secondary
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ProfitPeriodMode.entries.forEach { mode ->
+                        GlobalPeriodMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = periodMode == mode,
                                 onClick = { periodMode = mode },
-                                label = { Text(mode.label, fontSize = 11.sp) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("profit_period_${mode.name}")
+                                    .testTag("global_period_${mode.name}")
                             )
                         }
                     }
 
-                    if (periodMode == ProfitPeriodMode.CUSTOM) {
-                        if (adaptive.useTwoColumnCards) {
+                    when (periodMode) {
+                        GlobalPeriodMode.MONTHLY -> {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                IconButton(
+                                    onClick = {
+                                        if (singleMonth == 0) {
+                                            singleMonth = 11
+                                            singleYear -= 1
+                                        } else {
+                                            singleMonth -= 1
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("global_prev_month")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = "Bulan Sebelumnya"
+                                    )
+                                }
                                 Box(modifier = Modifier.weight(1f)) {
+                                    MonthYearSelectorRow(
+                                        title = null,
+                                        selectedMonth = singleMonth,
+                                        selectedYear = singleYear,
+                                        years = yearOptions,
+                                        onMonthChange = { singleMonth = it },
+                                        onYearChange = { singleYear = it }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (singleMonth == 11) {
+                                            singleMonth = 0
+                                            singleYear += 1
+                                        } else {
+                                            singleMonth += 1
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("global_next_month")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = "Bulan Berikutnya"
+                                    )
+                                }
+                            }
+                        }
+
+                        GlobalPeriodMode.MULTI_MONTH -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cal = Calendar.getInstance()
+                                        endYear = cal.get(Calendar.YEAR)
+                                        endMonth = cal.get(Calendar.MONTH)
+                                        cal.add(Calendar.MONTH, -2)
+                                        startYear = cal.get(Calendar.YEAR)
+                                        startMonth = cal.get(Calendar.MONTH)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("global_preset_3m")
+                                ) { Text("3 Bln Terakhir", fontSize = 11.sp) }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cal = Calendar.getInstance()
+                                        endYear = cal.get(Calendar.YEAR)
+                                        endMonth = cal.get(Calendar.MONTH)
+                                        cal.add(Calendar.MONTH, -5)
+                                        startYear = cal.get(Calendar.YEAR)
+                                        startMonth = cal.get(Calendar.MONTH)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("global_preset_6m")
+                                ) { Text("6 Bln Terakhir", fontSize = 11.sp) }
+                            }
+
+                            if (adaptive.useTwoColumnCards) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        MonthYearSelectorRow(
+                                            title = "Dari Bulan / Tahun",
+                                            selectedMonth = startMonth,
+                                            selectedYear = startYear,
+                                            years = yearOptions,
+                                            onMonthChange = { startMonth = it },
+                                            onYearChange = { startYear = it }
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        MonthYearSelectorRow(
+                                            title = "Sampai Bulan / Tahun",
+                                            selectedMonth = endMonth,
+                                            selectedYear = endYear,
+                                            years = yearOptions,
+                                            onMonthChange = { endMonth = it },
+                                            onYearChange = { endYear = it }
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     MonthYearSelectorRow(
                                         title = "Dari Bulan / Tahun",
                                         selectedMonth = startMonth,
@@ -178,8 +355,6 @@ fun LedgerProfitTab(
                                         onMonthChange = { startMonth = it },
                                         onYearChange = { startYear = it }
                                     )
-                                }
-                                Box(modifier = Modifier.weight(1f)) {
                                     MonthYearSelectorRow(
                                         title = "Sampai Bulan / Tahun",
                                         selectedMonth = endMonth,
@@ -190,25 +365,14 @@ fun LedgerProfitTab(
                                     )
                                 }
                             }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MonthYearSelectorRow(
-                                    title = "Dari Bulan / Tahun",
-                                    selectedMonth = startMonth,
-                                    selectedYear = startYear,
-                                    years = yearOptions,
-                                    onMonthChange = { startMonth = it },
-                                    onYearChange = { startYear = it }
-                                )
-                                MonthYearSelectorRow(
-                                    title = "Sampai Bulan / Tahun",
-                                    selectedMonth = endMonth,
-                                    selectedYear = endYear,
-                                    years = yearOptions,
-                                    onMonthChange = { endMonth = it },
-                                    onYearChange = { endYear = it }
-                                )
-                            }
+                        }
+
+                        GlobalPeriodMode.YEARLY -> {
+                            YearSelectorDropdown(
+                                selectedYear = yearlyYear,
+                                years = yearOptions,
+                                onYearChange = { yearlyYear = it }
+                            )
                         }
                     }
 
@@ -222,8 +386,10 @@ fun LedgerProfitTab(
                             value = selectedCommodity ?: "Global (Semua Komoditas)",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Cakupan Komoditas") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = commodityDropdownOpen) },
+                            label = { Text("Cakupan Komoditas Penjualan") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = commodityDropdownOpen)
+                            },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -252,53 +418,26 @@ fun LedgerProfitTab(
                             }
                         }
                     }
+
+                    if (selectedCommodity != null) {
+                        Text(
+                            text = "Catatan: Omzet & Modal FIFO difilter untuk $selectedCommodity. Beban Pengeluaran & Neraca tetap menampilkan posisi global usaha.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                 }
             }
         }
 
-        // Profit KPI Cards
-        item(key = "profit_kpi_cards") {
+        // 2. Hero KPI Summary Row (4-col on Expanded, 2x2 on Compact)
+        item(key = "global_kpi_cards") {
             if (adaptive.isExpanded) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ProfitMetricBox(
-                        label = "Keuntungan Bersih",
-                        value = Formatters.formatRupiah(totalProfit),
-                        subtitle = "Margin ${Formatters.formatWeightPlain(marginPct)}%",
-                        accent = if (totalProfit >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ProfitMetricBox(
-                        label = "Akumulasi Selisih",
-                        value = Formatters.formatSignedKg(totalVarianceKg),
-                        subtitle = when {
-                            totalVarianceKg < -0.0001 -> "Total Penyusutan"
-                            totalVarianceKg > 0.0001 -> "Total Kelebihan"
-                            else -> "Seimbang (Pas)"
-                        },
-                        accent = when {
-                            totalVarianceKg < -0.0001 -> MaterialTheme.colorScheme.error
-                            totalVarianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    ProfitMetricBox(
-                        label = "Total Omzet Jual",
-                        value = Formatters.formatRupiah(totalRevenue),
-                        subtitle = "Berat asli ${Formatters.formatKg(totalActualSoldKg)}",
-                        accent = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ProfitMetricBox(
-                        label = "Total Modal FIFO",
-                        value = Formatters.formatRupiah(totalFifoCost),
-                        subtitle = "Jual stok ${Formatters.formatKg(totalStockSoldKg)}",
-                        accent = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.weight(1f)
-                    )
+                    GlobalKpiRowItems(income = income, modifier = Modifier.weight(1f))
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -307,25 +446,17 @@ fun LedgerProfitTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ProfitMetricBox(
-                            label = "Keuntungan Bersih",
-                            value = Formatters.formatRupiah(totalProfit),
-                            subtitle = "Margin ${Formatters.formatWeightPlain(marginPct)}%",
-                            accent = if (totalProfit >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            label = "Laba / Rugi Bersih",
+                            value = Formatters.formatRupiah(income.netProfit),
+                            subtitle = "Margin bersih ${Formatters.formatWeightPlain(income.netMarginPct)}%",
+                            accent = if (income.netProfit >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                         ProfitMetricBox(
-                            label = "Akumulasi Selisih",
-                            value = Formatters.formatSignedKg(totalVarianceKg),
-                            subtitle = when {
-                                totalVarianceKg < -0.0001 -> "Total Penyusutan"
-                                totalVarianceKg > 0.0001 -> "Total Kelebihan"
-                                else -> "Seimbang (Pas)"
-                            },
-                            accent = when {
-                                totalVarianceKg < -0.0001 -> MaterialTheme.colorScheme.error
-                                totalVarianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            label = "Laba Kotor FIFO",
+                            value = Formatters.formatRupiah(income.grossProfit),
+                            subtitle = "Margin kotor ${Formatters.formatWeightPlain(income.grossMarginPct)}%",
+                            accent = if (income.grossProfit >= 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -334,17 +465,25 @@ fun LedgerProfitTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         ProfitMetricBox(
-                            label = "Total Omzet Jual",
-                            value = Formatters.formatRupiah(totalRevenue),
-                            subtitle = "Berat asli ${Formatters.formatKg(totalActualSoldKg)}",
-                            accent = MaterialTheme.colorScheme.onSurface,
+                            label = "Total Pengeluaran",
+                            value = Formatters.formatRupiah(income.totalExpenses),
+                            subtitle = "${income.expenseCount} catatan beban",
+                            accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
                         ProfitMetricBox(
-                            label = "Total Modal FIFO",
-                            value = Formatters.formatRupiah(totalFifoCost),
-                            subtitle = "Jual stok ${Formatters.formatKg(totalStockSoldKg)}",
-                            accent = MaterialTheme.colorScheme.secondary,
+                            label = "Akumulasi Selisih",
+                            value = Formatters.formatSignedKg(income.totalVarianceKg),
+                            subtitle = when {
+                                income.totalVarianceKg < -0.0001 -> "Total Penyusutan"
+                                income.totalVarianceKg > 0.0001 -> "Total Kelebihan"
+                                else -> "Seimbang (Pas)"
+                            },
+                            accent = when {
+                                income.totalVarianceKg < -0.0001 -> MaterialTheme.colorScheme.error
+                                income.totalVarianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -352,12 +491,131 @@ fun LedgerProfitTab(
             }
         }
 
+        // 3. Section A: Laporan Laba Rugi Lengkap
+        item(key = "global_income_statement_card") {
+            IncomeStatementCard(
+                periodLabel = report.periodLabel,
+                income = income
+            )
+        }
+
+        // 4. Section B: Posisi Neraca (Per Akhir Periode)
+        item(key = "global_balance_sheet_card") {
+            BalanceSheetCard(
+                asOfDateMillis = report.rangeEndMillis,
+                balanceSheet = balanceSheet,
+                useTwoColumns = adaptive.useTwoColumnCards
+            )
+        }
+
+        // 5. Section C: Rekap Pengeluaran per Peruntukan (%)
+        item(key = "global_expense_breakdown_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "REKAP PENGELUARAN PER PERUNTUKAN (${expenseBreakdown.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenExpenseBook,
+                    modifier = Modifier.testTag("global_open_expense_book_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ReceiptLong,
+                        contentDescription = "Buka Buku Pengeluaran",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Kelola / Catat", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (expenseBreakdown.isEmpty()) {
+            item(key = "global_expense_breakdown_empty") {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Belum ada pengeluaran pada periode ${report.periodLabel}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenExpenseBook,
+                            modifier = Modifier.testTag("global_empty_add_expense_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Catat Pengeluaran")
+                        }
+                    }
+                }
+            }
+        } else if (adaptive.useTwoColumnCards) {
+            val paired = expenseBreakdown.withIndex().toList().chunked(2)
+            items(paired, key = { pair -> "exp_bd_pair_${pair.first().value.categoryName}" }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        ExpenseBreakdownRowCard(
+                            rank = pair[0].index + 1,
+                            item = pair[0].value
+                        )
+                    }
+                    if (pair.size > 1) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            ExpenseBreakdownRowCard(
+                                rank = pair[1].index + 1,
+                                item = pair[1].value
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        } else {
+            items(
+                items = expenseBreakdown.withIndex().toList(),
+                key = { "exp_bd_${it.value.categoryName}" }
+            ) { indexed ->
+                ExpenseBreakdownRowCard(
+                    rank = indexed.index + 1,
+                    item = indexed.value
+                )
+            }
+        }
+
+        // 6. Section D: Rincian Penjualan Periode Ini
         item(key = "profit_list_header") {
             Text(
                 text = "RINCIAN PENJUALAN PERIODE INI (${filteredSales.size} TRANSAKSI)",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 6.dp)
             )
         }
 
@@ -369,7 +627,7 @@ fun LedgerProfitTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Belum ada data penjualan pada rentang waktu dan komoditas yang dipilih.",
+                        text = "Belum ada data penjualan pada periode ${report.periodLabel}.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -378,7 +636,10 @@ fun LedgerProfitTab(
             }
         } else if (adaptive.useTwoColumnCards) {
             val pairedSales = filteredSales.chunked(2)
-            items(pairedSales, key = { pair -> "profit_pair_${pair.first().id.ifBlank { pair.first().saleDateMillis.toString() }}" }) { pair ->
+            items(
+                pairedSales,
+                key = { pair -> "profit_pair_${pair.first().id.ifBlank { pair.first().saleDateMillis.toString() }}" }
+            ) { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -397,12 +658,511 @@ fun LedgerProfitTab(
                 }
             }
         } else {
-            items(filteredSales, key = { it.id.ifBlank { "${it.saleDateMillis}_${it.buyerName}" } }) { sale ->
+            items(
+                filteredSales,
+                key = { it.id.ifBlank { "${it.saleDateMillis}_${it.buyerName}" } }
+            ) { sale ->
                 ProfitSaleRowCard(sale = sale)
             }
         }
 
         item(key = "profit_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun GlobalKpiRowItems(
+    income: GlobalIncomeStatement,
+    modifier: Modifier = Modifier
+) {
+    ProfitMetricBox(
+        label = "Laba / Rugi Bersih",
+        value = Formatters.formatRupiah(income.netProfit),
+        subtitle = "Margin bersih ${Formatters.formatWeightPlain(income.netMarginPct)}%",
+        accent = if (income.netProfit >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        modifier = modifier
+    )
+    ProfitMetricBox(
+        label = "Laba Kotor FIFO",
+        value = Formatters.formatRupiah(income.grossProfit),
+        subtitle = "Margin kotor ${Formatters.formatWeightPlain(income.grossMarginPct)}%",
+        accent = if (income.grossProfit >= 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+        modifier = modifier
+    )
+    ProfitMetricBox(
+        label = "Total Pengeluaran",
+        value = Formatters.formatRupiah(income.totalExpenses),
+        subtitle = "${income.expenseCount} catatan beban",
+        accent = MaterialTheme.colorScheme.error,
+        modifier = modifier
+    )
+    ProfitMetricBox(
+        label = "Akumulasi Selisih",
+        value = Formatters.formatSignedKg(income.totalVarianceKg),
+        subtitle = when {
+            income.totalVarianceKg < -0.0001 -> "Total Penyusutan"
+            income.totalVarianceKg > 0.0001 -> "Total Kelebihan"
+            else -> "Seimbang (Pas)"
+        },
+        accent = when {
+            income.totalVarianceKg < -0.0001 -> MaterialTheme.colorScheme.error
+            income.totalVarianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun IncomeStatementCard(
+    periodLabel: String,
+    income: GlobalIncomeStatement
+) {
+    val netAccent = if (income.netProfit >= 0.0) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.error
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .testTag("global_income_statement_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.TrendingUp,
+                        contentDescription = "Laporan Laba Rugi",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "LAPORAN LABA RUGI",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = periodLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            StatementRow(
+                label = "Omzet Penjualan (${income.salesCount} nota)",
+                subLabel = "Berat asli ${Formatters.formatKg(income.totalActualSoldKg)}",
+                value = Formatters.formatRupiah(income.totalRevenue),
+                valueColor = MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "(−) Modal Pokok FIFO",
+                subLabel = "Jual stok ${Formatters.formatKg(income.totalStockSoldKg)}",
+                value = "-${Formatters.formatRupiah(income.totalFifoCost)}",
+                valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            StatementRow(
+                label = "= Laba Kotor Penjualan",
+                subLabel = "Margin kotor ${Formatters.formatWeightPlain(income.grossMarginPct)}%",
+                value = Formatters.formatRupiah(income.grossProfit),
+                valueColor = if (income.grossProfit >= 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                isBold = true
+            )
+            StatementRow(
+                label = "(−) Total Beban Pengeluaran (${income.expenseCount} catatan)",
+                subLabel = "Tunai ${Formatters.formatRupiah(income.cashExpenses)} • Bank ${Formatters.formatRupiah(income.bankExpenses)}",
+                value = "-${Formatters.formatRupiah(income.totalExpenses)}",
+                valueColor = MaterialTheme.colorScheme.error
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = netAccent.copy(alpha = 0.12f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, netAccent.copy(alpha = 0.35f), MaterialTheme.shapes.medium)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (income.netProfit >= 0.0) "LABA BERSIH USAHA" else "RUGI BERSIH USAHA",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = netAccent
+                        )
+                        Text(
+                            text = "Margin bersih ${Formatters.formatWeightPlain(income.netMarginPct)}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = Formatters.formatRupiah(income.netProfit),
+                        style = TabularNumericStyle.copy(fontSize = 18.sp),
+                        color = netAccent,
+                        modifier = Modifier.testTag("global_net_profit_value")
+                    )
+                }
+            }
+
+            Text(
+                text = "Info Pembelian Periode Ini: ${Formatters.formatRupiah(income.totalPurchasesRp)} (${income.purchaseCount} nota masuk stok)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun BalanceSheetCard(
+    asOfDateMillis: Long,
+    balanceSheet: GlobalBalanceSheet,
+    useTwoColumns: Boolean
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+            .testTag("global_balance_sheet_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AccountBalance,
+                            contentDescription = "Posisi Neraca",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "POSISI NERACA USAHA",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    Text(
+                        text = "Saldo kumulatif per akhir ${Formatters.formatDateShort(asOfDateMillis)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "Seimbang",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Seimbang",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            if (useTwoColumns) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    AssetsColumnBox(
+                        balanceSheet = balanceSheet,
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiabilitiesEquityColumnBox(
+                        balanceSheet = balanceSheet,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssetsColumnBox(balanceSheet = balanceSheet, modifier = Modifier.fillMaxWidth())
+                    LiabilitiesEquityColumnBox(balanceSheet = balanceSheet, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetsColumnBox(
+    balanceSheet: GlobalBalanceSheet,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "ASET (AKTIVA)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            StatementRow(
+                label = "Kas Tunai",
+                value = Formatters.formatRupiah(balanceSheet.cashBalance),
+                valueColor = if (balanceSheet.cashBalance < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "Kas Bank",
+                value = Formatters.formatRupiah(balanceSheet.bankBalance),
+                valueColor = if (balanceSheet.bankBalance < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "Nilai Stok (FIFO)",
+                subLabel = "Sisa ${Formatters.formatKg(balanceSheet.inventoryTotalKg)}",
+                value = Formatters.formatRupiah(balanceSheet.inventoryValueFifo),
+                valueColor = MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "Piutang Usaha",
+                value = Formatters.formatRupiah(balanceSheet.receivableBalance),
+                valueColor = MaterialTheme.colorScheme.secondary
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            StatementRow(
+                label = "TOTAL ASET",
+                value = Formatters.formatRupiah(balanceSheet.totalAssets),
+                valueColor = MaterialTheme.colorScheme.primary,
+                isBold = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiabilitiesEquityColumnBox(
+    balanceSheet: GlobalBalanceSheet,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "KEWAJIBAN & EKUITAS (PASIVA)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.tertiary
+            )
+            StatementRow(
+                label = "Utang Usaha",
+                value = Formatters.formatRupiah(balanceSheet.payableBalance),
+                valueColor = if (balanceSheet.payableBalance > 0.5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "Modal Awal Bersih",
+                value = Formatters.formatRupiah(balanceSheet.initialNetEquity),
+                valueColor = MaterialTheme.colorScheme.onSurface
+            )
+            StatementRow(
+                label = "Laba Ditahan / Perubahan",
+                value = Formatters.formatRupiah(balanceSheet.retainedEarningsAndAdjustments),
+                valueColor = if (balanceSheet.retainedEarningsAndAdjustments >= 0.0) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+            )
+            StatementRow(
+                label = "Ekuitas Bersih (Aset − Utang)",
+                value = Formatters.formatRupiah(balanceSheet.netEquity),
+                valueColor = MaterialTheme.colorScheme.tertiary,
+                isBold = true
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            StatementRow(
+                label = "TOTAL KEWAJIBAN & EKUITAS",
+                value = Formatters.formatRupiah(balanceSheet.totalLiabilitiesAndEquity),
+                valueColor = MaterialTheme.colorScheme.tertiary,
+                isBold = true
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatementRow(
+    label: String,
+    value: String,
+    valueColor: Color,
+    subLabel: String? = null,
+    isBold: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = if (isBold) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isBold) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subLabel.isNullOrBlank()) {
+                Text(
+                    text = subLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = TabularNumericStyle.copy(
+                fontSize = if (isBold) 14.sp else 13.sp,
+                fontWeight = if (isBold) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = valueColor
+        )
+    }
+}
+
+@Composable
+private fun ExpenseBreakdownRowCard(
+    rank: Int,
+    item: ExpenseCategoryBreakdown
+) {
+    val fraction = (item.percentage / 100.0).toFloat().coerceIn(0f, 1f)
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "#$rank",
+                            style = TabularNumericStyle.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.categoryName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${item.entryCount} transaksi • Tunai ${Formatters.formatRupiah(item.cashAmount)} • Bank ${Formatters.formatRupiah(item.bankAmount)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = Formatters.formatRupiah(item.totalAmount),
+                        style = TabularNumericStyle.copy(fontSize = 14.sp),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "${Formatters.formatWeightPlain(item.percentage)}%",
+                        style = TabularNumericStyle.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = MaterialTheme.colorScheme.error,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50))
+            )
+        }
     }
 }
 
@@ -466,26 +1226,25 @@ private fun ProfitSaleRowCard(sale: SalesTransaction) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MonthYearSelectorRow(
-    title: String,
+    title: String?,
     selectedMonth: Int,
     selectedYear: Int,
     years: List<Int>,
     onMonthChange: (Int) -> Unit,
     onYearChange: (Int) -> Unit
 ) {
-    val months = listOf(
-        "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-        "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-    )
+    val months = GlobalReportCalculator.fullMonthNames
     var monthExpanded by remember { mutableStateOf(false) }
     var yearExpanded by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -555,6 +1314,48 @@ private fun MonthYearSelectorRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun YearSelectorDropdown(
+    selectedYear: Int,
+    years: List<Int>,
+    onYearChange: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OutlinedTextField(
+            value = "Tahun $selectedYear (Jan – Des)",
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Pilih Tahun") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+                .testTag("global_year_dropdown")
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            years.forEach { yr ->
+                DropdownMenuItem(
+                    text = { Text("Tahun $yr (Jan – Des)") },
+                    onClick = {
+                        onYearChange(yr)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ProfitMetricBox(
     label: String,
@@ -595,58 +1396,4 @@ private fun ProfitMetricBox(
             )
         }
     }
-}
-
-private fun computePeriodBounds(
-    mode: ProfitPeriodMode,
-    startMonth: Int,
-    startYear: Int,
-    endMonth: Int,
-    endYear: Int
-): Pair<Long, Long> {
-    if (mode != ProfitPeriodMode.CUSTOM) {
-        val monthsBack = when (mode) {
-            ProfitPeriodMode.LAST_3_MONTHS -> 3
-            ProfitPeriodMode.LAST_6_MONTHS -> 6
-            ProfitPeriodMode.LAST_12_MONTHS -> 12
-            ProfitPeriodMode.CUSTOM -> 3
-        }
-        val endCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 59)
-            set(Calendar.SECOND, 59)
-            set(Calendar.MILLISECOND, 999)
-        }
-        val startCal = Calendar.getInstance().apply {
-            add(Calendar.MONTH, -(monthsBack - 1))
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return startCal.timeInMillis to endCal.timeInMillis
-    }
-
-    val rawStart = Calendar.getInstance().apply {
-        set(Calendar.YEAR, startYear)
-        set(Calendar.MONTH, startMonth.coerceIn(0, 11))
-        set(Calendar.DAY_OF_MONTH, 1)
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-
-    val rawEnd = Calendar.getInstance().apply {
-        set(Calendar.YEAR, endYear)
-        set(Calendar.MONTH, endMonth.coerceIn(0, 11))
-        set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-        set(Calendar.HOUR_OF_DAY, 23)
-        set(Calendar.MINUTE, 59)
-        set(Calendar.SECOND, 59)
-        set(Calendar.MILLISECOND, 999)
-    }.timeInMillis
-
-    return if (rawStart <= rawEnd) rawStart to rawEnd else rawEnd to rawStart
 }

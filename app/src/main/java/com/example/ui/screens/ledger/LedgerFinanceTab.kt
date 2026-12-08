@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -69,7 +70,8 @@ fun LedgerFinanceTab(
     summary: FinancialSummary,
     purchases: List<WeighingTransaction>,
     sales: List<SalesTransaction>,
-    onSaveInitialBalances: (Double, Double) -> Unit
+    onSaveInitialBalances: (Double, Double) -> Unit,
+    onOpenExpenseBook: () -> Unit = {}
 ) {
     var showInitialBalanceDialog by remember { mutableStateOf(false) }
 
@@ -167,7 +169,7 @@ fun LedgerFinanceTab(
                             currentBalance = summary.currentCashBalance,
                             initialBalance = summary.initialCashBalance,
                             cashIn = summary.totalCashInSales + summary.totalDebtCashIn,
-                            cashOut = summary.totalCashOutPurchases + summary.totalDebtCashOut,
+                            cashOut = summary.totalCashOutPurchases + summary.totalDebtCashOut + summary.totalCashOutExpenses,
                             icon = Icons.Filled.Payments,
                             accent = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
@@ -177,7 +179,7 @@ fun LedgerFinanceTab(
                             currentBalance = summary.currentBankBalance,
                             initialBalance = summary.initialBankBalance,
                             cashIn = summary.totalBankInSales + summary.totalDebtBankIn,
-                            cashOut = summary.totalBankOutPurchases + summary.totalDebtBankOut,
+                            cashOut = summary.totalBankOutPurchases + summary.totalDebtBankOut + summary.totalBankOutExpenses,
                             icon = Icons.Filled.AccountBalance,
                             accent = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.weight(1f)
@@ -202,6 +204,58 @@ fun LedgerFinanceTab(
                             accent = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ReceiptLong,
+                                    contentDescription = "Total Pengeluaran",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Total Pengeluaran Operasional",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = Formatters.formatRupiah(summary.totalExpenses),
+                                        style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = "Tunai ${Formatters.formatRupiah(summary.totalCashOutExpenses)} • Bank ${Formatters.formatRupiah(summary.totalBankOutExpenses)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = onOpenExpenseBook,
+                                modifier = Modifier.testTag("finance_open_expenses_button")
+                            ) {
+                                Text("Buka Buku", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -539,7 +593,7 @@ private fun InitialBalanceDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Saldo awal menjadi dasar perhitungan Kas Tunai dan Kas Bank. Setiap pembelian dan penjualan otomatis mengurangi atau menambah saldo.",
+                    text = "Saldo awal menjadi dasar perhitungan Kas Tunai dan Kas Bank. Setiap pembelian, penjualan, cicilan, dan pengeluaran otomatis mengurangi atau menambah saldo.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

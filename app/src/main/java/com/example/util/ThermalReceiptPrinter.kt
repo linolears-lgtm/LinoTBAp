@@ -23,6 +23,7 @@ import androidx.core.content.FileProvider
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
 import com.example.data.model.SalesTransaction
+import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
 import java.io.File
@@ -90,6 +91,33 @@ object ThermalReceiptPrinter {
             context = context,
             bitmap = bitmap,
             jobName = "Nota_Penjualan_${sale.buyerName.take(24)}"
+        )
+    }
+
+    fun exportDraftImageToSystem(
+        context: Context,
+        draft: WeighingDraft,
+        profile: BusinessProfile
+    ): Result<Unit> = runCatching {
+        val bitmap = renderDraftThermalBitmap(draft, profile)
+        exportBitmapViaSystemShare(
+            context = context,
+            bitmap = bitmap,
+            filePrefix = "print_slip_timbang300",
+            chooserTitle = "Print Slip Timbang 300 via RawBT / Aplikasi Print"
+        )
+    }
+
+    fun printDraftViaAndroidService(
+        context: Context,
+        draft: WeighingDraft,
+        profile: BusinessProfile
+    ): Result<Unit> = runCatching {
+        val bitmap = renderDraftThermalBitmap(draft, profile)
+        startAndroidPrintJob(
+            context = context,
+            bitmap = bitmap,
+            jobName = "Slip_Timbang_${draft.partyName.take(24)}"
         )
     }
 
@@ -475,6 +503,136 @@ object ThermalReceiptPrinter {
         canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
         y += 28f
         canvas.drawText("Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter)
+
+        val finalHeight = (y + 36f).roundToInt().coerceAtMost(bitmap.height)
+        val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
+        if (cropped !== bitmap) bitmap.recycle()
+        return cropped
+    }
+
+    /**
+     * Renders a weighing-only thermal slip for Staff Timbang 300 drafts (no price, no payment, no manual deduction).
+     */
+    fun renderDraftThermalBitmap(
+        draft: WeighingDraft,
+        profile: BusinessProfile
+    ): Bitmap {
+        val cols = 3
+        val rows = ceil(draft.weights.size / cols.toDouble()).toInt().coerceAtLeast(1)
+        val cellHeight = 36f
+        val extraHeaderLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
+            (if (profile.businessPhone.isNotBlank()) 1 else 0) +
+            (if (draft.note.isNotBlank()) 1 else 0)
+        val estimatedHeight = (
+            380 +
+                extraHeaderLines * 28 +
+                rows * cellHeight.toInt() +
+                440
+            ).coerceAtLeast(700)
+
+        val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        val paints = createThermalPaints()
+        var y = 40f
+
+        val businessTitle = profile.businessName.ifBlank { "NOTA TIMBANG HASIL BUMI" }
+        canvas.drawText(businessTitle.uppercase(), THERMAL_WIDTH / 2f, y, paints.titleCenter)
+        y += 28f
+        if (profile.businessAddress.isNotBlank()) {
+            canvas.drawText(profile.businessAddress.take(46), THERMAL_WIDTH / 2f, y, paints.subCenter)
+            y += 24f
+        }
+        if (profile.businessPhone.isNotBlank()) {
+            canvas.drawText("Telp/WA: ${profile.businessPhone}", THERMAL_WIDTH / 2f, y, paints.subCenter)
+            y += 24f
+        }
+        y += 4f
+        canvas.drawText("SLIP TIMBANG SEMENTARA (300)", THERMAL_WIDTH / 2f, y, paints.sectionCenter)
+        y += 16f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 28f
+
+        fun drawMeta(label: String, value: String) {
+            canvas.drawText(label, PAD, y, paints.label)
+            canvas.drawText(value, PAD + 142f, y, paints.valueBold)
+            y += 28f
+        }
+        drawMeta("Waktu", Formatters.formatDateTime(draft.weighingDateMillis))
+        drawMeta("Nama", draft.partyName.take(28))
+        drawMeta("Barang", "${draft.commodityName} (${draft.weights.size} ktk)")
+        if (draft.note.isNotBlank()) {
+            drawMeta("Catatan", draft.note.take(30))
+        }
+
+        y += 4f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.dashedLine)
+        y += 28f
+
+        canvas.drawText("DATA TIMBANGAN (KG)", PAD, y, paints.sectionLeft)
+        y += 14f
+
+        val colGap = 8f
+        val colWidth = (THERMAL_WIDTH - PAD * 2 - colGap * (cols - 1)) / cols
+        for (r in 0 until rows) {
+            val top = y + r * cellHeight
+            for (c in 0 until cols) {
+                val idx = r * cols + c
+                if (idx >= draft.weights.size) continue
+                val left = PAD + c * (colWidth + colGap)
+                val rect = RectF(left, top, left + colWidth, top + cellHeight - 4f)
+                canvas.drawRect(rect, paints.thinBorder)
+
+                val boxNo = draft.weightCellIndices.getOrElse(idx) { (idx + 1).toLong() }
+                val wText = Formatters.formatWeightPlain(draft.weights[idx])
+                canvas.drawText("#$boxNo", left + 6f, top + 23f, paints.monoSmall)
+                canvas.drawText(wText, left + colWidth - 6f, top + 23f, paints.monoBoldRight)
+            }
+        }
+
+        y += rows * cellHeight + 16f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.dashedLine)
+        y += 30f
+
+        fun drawRow(label: String, value: String, bold: Boolean = false) {
+            canvas.drawText(label, PAD, y, if (bold) paints.valueBold else paints.label)
+            canvas.drawText(value, THERMAL_WIDTH - PAD, y, if (bold) paints.monoBigBoldRight else paints.monoRight)
+            y += 30f
+        }
+
+        drawRow("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
+        drawRow("Jumlah Karung", "${draft.sackCount} karung")
+        if (draft.autoSackDeductionKg > 0.0) {
+            val perSack = Formatters.formatWeightPlain(draft.sackTarePerSackKg)
+            drawRow(
+                "Pot. Karung ($perSack kg/krg)",
+                "- ${Formatters.formatKg(draft.autoSackDeductionKg)}"
+            )
+        }
+
+        y += 6f
+        val netRect = RectF(PAD, y, THERMAL_WIDTH - PAD, y + 66f)
+        canvas.drawRect(netRect, paints.thickBorder)
+        canvas.drawText(
+            if (draft.autoSackDeductionKg > 0.0) "NETTO PASCA KARUNG" else "TOTAL TIMBANGAN",
+            PAD + 14f,
+            y + 41f,
+            paints.valueBold
+        )
+        canvas.drawText(
+            Formatters.formatKg(draft.netAfterSackKg),
+            THERMAL_WIDTH - PAD - 14f,
+            y + 43f,
+            paints.totalRight
+        )
+        y += 92f
+
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 26f
+        canvas.drawText("* Catatan timbangan sementara (Draf).", THERMAL_WIDTH / 2f, y, paints.footerCenter)
+        y += 22f
+        canvas.drawText("Potongan lanjutan & harga diisi Admin.", THERMAL_WIDTH / 2f, y, paints.footerCenter)
 
         val finalHeight = (y + 36f).roundToInt().coerceAtMost(bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)

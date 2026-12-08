@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,13 +35,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,7 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.SyncedTransaction
+import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
+import com.example.data.model.WeighingDraft
 import com.example.domain.Formatters
 import com.example.ui.components.AdminPinUnlockDialog
 import com.example.ui.components.PrintReceiptOptionsDialog
@@ -69,30 +75,66 @@ import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.NotaViewModel
 import java.util.Calendar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StaffLockedFlow(
     appViewModel: AppViewModel,
-    nota30ViewModel: NotaViewModel
+    nota30ViewModel: NotaViewModel,
+    nota300ViewModel: NotaViewModel,
+    allowTimbang300: Boolean
 ) {
     var showTodayHistory by remember { mutableStateOf(false) }
     var showPinUnlockDialog by remember { mutableStateOf(false) }
+    var activeStaffTab by remember(allowTimbang300) { mutableIntStateOf(0) }
 
     BackHandler(enabled = showTodayHistory) {
         showTodayHistory = false
     }
 
+    val isDraft300Active = allowTimbang300 && activeStaffTab == 1
+
+    val modeSwitcher: (@Composable () -> Unit)? = if (allowTimbang300) {
+        {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                PrimaryTabRow(
+                    selectedTabIndex = activeStaffTab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    Tab(
+                        selected = activeStaffTab == 0,
+                        onClick = { activeStaffTab = 0 },
+                        text = { Text("Nota 30", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_nota30")
+                    )
+                    Tab(
+                        selected = activeStaffTab == 1,
+                        onClick = { activeStaffTab = 1 },
+                        text = { Text("Timbang 300 (Draf)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("staff_tab_timbang300")
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    } else {
+        null
+    }
+
     if (showTodayHistory) {
         StaffTodayHistoryScreen(
             appViewModel = appViewModel,
+            allowTimbang300 = allowTimbang300,
             onNavigateBack = { showTodayHistory = false },
             onRequestAdminUnlock = { showPinUnlockDialog = true }
         )
     } else {
         NotaTimbangScreen(
             appViewModel = appViewModel,
-            notaViewModel = nota30ViewModel,
-            onNavigateBack = { /* Locked to Nota 30 in Karyawan mode */ },
+            notaViewModel = if (isDraft300Active) nota300ViewModel else nota30ViewModel,
+            onNavigateBack = { /* Locked to staff mode */ },
             isStaffLockedMode = true,
+            isStaffDraft300Mode = isDraft300Active,
+            staffModeSwitcher = modeSwitcher,
             onOpenStaffTodayHistory = { showTodayHistory = true },
             onRequestAdminUnlock = { showPinUnlockDialog = true }
         )
@@ -116,17 +158,24 @@ fun StaffLockedFlow(
 @Composable
 private fun StaffTodayHistoryScreen(
     appViewModel: AppViewModel,
+    allowTimbang300: Boolean,
     onNavigateBack: () -> Unit,
     onRequestAdminUnlock: () -> Unit
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val draftsState by appViewModel.weighingDraftsState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
 
+    var historyTab by remember(allowTimbang300) { mutableIntStateOf(0) }
     var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
     var dialogPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
+
+    var selectedDraftKey by remember { mutableStateOf<String?>(null) }
+    var dialogDraft by remember { mutableStateOf<SyncedWeighingDraft?>(null) }
+    var pendingPrintDraft by remember { mutableStateOf<WeighingDraft?>(null) }
 
     val (startOfTodayMillis, endOfTodayMillis) = remember {
         val cal = Calendar.getInstance()
@@ -148,6 +197,14 @@ private fun StaffTodayHistoryScreen(
         }
     }
 
+    val todayDrafts = remember(draftsState, startOfTodayMillis, endOfTodayMillis) {
+        val all = (draftsState as? UiState.Success)?.data.orEmpty()
+        all.filter { synced ->
+            val ts = synced.draft.weighingDateMillis
+            ts in startOfTodayMillis until endOfTodayMillis
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
@@ -160,7 +217,11 @@ private fun StaffTodayHistoryScreen(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "${todayTransactions.size} nota hari ini • Mode Karyawan (Cetak Ulang)",
+                            text = if (allowTimbang300) {
+                                "${todayTransactions.size} nota • ${todayDrafts.size} draf 300 hari ini (Cetak Ulang)"
+                            } else {
+                                "${todayTransactions.size} nota hari ini • Mode Karyawan (Cetak Ulang)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -175,7 +236,7 @@ private fun StaffTodayHistoryScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali ke Nota 30"
+                            contentDescription = "Kembali ke Nota"
                         )
                     }
                 },
@@ -199,18 +260,199 @@ private fun StaffTodayHistoryScreen(
             )
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+                .padding(innerPadding)
         ) {
-            when (val state = transactionsState) {
-                UiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
+            if (allowTimbang300) {
+                PrimaryTabRow(
+                    selectedTabIndex = historyTab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    Tab(
+                        selected = historyTab == 0,
+                        onClick = { historyTab = 0 },
+                        text = {
+                            Text(
+                                text = "Nota 30 (${todayTransactions.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.testTag("staff_history_tab_nota30")
+                    )
+                    Tab(
+                        selected = historyTab == 1,
+                        onClick = { historyTab = 1 },
+                        text = {
+                            Text(
+                                text = "Draf 300 (${todayDrafts.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.testTag("staff_history_tab_draft300")
+                    )
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (allowTimbang300 && historyTab == 1) {
+                    when (val state = draftsState) {
+                        UiState.Loading -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+
+                        is UiState.Error -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = state.message,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+
+                        is UiState.Success -> {
+                            if (todayDrafts.isEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Inbox,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(48.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = "Belum Ada Draf 300 Hari Ini",
+                                        style = MaterialTheme.typography.titleLarge
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Draf timbangan 300 yang Anda simpan hari ini tampil di sini (baca saja) untuk dicetak atau dikirim ulang ke WhatsApp.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else if (adaptive.useListDetail) {
+                                val activeDraft = todayDrafts.firstOrNull { draftKey(it) == selectedDraftKey }
+                                    ?: todayDrafts.firstOrNull()
+                                val activeKey = activeDraft?.let { draftKey(it) }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .weight(0.45f)
+                                            .fillMaxHeight(),
+                                        contentPadding = PaddingValues(bottom = 16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(
+                                            items = todayDrafts,
+                                            key = { draftKey(it) }
+                                        ) { syncedDraft ->
+                                            val key = draftKey(syncedDraft)
+                                            WeighingDraftCard(
+                                                item = syncedDraft,
+                                                isSelected = key == activeKey,
+                                                onClick = { selectedDraftKey = key },
+                                                onPrintClick = { pendingPrintDraft = syncedDraft.draft }
+                                            )
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(0.55f)
+                                            .fillMaxHeight()
+                                    ) {
+                                        if (activeDraft != null) {
+                                            DraftDetailPane(
+                                                item = activeDraft,
+                                                profile = businessProfile,
+                                                isAdminActionsVisible = false,
+                                                onPrintSlip = { pendingPrintDraft = activeDraft.draft },
+                                                onSharePng = {
+                                                    ReceiptExporter.shareDraftReceiptPngToWhatsApp(
+                                                        context,
+                                                        activeDraft.draft,
+                                                        businessProfile
+                                                    )
+                                                },
+                                                onShareText = {
+                                                    ReceiptExporter.shareDraftTextToWhatsApp(
+                                                        context,
+                                                        activeDraft.draft,
+                                                        businessProfile
+                                                    )
+                                                }
+                                            )
+                                        } else {
+                                            EmptyDetailPanePlaceholder(
+                                                title = "Pilih Draf Hari Ini",
+                                                subtitle = "Ketuk salah satu draf di sebelah kiri untuk melihat rincian dan cetak ulang."
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = adaptive.maxContentWidth),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(
+                                        items = todayDrafts,
+                                        key = { draftKey(it) }
+                                    ) { syncedDraft ->
+                                        WeighingDraftCard(
+                                            item = syncedDraft,
+                                            isSelected = false,
+                                            onClick = {
+                                                selectedDraftKey = draftKey(syncedDraft)
+                                                dialogDraft = syncedDraft
+                                            },
+                                            onPrintClick = { pendingPrintDraft = syncedDraft.draft }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    when (val state = transactionsState) {
+                        UiState.Loading -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
 
                 is UiState.Error -> {
                     Box(
@@ -349,6 +591,8 @@ private fun StaffTodayHistoryScreen(
             }
         }
     }
+    }
+    }
 
     val detailPurchase = if (!adaptive.useListDetail) dialogPurchase else null
     if (detailPurchase != null) {
@@ -368,6 +612,23 @@ private fun StaffTodayHistoryScreen(
         )
     }
 
+    val detailDraft = if (!adaptive.useListDetail) dialogDraft else null
+    if (detailDraft != null) {
+        DraftDetailDialog(
+            item = detailDraft,
+            profile = businessProfile,
+            isAdminActionsVisible = false,
+            onDismiss = { dialogDraft = null },
+            onPrintSlip = { pendingPrintDraft = detailDraft.draft },
+            onSharePng = {
+                ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, detailDraft.draft, businessProfile)
+            },
+            onShareText = {
+                ReceiptExporter.shareDraftTextToWhatsApp(context, detailDraft.draft, businessProfile)
+            }
+        )
+    }
+
     val printPurchase = pendingPrintPurchase
     if (printPurchase != null) {
         PrintReceiptOptionsDialog(
@@ -379,6 +640,20 @@ private fun StaffTodayHistoryScreen(
                 ThermalReceiptPrinter.printPurchaseViaAndroidService(context, printPurchase.transaction, businessProfile)
             },
             onDismiss = { pendingPrintPurchase = null }
+        )
+    }
+
+    val printDraft = pendingPrintDraft
+    if (printDraft != null) {
+        PrintReceiptOptionsDialog(
+            title = "Print Ulang Slip Timbang 300",
+            onExportToRawBtApp = {
+                ThermalReceiptPrinter.exportDraftImageToSystem(context, printDraft, businessProfile)
+            },
+            onPrintViaSystemService = {
+                ThermalReceiptPrinter.printDraftViaAndroidService(context, printDraft, businessProfile)
+            },
+            onDismiss = { pendingPrintDraft = null }
         )
     }
 }

@@ -162,7 +162,7 @@ service cloud.firestore {
         data.userId == userId &&
         data.userId == request.auth.uid &&
         data.entryType is string &&
-        data.entryType in ['SELLER', 'BUYER', 'COMMODITY'] &&
+        data.entryType in ['SELLER', 'BUYER', 'COMMODITY', 'EXPENSE_CATEGORY'] &&
         data.name is string &&
         data.name.size() >= 1 &&
         data.name.size() <= 100 &&
@@ -224,9 +224,70 @@ service cloud.firestore {
         data.deviceName.size() >= 1 &&
         data.deviceName.size() <= 80 &&
         data.role is string &&
-        data.role in ['ADMIN', 'STAFF_NOTA_30'] &&
+        data.role in ['ADMIN', 'STAFF_NOTA_30', 'STAFF_NOTA_30_300'] &&
         data.lastActiveMillis is int &&
         data.lastActiveMillis >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWeighingDraft(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.weighingDateMillis is int &&
+        data.weighingDateMillis >= 0 &&
+        data.partyName is string &&
+        data.partyName.size() >= 1 &&
+        data.partyName.size() <= 100 &&
+        data.commodityName is string &&
+        data.commodityName.size() >= 1 &&
+        data.commodityName.size() <= 80 &&
+        data.note is string &&
+        data.note.size() <= 160 &&
+        data.weights is list &&
+        data.weights.size() >= 1 &&
+        data.weights.size() <= 300 &&
+        data.weights[0] is number &&
+        data.weightCellIndices is list &&
+        data.weightCellIndices.size() == data.weights.size() &&
+        data.weightCellIndices.size() <= 300 &&
+        data.weightCellIndices[0] is int &&
+        data.grossWeightKg is number &&
+        data.grossWeightKg >= 0 &&
+        data.sackCount is int &&
+        data.sackCount >= 0 &&
+        data.sackCount <= 600 &&
+        data.sackTarePerSackKg is number &&
+        data.sackTarePerSackKg >= 0 &&
+        data.sackTarePerSackKg <= 50 &&
+        data.autoSackDeductionKg is number &&
+        data.autoSackDeductionKg >= 0 &&
+        data.netAfterSackKg is number &&
+        data.netAfterSackKg >= 0 &&
+        data.createdByDeviceId is string &&
+        data.createdByDeviceId.size() <= 128 &&
+        data.createdByDeviceName is string &&
+        data.createdByDeviceName.size() <= 80 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidExpenseEntry(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.expenseDateMillis is int &&
+        data.expenseDateMillis >= 0 &&
+        data.categoryName is string &&
+        data.categoryName.size() >= 1 &&
+        data.categoryName.size() <= 80 &&
+        data.amount is number &&
+        data.amount > 0 &&
+        data.paymentMethod is string &&
+        data.paymentMethod in ['CASH', 'BANK'] &&
+        data.note is string &&
+        data.note.size() <= 160 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -641,6 +702,120 @@ service cloud.firestore {
           ]);
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      match /weighingDrafts/{draftId} {
+        allow get: if isOwner(userId) && isValidId(draftId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(draftId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'weighingDateMillis',
+            'partyName',
+            'commodityName',
+            'note',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'sackTarePerSackKg',
+            'autoSackDeductionKg',
+            'netAfterSackKg',
+            'createdByDeviceId',
+            'createdByDeviceName',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'weighingDateMillis',
+            'partyName',
+            'commodityName',
+            'note',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'sackTarePerSackKg',
+            'autoSackDeductionKg',
+            'netAfterSackKg',
+            'createdByDeviceId',
+            'createdByDeviceName',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidWeighingDraft(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(draftId) &&
+          isValidWeighingDraft(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().createdByDeviceId == existing().createdByDeviceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'weighingDateMillis',
+            'partyName',
+            'commodityName',
+            'note',
+            'weights',
+            'weightCellIndices',
+            'grossWeightKg',
+            'sackCount',
+            'sackTarePerSackKg',
+            'autoSackDeductionKg',
+            'netAfterSackKg',
+            'createdByDeviceName',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(draftId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(expenseId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'expenseDateMillis',
+            'categoryName',
+            'amount',
+            'paymentMethod',
+            'note',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'expenseDateMillis',
+            'categoryName',
+            'amount',
+            'paymentMethod',
+            'note',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidExpenseEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(expenseId) &&
+          isValidExpenseEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'expenseDateMillis',
+            'categoryName',
+            'amount',
+            'paymentMethod',
+            'note',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(expenseId);
       }
     }
   }

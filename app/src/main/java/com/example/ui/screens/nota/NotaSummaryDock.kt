@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
+import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
 import com.example.ui.theme.LocalAdaptiveLayout
@@ -78,7 +79,8 @@ fun CollapsibleSummaryDock(
     onPayFullBank: () -> Unit,
     onClearPayments: () -> Unit,
     onSaveClick: () -> Unit,
-    onSendToSalesClick: (() -> Unit)? = null
+    onSendToSalesClick: (() -> Unit)? = null,
+    isDraftOnlyMode: Boolean = false
 ) {
     val adaptive = LocalAdaptiveLayout.current
     Surface(
@@ -121,29 +123,56 @@ fun CollapsibleSummaryDock(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "NETTO / KARUNG",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "${Formatters.formatKg(state.netWeightKg)} • ${state.sackCount} krg",
-                            style = TabularNumericStyle.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "TOTAL HARGA",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = Formatters.formatRupiah(state.totalPrice),
-                            style = TabularNumericStyle.copy(fontSize = 16.sp),
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    if (isDraftOnlyMode) {
+                        Column {
+                            Text(
+                                text = "BRUTO / KARUNG",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${Formatters.formatKg(state.grossWeightKg)} • ${state.sackCount} krg",
+                                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = if (state.autoSackDeductionKg > 0.0) "NETTO PASCA KARUNG" else "TOTAL TIMBANGAN",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = Formatters.formatKg(state.weightAfterSackKg),
+                                style = TabularNumericStyle.copy(fontSize = 16.sp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        Column {
+                            Text(
+                                text = "NETTO / KARUNG",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${Formatters.formatKg(state.netWeightKg)} • ${state.sackCount} krg",
+                                style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "TOTAL HARGA",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = Formatters.formatRupiah(state.totalPrice),
+                                style = TabularNumericStyle.copy(fontSize = 16.sp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
@@ -179,8 +208,10 @@ fun CollapsibleSummaryDock(
                             modifier = Modifier.weight(0.75f)
                         )
                         SummaryChipMetric(
-                            label = "Potongan",
-                            value = Formatters.formatKg(state.deductionKg + state.autoSackDeductionKg),
+                            label = if (isDraftOnlyMode) "Pot. Karung" else "Potongan",
+                            value = Formatters.formatKg(
+                                if (isDraftOnlyMode) state.autoSackDeductionKg else state.deductionKg + state.autoSackDeductionKg
+                            ),
                             accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
                         )
@@ -214,6 +245,20 @@ fun CollapsibleSummaryDock(
                         }
                     }
 
+                    if (isDraftOnlyMode) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Mode Draf Timbang 300: hanya mencatat timbangan & potongan karung. Potongan lanjutan, harga, dan pembelian/penjualan diisi oleh Admin.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    } else {
                     if (adaptive.useTwoColumnCards) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -464,10 +509,44 @@ fun CollapsibleSummaryDock(
                             )
                         }
                     }
+                    }
                 }
             }
 
-            if (onSendToSalesClick != null) {
+            if (isDraftOnlyMode) {
+                Button(
+                    onClick = onSaveClick,
+                    enabled = !state.isSaving,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("save_draft_300_button")
+                ) {
+                    if (state.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Menyimpan Draf...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = "Simpan Draf Timbang 300",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Simpan Draf Timbang 300", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (onSendToSalesClick != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -741,6 +820,156 @@ fun SaveSuccessDialog(
                         .testTag("finish_and_clear_button")
                 ) {
                     Text("Selesai & Bersihkan Form", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
+}
+
+@Composable
+fun SaveDraftSuccessDialog(
+    draft: WeighingDraft,
+    profile: BusinessProfile,
+    onPrintSlip: () -> Unit,
+    onSharePng: () -> Unit,
+    onShareText: () -> Unit,
+    onFinishAndClear: () -> Unit,
+    onKeepEditing: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onKeepEditing,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = "Draf Tersimpan",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(36.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Draf Timbang 300 Tersimpan!",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${profile.businessName.ifBlank { "Nota Timbang" }} • Masuk Antrean Admin",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        Text(
+                            text = "${draft.partyName} • ${draft.commodityName}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        if (draft.note.isNotBlank()) {
+                            Text(
+                                text = "Catatan: ${draft.note}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "${draft.weights.size} kotak • ${draft.sackCount} karung • Bruto ${Formatters.formatKg(draft.grossWeightKg)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (draft.autoSackDeductionKg > 0.0) {
+                            Text(
+                                text = "Pot. Karung Otomatis: -${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Text(
+                            text = "${if (draft.autoSackDeductionKg > 0.0) "Netto Pasca Karung: " else "Total: "}${Formatters.formatKg(draft.netAfterSackKg)}",
+                            style = TabularNumericStyle.copy(fontSize = 17.sp),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Potongan lanjutan & harga akan dilengkapi Admin.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onPrintSlip,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("print_draft_after_save_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Print,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Print Slip Timbang (RawBT / Print Service)", fontWeight = FontWeight.Bold)
+                }
+
+                Button(
+                    onClick = onSharePng,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WhatsAppGreen,
+                        contentColor = Color(0xFF042612)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("share_draft_png_whatsapp_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Image,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Bagikan Gambar Slip ke WhatsApp", fontWeight = FontWeight.Bold)
+                }
+
+                OutlinedButton(
+                    onClick = onShareText,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("share_draft_text_whatsapp_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Kirim Teks Timbangan ke WhatsApp")
+                }
+
+                Button(
+                    onClick = onFinishAndClear,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("finish_and_clear_draft_button")
+                ) {
+                    Text("Selesai & Timbang Baru", fontWeight = FontWeight.SemiBold)
                 }
             }
         },

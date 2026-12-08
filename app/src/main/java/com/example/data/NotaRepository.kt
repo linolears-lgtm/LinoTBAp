@@ -10,9 +10,13 @@ import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
+import com.example.data.model.ExpenseEntry
 import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
+import com.example.data.model.SyncedWeighingDraft
+import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -1136,11 +1140,350 @@ class NotaRepository(
         }
     }
 
+    fun observeWeighingDrafts(userId: String): Flow<List<SyncedWeighingDraft>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("weighingDrafts")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("weighingDateMillis", Query.Direction.DESCENDING)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { querySnapshot ->
+                    querySnapshot.documents.mapNotNull { doc ->
+                        val item = doc.toObject(
+                            WeighingDraft::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: return@mapNotNull null
+                        SyncedWeighingDraft(
+                            draft = item,
+                            pendingSync = doc.metadata.hasPendingWrites()
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveWeighingDraft(
+        draft: WeighingDraft,
+        isOnline: Boolean
+    ): Result<WeighingDraft> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts"
+        return try {
+            val uid = requireUserId()
+            val cleanParty = draft.partyName.trim().take(100)
+            val cleanCommodity = draft.commodityName.trim().take(80)
+            val cleanNote = draft.note.trim().take(160)
+            val cleanDeviceId = draft.createdByDeviceId.trim().take(128)
+            val cleanDeviceName = draft.createdByDeviceName.trim().take(80)
+            require(cleanParty.isNotEmpty()) { "Nama orang / pihak wajib diisi." }
+            require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
+            require(draft.weights.isNotEmpty() && draft.weights.size <= 300) {
+                "Minimal 1 kotak timbangan (maksimal 300) harus diisi."
+            }
+            require(draft.weightCellIndices.size == draft.weights.size) {
+                "Data indeks kotak tidak cocok."
+            }
+
+            val colRef = db.collection("users").document(uid).collection("weighingDrafts")
+            val docRef = colRef.document()
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "weighingDateMillis" to draft.weighingDateMillis.coerceAtLeast(0L),
+                "partyName" to cleanParty,
+                "commodityName" to cleanCommodity,
+                "note" to cleanNote,
+                "weights" to draft.weights,
+                "weightCellIndices" to draft.weightCellIndices,
+                "grossWeightKg" to draft.grossWeightKg.coerceAtLeast(0.0),
+                "sackCount" to draft.sackCount.coerceIn(0L, 600L),
+                "sackTarePerSackKg" to draft.sackTarePerSackKg.coerceIn(0.0, 50.0),
+                "autoSackDeductionKg" to draft.autoSackDeductionKg.coerceAtLeast(0.0),
+                "netAfterSackKg" to draft.netAfterSackKg.coerceAtLeast(0.0),
+                "createdByDeviceId" to cleanDeviceId,
+                "createdByDeviceName" to cleanDeviceName,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val task = docRef.set(payload)
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.CREATE, docPath)
+                }
+            }
+
+            Result.success(
+                draft.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    partyName = cleanParty,
+                    commodityName = cleanCommodity,
+                    note = cleanNote,
+                    createdByDeviceId = cleanDeviceId,
+                    createdByDeviceName = cleanDeviceName
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWeighingDraft(draftId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts/$draftId"
+        return try {
+            val uid = requireUserId()
+            require(draftId.isNotBlank()) { "ID draf timbangan tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("weighingDrafts").document(draftId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeExpenses(userId: String): Flow<List<SyncedExpenseEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("expenses")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("expenseDateMillis", Query.Direction.DESCENDING)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val item = doc.toObject(
+                            ExpenseEntry::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: return@mapNotNull null
+                        SyncedExpenseEntry(
+                            expense = item,
+                            pendingSync = doc.metadata.hasPendingWrites()
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveExpense(
+        entry: ExpenseEntry,
+        knownCategories: Set<String>,
+        isOnline: Boolean
+    ): Result<ExpenseEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/expenses"
+        return try {
+            val uid = requireUserId()
+            val cleanCategory = entry.categoryName.trim().take(80)
+            val cleanNote = entry.note.trim().take(160)
+            val cleanMethod = entry.resolvedPaymentMethod().name
+            require(cleanCategory.isNotEmpty()) { "Peruntukan pengeluaran wajib diisi." }
+            require(entry.amount > 0.0) { "Nominal pengeluaran harus lebih dari 0." }
+
+            val colRef = db.collection("users").document(uid).collection("expenses")
+            val docRef = colRef.document()
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "expenseDateMillis" to entry.expenseDateMillis.coerceAtLeast(0L),
+                "categoryName" to cleanCategory,
+                "amount" to entry.amount,
+                "paymentMethod" to cleanMethod,
+                "note" to cleanNote,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.set(docRef, payload)
+
+            val catKey = cleanCategory.lowercase(Locale("id", "ID"))
+            if (catKey !in knownCategories) {
+                val catDocId = buildCatalogDocId(CatalogType.EXPENSE_CATEGORY, cleanCategory)
+                val catRef = db.collection("users").document(uid)
+                    .collection("catalog").document(catDocId)
+                batch.set(
+                    catRef,
+                    mapOf(
+                        "userId" to uid,
+                        "entryType" to CatalogType.EXPENSE_CATEGORY.name,
+                        "name" to cleanCategory,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val commitTask = batch.commit()
+            if (isOnline) {
+                commitTask.await()
+            } else {
+                commitTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.CREATE, docPath)
+                }
+            }
+
+            Result.success(
+                entry.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    categoryName = cleanCategory,
+                    paymentMethod = cleanMethod,
+                    note = cleanNote
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateExpense(
+        entry: ExpenseEntry,
+        knownCategories: Set<String>,
+        isOnline: Boolean
+    ): Result<ExpenseEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/expenses/${entry.id}"
+        return try {
+            val uid = requireUserId()
+            require(entry.id.isNotBlank()) { "ID pengeluaran tidak valid." }
+            val cleanCategory = entry.categoryName.trim().take(80)
+            val cleanNote = entry.note.trim().take(160)
+            val cleanMethod = entry.resolvedPaymentMethod().name
+            require(cleanCategory.isNotEmpty()) { "Peruntukan pengeluaran wajib diisi." }
+            require(entry.amount > 0.0) { "Nominal pengeluaran harus lebih dari 0." }
+
+            val docRef = db.collection("users").document(uid)
+                .collection("expenses").document(entry.id)
+            docPath = docRef.path
+
+            val updates = mapOf(
+                "expenseDateMillis" to entry.expenseDateMillis.coerceAtLeast(0L),
+                "categoryName" to cleanCategory,
+                "amount" to entry.amount,
+                "paymentMethod" to cleanMethod,
+                "note" to cleanNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.update(docRef, updates)
+
+            val catKey = cleanCategory.lowercase(Locale("id", "ID"))
+            if (catKey !in knownCategories) {
+                val catDocId = buildCatalogDocId(CatalogType.EXPENSE_CATEGORY, cleanCategory)
+                val catRef = db.collection("users").document(uid)
+                    .collection("catalog").document(catDocId)
+                batch.set(
+                    catRef,
+                    mapOf(
+                        "userId" to uid,
+                        "entryType" to CatalogType.EXPENSE_CATEGORY.name,
+                        "name" to cleanCategory,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val commitTask = batch.commit()
+            if (isOnline) {
+                commitTask.await()
+            } else {
+                commitTask.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.UPDATE, docPath)
+                }
+            }
+
+            Result.success(
+                entry.copy(
+                    userId = uid,
+                    categoryName = cleanCategory,
+                    paymentMethod = cleanMethod,
+                    note = cleanNote
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExpense(expenseId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/expenses/$expenseId"
+        return try {
+            val uid = requireUserId()
+            require(expenseId.isNotBlank()) { "ID pengeluaran tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("expenses").document(expenseId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun buildCatalogDocId(type: CatalogType, rawName: String): String {
         val prefix = when (type) {
             CatalogType.SELLER -> "seller_"
             CatalogType.BUYER -> "buyer_"
             CatalogType.COMMODITY -> "commodity_"
+            CatalogType.EXPENSE_CATEGORY -> "expense_cat_"
         }
         val slug = rawName.trim()
             .lowercase(Locale("id", "ID"))

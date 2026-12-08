@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.DeductionType
 import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
@@ -28,6 +29,9 @@ data class SalesUiState(
     val purchasesSnapshot: List<WeighingTransaction> = emptyList(),
     val salesSnapshot: List<SalesTransaction> = emptyList(),
     val attachedWeighingDraft: WeighingSaleDraft? = null,
+    val attachedDeductionType: DeductionType = DeductionType.PERCENT,
+    val attachedDeductionInput: String = "",
+    val stockSyncedWithDraftNet: Boolean = true,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedSale: SalesTransaction? = null
@@ -115,6 +119,11 @@ class SalesViewModel : ViewModel() {
         } else {
             null
         }
+        val deductionFormatted = if (draft.deductionValue > 0.0) {
+            formatDecimalForInput(draft.deductionValue)
+        } else {
+            ""
+        }
         _uiState.update { prev ->
             prev.copy(
                 saleDateMillis = draft.dateMillis,
@@ -124,14 +133,63 @@ class SalesViewModel : ViewModel() {
                 actualSoldInput = netFormatted,
                 sellPricePerKgInput = priceFormatted ?: prev.sellPricePerKgInput,
                 attachedWeighingDraft = draft,
+                attachedDeductionType = draft.deductionType,
+                attachedDeductionInput = deductionFormatted,
+                stockSyncedWithDraftNet = true,
                 errorMessage = null,
                 savedSale = null
             )
         }
     }
 
+    fun updateAttachedDeductionType(type: DeductionType) {
+        recomputeAttachedDraft(type = type, rawInput = _uiState.value.attachedDeductionInput)
+    }
+
+    fun updateAttachedDeductionInput(raw: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(raw)
+        recomputeAttachedDraft(type = _uiState.value.attachedDeductionType, rawInput = sanitized)
+    }
+
+    private fun recomputeAttachedDraft(type: DeductionType, rawInput: String) {
+        _uiState.update { state ->
+            val draft = state.attachedWeighingDraft ?: return@update state.copy(
+                attachedDeductionType = type,
+                attachedDeductionInput = rawInput
+            )
+            val baseAfterSack = (draft.grossWeightKg - draft.autoSackDeductionKg).coerceAtLeast(0.0)
+            val dedVal = CommodityRules.parseDecimalInput(rawInput)
+            val dedKg = when (type) {
+                DeductionType.PERCENT -> (baseAfterSack * (dedVal / 100.0)).coerceIn(0.0, baseAfterSack)
+                DeductionType.KG -> dedVal.coerceIn(0.0, baseAfterSack)
+            }
+            val newNet = (baseAfterSack - dedKg).coerceAtLeast(0.0)
+            val updatedDraft = draft.copy(
+                deductionType = type,
+                deductionValue = dedVal,
+                deductionKg = dedKg,
+                netWeightKg = newNet
+            )
+            val netStr = formatDecimalForInput(newNet)
+            state.copy(
+                attachedWeighingDraft = updatedDraft,
+                attachedDeductionType = type,
+                attachedDeductionInput = rawInput,
+                actualSoldInput = netStr,
+                stockSoldInput = if (state.stockSyncedWithDraftNet) netStr else state.stockSoldInput,
+                errorMessage = null
+            )
+        }
+    }
+
     fun detachWeighingDraft() {
-        _uiState.update { it.copy(attachedWeighingDraft = null) }
+        _uiState.update {
+            it.copy(
+                attachedWeighingDraft = null,
+                attachedDeductionInput = "",
+                stockSyncedWithDraftNet = true
+            )
+        }
     }
 
     private fun formatDecimalForInput(value: Double): String {
@@ -150,7 +208,11 @@ class SalesViewModel : ViewModel() {
 
     fun updateStockSoldInput(raw: String) {
         _uiState.update {
-            it.copy(stockSoldInput = CommodityRules.sanitizeDecimalString(raw), errorMessage = null)
+            it.copy(
+                stockSoldInput = CommodityRules.sanitizeDecimalString(raw),
+                stockSyncedWithDraftNet = false,
+                errorMessage = null
+            )
         }
     }
 
@@ -226,7 +288,7 @@ class SalesViewModel : ViewModel() {
 
     fun saveSale(
         onWeighingDraftConsumed: () -> Unit = {},
-        onSave: suspend (SalesTransaction) -> Result<SalesTransaction>
+        onSave: suspend (SalesTransaction, String?) -> Result<SalesTransaction>
     ) {
         val current = _uiState.value
         val buyer = current.buyerName.trim()
@@ -278,14 +340,15 @@ class SalesViewModel : ViewModel() {
             sackCount = draft?.sackCount ?: 0L,
             sackTarePerSackKg = draft?.sackTarePerSackKg ?: 0.0,
             autoSackDeductionKg = draft?.autoSackDeductionKg ?: 0.0,
-            deductionType = draft?.deductionType?.name ?: com.example.data.model.DeductionType.PERCENT.name,
+            deductionType = draft?.deductionType?.name ?: DeductionType.PERCENT.name,
             deductionValue = draft?.deductionValue ?: 0.0,
             deductionKg = draft?.deductionKg ?: 0.0
         )
+        val sourceDraftId = draft?.sourceDraftId
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            val result = onSave(sale)
+            val result = onSave(sale, sourceDraftId)
             result.onSuccess { saved ->
                 if (draft != null) {
                     onWeighingDraftConsumed()
@@ -294,7 +357,9 @@ class SalesViewModel : ViewModel() {
                     it.copy(
                         isSaving = false,
                         savedSale = saved,
-                        attachedWeighingDraft = null
+                        attachedWeighingDraft = null,
+                        attachedDeductionInput = "",
+                        stockSyncedWithDraftNet = true
                     )
                 }
             }.onFailure { err ->
