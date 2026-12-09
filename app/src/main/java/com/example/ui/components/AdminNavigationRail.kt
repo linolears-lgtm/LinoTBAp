@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
@@ -70,7 +71,7 @@ fun AdminNavigationRail(
             destinations.forEachIndexed { index, dest ->
                 val isSelected = currentRoute == dest.route ||
                     (dest.route == "customers" && (currentRoute == "debt_receivable" || currentRoute == "debt_payable")) ||
-                    (dest.route == "buku_besar" && currentRoute == "laporan_global")
+                    (dest.route == "buku_besar" && (currentRoute == "laporan_global" || currentRoute == "cash_mutation_cash" || currentRoute == "cash_mutation_bank"))
 
                 if (index == 9) {
                     HorizontalDivider(
@@ -148,7 +149,8 @@ fun buildAdminRailDestinations(
     customersRoute: String,
     riwayatRoute: String,
     commoditiesRoute: String,
-    devicesRoute: String
+    devicesRoute: String,
+    backupRoute: String
 ): List<AdminRailDestination> = listOf(
     AdminRailDestination(dashboardRoute, "Beranda", Icons.Filled.Dashboard, "rail_dashboard"),
     AdminRailDestination(nota30Route, "Nota 30", Icons.Filled.Speed, "rail_nota_30"),
@@ -160,5 +162,6 @@ fun buildAdminRailDestinations(
     AdminRailDestination(customersRoute, "Customer", Icons.Filled.People, "rail_customers"),
     AdminRailDestination(riwayatRoute, "Riwayat", Icons.Filled.History, "rail_riwayat"),
     AdminRailDestination(commoditiesRoute, "Barang", Icons.Filled.Inventory2, "rail_commodities"),
-    AdminRailDestination(devicesRoute, "Akses", Icons.Filled.AdminPanelSettings, "rail_devices")
+    AdminRailDestination(devicesRoute, "Akses", Icons.Filled.AdminPanelSettings, "rail_devices"),
+    AdminRailDestination(backupRoute, "Backup", Icons.Filled.CloudUpload, "rail_data_backup")
 )

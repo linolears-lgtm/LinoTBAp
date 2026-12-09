@@ -2,6 +2,9 @@ package com.example.data
 
 import android.content.Context
 import com.example.data.model.BusinessProfile
+import com.example.data.model.CashJournalAccount
+import com.example.data.model.CashJournalEntry
+import com.example.data.model.CashJournalType
 import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
 import com.example.data.model.CommodityConfig
@@ -12,6 +15,7 @@ import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedCashJournalEntry
 import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
@@ -1460,6 +1464,181 @@ class NotaRepository(
             require(expenseId.isNotBlank()) { "ID pengeluaran tidak valid." }
             val docRef = db.collection("users").document(uid)
                 .collection("expenses").document(expenseId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCashJournals(userId: String): Flow<List<SyncedCashJournalEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("cashJournals")
+        val path = colRef.path
+        emitAll(
+            colRef.orderBy("entryDateMillis", Query.Direction.DESCENDING)
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val parsed = runCatching {
+                            doc.toObject(
+                                CashJournalEntry::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }.getOrNull() ?: return@mapNotNull null
+                        SyncedCashJournalEntry(
+                            entry = parsed.copy(id = doc.id),
+                            pendingSync = doc.metadata.hasPendingWrites()
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
+                    throw (firestoreError ?: error)
+                }
+        )
+    }
+
+    suspend fun saveCashJournal(
+        entry: CashJournalEntry,
+        isOnline: Boolean
+    ): Result<CashJournalEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cashJournals"
+        return try {
+            val uid = requireUserId()
+            require(entry.amount.isFinite() && entry.amount > 0.0) { "Nominal jurnal harus lebih dari 0." }
+            val resolvedType = entry.resolvedEntryType()
+            val resolvedAccount = if (resolvedType.isTransfer) {
+                CashJournalAccount.BOTH
+            } else {
+                val parsed = entry.resolvedAccount()
+                if (parsed == CashJournalAccount.BOTH) CashJournalAccount.CASH else parsed
+            }
+            val cleanNote = entry.note.trim().take(160)
+            val dateMillis = entry.entryDateMillis.coerceAtLeast(0L)
+
+            val docRef = db.collection("users").document(uid)
+                .collection("cashJournals").document()
+            docPath = docRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "entryDateMillis" to dateMillis,
+                "entryType" to resolvedType.name,
+                "account" to resolvedAccount.name,
+                "amount" to entry.amount,
+                "note" to cleanNote,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val task = docRef.set(payload)
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.CREATE, docPath)
+                }
+            }
+
+            Result.success(
+                entry.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    entryDateMillis = dateMillis,
+                    entryType = resolvedType.name,
+                    account = resolvedAccount.name,
+                    note = cleanNote
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCashJournal(
+        entry: CashJournalEntry,
+        isOnline: Boolean
+    ): Result<CashJournalEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cashJournals/${entry.id}"
+        return try {
+            val uid = requireUserId()
+            require(entry.id.isNotBlank()) { "ID jurnal kas tidak valid." }
+            require(entry.amount.isFinite() && entry.amount > 0.0) { "Nominal jurnal harus lebih dari 0." }
+            val resolvedType = entry.resolvedEntryType()
+            val resolvedAccount = if (resolvedType.isTransfer) {
+                CashJournalAccount.BOTH
+            } else {
+                val parsed = entry.resolvedAccount()
+                if (parsed == CashJournalAccount.BOTH) CashJournalAccount.CASH else parsed
+            }
+            val cleanNote = entry.note.trim().take(160)
+            val dateMillis = entry.entryDateMillis.coerceAtLeast(0L)
+
+            val docRef = db.collection("users").document(uid)
+                .collection("cashJournals").document(entry.id)
+            docPath = docRef.path
+
+            val updates = mapOf(
+                "entryDateMillis" to dateMillis,
+                "entryType" to resolvedType.name,
+                "account" to resolvedAccount.name,
+                "amount" to entry.amount,
+                "note" to cleanNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val task = docRef.update(updates)
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.UPDATE, docPath)
+                }
+            }
+
+            Result.success(
+                entry.copy(
+                    userId = uid,
+                    entryDateMillis = dateMillis,
+                    entryType = resolvedType.name,
+                    account = resolvedAccount.name,
+                    note = cleanNote
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCashJournal(entryId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cashJournals/$entryId"
+        return try {
+            val uid = requireUserId()
+            require(entryId.isNotBlank()) { "ID jurnal kas tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("cashJournals").document(entryId)
             docPath = docRef.path
             val task = docRef.delete()
             if (isOnline) {

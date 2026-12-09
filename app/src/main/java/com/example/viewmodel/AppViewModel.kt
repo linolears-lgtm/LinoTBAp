@@ -1,11 +1,23 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudSyncRepository
+import com.example.data.DriveSyncOutcome
+import com.example.data.FirestoreBackupRestorer
+import com.example.data.GoogleDriveAuthHelper
+import com.example.data.GoogleDriveSheetsSyncService
 import com.example.data.NotaRepository
+import com.example.data.RestoreExistingIds
+import com.example.data.RestoreResultSummary
+import com.example.data.local.FullBackupArchive
+import com.example.data.local.LocalMirrorRepository
+import com.example.data.local.LocalStorageStats
+import com.example.data.local.toDto
 import com.example.data.model.BusinessProfile
+import com.example.data.model.CashJournalEntry
 import com.example.data.model.CatalogType
 import com.example.data.model.CommodityConfig
 import com.example.data.model.ContactType
@@ -16,6 +28,7 @@ import com.example.data.model.DeviceRole
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
+import com.example.data.model.SyncedCashJournalEntry
 import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
@@ -23,17 +36,22 @@ import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
+import com.example.domain.CashMutationCalculator
 import com.example.domain.CommodityRules
 import com.example.domain.CommodityStockSummary
 import com.example.domain.FifoCalculator
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
 import com.example.util.DeviceIdentityStore
+import com.example.util.DriveSyncConfig
+import com.example.util.DriveSyncPrefsStore
 import com.example.util.NetworkMonitor
 import com.example.util.PinSecurityHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +92,10 @@ data class FinancialSummary(
     val totalCashOutExpenses: Double = 0.0,
     val totalBankOutExpenses: Double = 0.0,
     val totalExpenses: Double = 0.0,
+    val totalJournalCashIn: Double = 0.0,
+    val totalJournalCashOut: Double = 0.0,
+    val totalJournalBankIn: Double = 0.0,
+    val totalJournalBankOut: Double = 0.0,
     val totalPayableToSellers: Double = 0.0,
     val totalReceivableFromBuyers: Double = 0.0,
     val activePayablePartyCount: Int = 0,
@@ -81,7 +103,12 @@ data class FinancialSummary(
 )
 
 class AppViewModel(
+    private val appContext: Context,
     private val repository: NotaRepository,
+    private val localMirrorRepository: LocalMirrorRepository,
+    private val backupRestorer: FirestoreBackupRestorer,
+    private val driveSyncService: GoogleDriveSheetsSyncService,
+    private val driveSyncPrefsStore: DriveSyncPrefsStore,
     private val networkMonitor: NetworkMonitor,
     private val cloudSyncRepository: CloudSyncRepository,
     private val deviceIdentityStore: DeviceIdentityStore,
@@ -97,6 +124,24 @@ class AppViewModel(
     private var hasAutoRegisteredDevice = false
     private var consecutiveFailedPinAttempts = 0
     private var pinLockoutUntilMillis = 0L
+    private var driveAutoSyncJob: Job? = null
+
+    val localStorageStats: StateFlow<LocalStorageStats> =
+        localMirrorRepository.observeStorageStats(currentUserId)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = LocalStorageStats()
+            )
+
+    private val _driveSyncConfig = MutableStateFlow(driveSyncPrefsStore.load(currentUserId))
+    val driveSyncConfig: StateFlow<DriveSyncConfig> = _driveSyncConfig.asStateFlow()
+
+    private val _isDriveSyncing = MutableStateFlow(false)
+    val isDriveSyncing: StateFlow<Boolean> = _isDriveSyncing.asStateFlow()
+
+    private val _driveSyncError = MutableStateFlow<String?>(null)
+    val driveSyncError: StateFlow<String?> = _driveSyncError.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnlineFlow
         .stateIn(
@@ -106,7 +151,12 @@ class AppViewModel(
         )
 
     val businessProfile: StateFlow<BusinessProfile> = repository.observeBusinessProfile(currentUserId)
-        .onEach { _profileLoaded.value = true }
+        .onEach { profile ->
+            _profileLoaded.value = true
+            viewModelScope.launch {
+                runCatching { localMirrorRepository.mirrorBusinessProfile(currentUserId, profile) }
+            }
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -123,7 +173,12 @@ class AppViewModel(
         )
 
     val registeredDevices: StateFlow<List<DeviceAccess>> = repository.observeDevices(currentUserId)
-        .onEach { _devicesLoaded.value = true }
+        .onEach { devices ->
+            _devicesLoaded.value = true
+            viewModelScope.launch {
+                runCatching { localMirrorRepository.mirrorDevices(currentUserId, devices) }
+            }
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -197,6 +252,11 @@ class AppViewModel(
 
     private val firestoreCommoditiesFlow: StateFlow<List<CommodityConfig>> =
         repository.observeCommodities(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching { localMirrorRepository.mirrorCommodities(currentUserId, list) }
+                }
+            }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
                     .filterIsInstance<FirebaseFirestoreException>()
@@ -223,6 +283,16 @@ class AppViewModel(
 
     val transactionsState: StateFlow<UiState<List<SyncedTransaction>>> =
         repository.observeTransactions(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching {
+                        localMirrorRepository.mirrorTransactions(
+                            currentUserId,
+                            list.map { it.transaction }
+                        )
+                    }
+                }
+            }
             .map<List<SyncedTransaction>, UiState<List<SyncedTransaction>>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -241,6 +311,13 @@ class AppViewModel(
 
     val salesState: StateFlow<UiState<List<SyncedSale>>> =
         repository.observeSales(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching {
+                        localMirrorRepository.mirrorSales(currentUserId, list.map { it.sale })
+                    }
+                }
+            }
             .map<List<SyncedSale>, UiState<List<SyncedSale>>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -258,6 +335,11 @@ class AppViewModel(
             )
 
     private val catalogFlow = repository.observeCatalog(currentUserId)
+        .onEach { list ->
+            viewModelScope.launch {
+                runCatching { localMirrorRepository.mirrorCatalog(currentUserId, list) }
+            }
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -273,6 +355,11 @@ class AppViewModel(
         )
 
     val contacts: StateFlow<List<CustomerContact>> = repository.observeContacts(currentUserId)
+        .onEach { list ->
+            viewModelScope.launch {
+                runCatching { localMirrorRepository.mirrorContacts(currentUserId, list) }
+            }
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -288,6 +375,11 @@ class AppViewModel(
         )
 
     val debtEntries: StateFlow<List<DebtLedgerEntry>> = repository.observeDebtEntries(currentUserId)
+        .onEach { list ->
+            viewModelScope.launch {
+                runCatching { localMirrorRepository.mirrorDebtEntries(currentUserId, list) }
+            }
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -304,6 +396,16 @@ class AppViewModel(
 
     val weighingDraftsState: StateFlow<UiState<List<SyncedWeighingDraft>>> =
         repository.observeWeighingDrafts(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching {
+                        localMirrorRepository.mirrorWeighingDrafts(
+                            currentUserId,
+                            list.map { it.draft }
+                        )
+                    }
+                }
+            }
             .map<List<SyncedWeighingDraft>, UiState<List<SyncedWeighingDraft>>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -322,6 +424,16 @@ class AppViewModel(
 
     val expensesState: StateFlow<UiState<List<SyncedExpenseEntry>>> =
         repository.observeExpenses(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching {
+                        localMirrorRepository.mirrorExpenses(
+                            currentUserId,
+                            list.map { it.expense }
+                        )
+                    }
+                }
+            }
             .map<List<SyncedExpenseEntry>, UiState<List<SyncedExpenseEntry>>> { UiState.Success(it) }
             .catch { error ->
                 val firestoreError = generateSequence(error) { it.cause }
@@ -331,6 +443,34 @@ class AppViewModel(
                 val rootError = firestoreError ?: error
                 Log.w(TAG, "Error observing expenses", rootError)
                 emit(UiState.Error(rootError.message ?: "Gagal memuat buku pengeluaran."))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val cashJournalsState: StateFlow<UiState<List<SyncedCashJournalEntry>>> =
+        repository.observeCashJournals(currentUserId)
+            .onEach { list ->
+                viewModelScope.launch {
+                    runCatching {
+                        localMirrorRepository.mirrorCashJournals(
+                            currentUserId,
+                            list.map { it.entry }
+                        )
+                    }
+                }
+            }
+            .map<List<SyncedCashJournalEntry>, UiState<List<SyncedCashJournalEntry>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing cashJournals", rootError)
+                emit(UiState.Error(rootError.message ?: "Gagal memuat jurnal kas."))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -351,13 +491,15 @@ class AppViewModel(
         transactionsState,
         salesState,
         weighingDraftsState,
-        expensesState
-    ) { txState, saleState, draftState, expState ->
+        expensesState,
+        cashJournalsState
+    ) { txState, saleState, draftState, expState, journalState ->
         val txPending = if (txState is UiState.Success) txState.data.count { it.pendingSync } else 0
         val salePending = if (saleState is UiState.Success) saleState.data.count { it.pendingSync } else 0
         val draftPending = if (draftState is UiState.Success) draftState.data.count { it.pendingSync } else 0
         val expPending = if (expState is UiState.Success) expState.data.count { it.pendingSync } else 0
-        txPending + salePending + draftPending + expPending
+        val journalPending = if (journalState is UiState.Success) journalState.data.count { it.pendingSync } else 0
+        txPending + salePending + draftPending + expPending + journalPending
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -532,9 +674,14 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
-    private val debtAndExpensesFlow = combine(debtEntries, expensesState) { entries, expState ->
+    private val debtExpensesAndJournalsFlow = combine(
+        debtEntries,
+        expensesState,
+        cashJournalsState
+    ) { entries, expState, journalState ->
         val expenses = if (expState is UiState.Success) expState.data.map { it.expense } else emptyList()
-        entries to expenses
+        val journals = if (journalState is UiState.Success) journalState.data.map { it.entry } else emptyList()
+        Triple(entries, expenses, journals)
     }
 
     val financialSummary: StateFlow<FinancialSummary> = combine(
@@ -542,8 +689,8 @@ class AppViewModel(
         transactionsState,
         salesState,
         partySummaries,
-        debtAndExpensesFlow
-    ) { profile, txState, saleState, summaries, (entries, expenses) ->
+        debtExpensesAndJournalsFlow
+    ) { profile, txState, saleState, summaries, (entries, expenses, journals) ->
         val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
         val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
 
@@ -553,6 +700,7 @@ class AppViewModel(
         val bankIn = sales.sumOf { it.bankReceived }
 
         val debtImpact = PartyBalanceCalculator.computeDebtCashImpact(entries)
+        val journalImpact = CashMutationCalculator.computeJournalImpact(journals)
 
         val cashOutExpenses = expenses
             .filter { it.resolvedPaymentMethod() == PaymentMethod.CASH }
@@ -569,8 +717,12 @@ class AppViewModel(
         FinancialSummary(
             initialCashBalance = profile.initialCashBalance,
             initialBankBalance = profile.initialBankBalance,
-            currentCashBalance = profile.initialCashBalance + cashIn + debtImpact.cashIn - cashOut - debtImpact.cashOut - cashOutExpenses,
-            currentBankBalance = profile.initialBankBalance + bankIn + debtImpact.bankIn - bankOut - debtImpact.bankOut - bankOutExpenses,
+            currentCashBalance = profile.initialCashBalance +
+                cashIn + debtImpact.cashIn + journalImpact.cashIn -
+                cashOut - debtImpact.cashOut - cashOutExpenses - journalImpact.cashOut,
+            currentBankBalance = profile.initialBankBalance +
+                bankIn + debtImpact.bankIn + journalImpact.bankIn -
+                bankOut - debtImpact.bankOut - bankOutExpenses - journalImpact.bankOut,
             totalCashOutPurchases = cashOut,
             totalBankOutPurchases = bankOut,
             totalCashInSales = cashIn,
@@ -582,6 +734,10 @@ class AppViewModel(
             totalCashOutExpenses = cashOutExpenses,
             totalBankOutExpenses = bankOutExpenses,
             totalExpenses = cashOutExpenses + bankOutExpenses,
+            totalJournalCashIn = journalImpact.cashIn,
+            totalJournalCashOut = journalImpact.cashOut,
+            totalJournalBankIn = journalImpact.bankIn,
+            totalJournalBankOut = journalImpact.bankOut,
             totalPayableToSellers = totalPayable,
             totalReceivableFromBuyers = totalReceivable,
             activePayablePartyCount = payableCount,
@@ -726,6 +882,7 @@ class AppViewModel(
             )
             result.onSuccess {
                 _statusBanner.value = "Transaksi pembelian berhasil dihapus."
+                scheduleDriveAutoSyncIfEnabled()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus transaksi: ${err.localizedMessage ?: "Coba lagi"}"
             }
@@ -740,6 +897,7 @@ class AppViewModel(
             )
             result.onSuccess {
                 _statusBanner.value = "Transaksi penjualan berhasil dihapus."
+                scheduleDriveAutoSyncIfEnabled()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus penjualan: ${err.localizedMessage ?: "Coba lagi"}"
             }
@@ -771,6 +929,7 @@ class AppViewModel(
                     )
                 }
             }
+            scheduleDriveAutoSyncIfEnabled()
             val scriptUrl = businessProfile.value.appsScriptUrl.trim()
             if (scriptUrl.startsWith("https://") && isOnline.value) {
                 viewModelScope.launch {
@@ -808,6 +967,7 @@ class AppViewModel(
                     )
                 }
             }
+            scheduleDriveAutoSyncIfEnabled()
         }
         return result
     }
@@ -1160,6 +1320,7 @@ class AppViewModel(
                 } else {
                     "Pengeluaran \"${saved.categoryName}\" tersimpan offline & menunggu sinkron cloud."
                 }
+                scheduleDriveAutoSyncIfEnabled()
                 onComplete()
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Gagal menyimpan pengeluaran."
@@ -1186,6 +1347,7 @@ class AppViewModel(
             )
             result.onSuccess { saved ->
                 _statusBanner.value = "Pengeluaran \"${saved.categoryName}\" berhasil diperbarui."
+                scheduleDriveAutoSyncIfEnabled()
                 onComplete()
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Gagal memperbarui pengeluaran."
@@ -1204,8 +1366,253 @@ class AppViewModel(
             result.onSuccess {
                 val suffix = if (categoryLabel.isNotBlank()) " \"$categoryLabel\"" else ""
                 _statusBanner.value = "Pengeluaran$suffix dihapus & saldo kas disesuaikan."
+                scheduleDriveAutoSyncIfEnabled()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus pengeluaran: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun saveCashJournal(
+        entry: CashJournalEntry,
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveCashJournal(
+                entry = entry,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = "Jurnal \"${saved.resolvedEntryType().shortLabel}\" disimpan & saldo kas diperbarui."
+                scheduleDriveAutoSyncIfEnabled()
+                onComplete()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Gagal menyimpan jurnal kas."
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun updateCashJournal(
+        entry: CashJournalEntry,
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.updateCashJournal(
+                entry = entry,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                _statusBanner.value = "Jurnal \"${saved.resolvedEntryType().shortLabel}\" berhasil diperbarui."
+                scheduleDriveAutoSyncIfEnabled()
+                onComplete()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Gagal memperbarui jurnal kas."
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun deleteCashJournal(entryId: String, label: String = "") {
+        viewModelScope.launch {
+            val result = repository.deleteCashJournal(
+                entryId = entryId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                val suffix = if (label.isNotBlank()) " \"$label\"" else ""
+                _statusBanner.value = "Jurnal$suffix dihapus & saldo kas disesuaikan."
+                scheduleDriveAutoSyncIfEnabled()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus jurnal kas: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    // ==================== LOCAL BACKUP, RESTORE & GOOGLE DRIVE/SHEETS ====================
+
+    suspend fun buildCurrentBackupArchive(): FullBackupArchive = withContext(Dispatchers.Default) {
+        val localFallback = localMirrorRepository.buildArchiveFromLocal(currentUserId)
+        val liveProfile = businessProfile.value
+        val liveTx = (transactionsState.value as? UiState.Success)?.data?.map { it.transaction.toDto() }
+        val liveSales = (salesState.value as? UiState.Success)?.data?.map { it.sale.toDto() }
+        val liveExpenses = (expensesState.value as? UiState.Success)?.data?.map { it.expense.toDto() }
+        val liveCashJournals = (cashJournalsState.value as? UiState.Success)?.data?.map { it.entry.toDto() }
+        val liveDrafts = (weighingDraftsState.value as? UiState.Success)?.data?.map { it.draft.toDto() }
+        val liveCommodities = firestoreCommoditiesFlow.value.map { it.toDto() }
+        val liveCatalog = catalogFlow.value.map { it.toDto() }
+        val liveContacts = contacts.value.map { it.toDto() }
+        val liveDebts = debtEntries.value.map { it.toDto() }
+
+        FullBackupArchive(
+            schemaVersion = FullBackupArchive.CURRENT_SCHEMA_VERSION,
+            exportedAtMillis = System.currentTimeMillis(),
+            businessName = liveProfile.businessName.ifBlank { localFallback.businessName },
+            profile = liveProfile.toDto(),
+            commodities = liveCommodities.ifEmpty { localFallback.commodities },
+            catalog = liveCatalog.ifEmpty { localFallback.catalog },
+            contacts = liveContacts.ifEmpty { localFallback.contacts },
+            transactions = liveTx ?: localFallback.transactions,
+            sales = liveSales ?: localFallback.sales,
+            debtEntries = liveDebts.ifEmpty { localFallback.debtEntries },
+            weighingDrafts = liveDrafts ?: localFallback.weighingDrafts,
+            expenses = liveExpenses ?: localFallback.expenses,
+            cashJournals = liveCashJournals ?: localFallback.cashJournals
+        )
+    }
+
+    fun restoreFromBackupArchive(
+        archive: FullBackupArchive,
+        onComplete: (Result<RestoreResultSummary>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                localMirrorRepository.upsertArchiveLocally(currentUserId, archive)
+            }
+            val existingIds = RestoreExistingIds(
+                profileExists = businessProfile.value.createdAt != null,
+                commodityIds = firestoreCommoditiesFlow.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                catalogIds = catalogFlow.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                contactIds = contacts.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                transactionIds = (transactionsState.value as? UiState.Success)?.data
+                    ?.mapNotNull { it.transaction.id.ifBlank { null } }?.toSet().orEmpty(),
+                saleIds = (salesState.value as? UiState.Success)?.data
+                    ?.mapNotNull { it.sale.id.ifBlank { null } }?.toSet().orEmpty(),
+                debtEntryIds = debtEntries.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                draftIds = (weighingDraftsState.value as? UiState.Success)?.data
+                    ?.mapNotNull { it.draft.id.ifBlank { null } }?.toSet().orEmpty(),
+                expenseIds = (expensesState.value as? UiState.Success)?.data
+                    ?.mapNotNull { it.expense.id.ifBlank { null } }?.toSet().orEmpty(),
+                cashJournalIds = (cashJournalsState.value as? UiState.Success)?.data
+                    ?.mapNotNull { it.entry.id.ifBlank { null } }?.toSet().orEmpty()
+            )
+            val result = backupRestorer.mergeRestoreArchive(
+                archive = archive,
+                existingProfile = businessProfile.value,
+                existingIds = existingIds,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { summary ->
+                _statusBanner.value = "Berhasil memulihkan ${summary.restoredCount} catatan ke HP & Firebase."
+            }.onFailure { err ->
+                _statusBanner.value = "Restore lokal berhasil, tetapi sync cloud gagal: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+            onComplete(result)
+        }
+    }
+
+    fun setDriveAutoSync(enabled: Boolean) {
+        val updated = _driveSyncConfig.value.copy(autoSyncEnabled = enabled)
+        _driveSyncConfig.value = updated
+        driveSyncPrefsStore.save(currentUserId, updated)
+        if (enabled) {
+            scheduleDriveAutoSyncIfEnabled()
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        driveAutoSyncJob?.cancel()
+        driveSyncPrefsStore.clearConnection(currentUserId)
+        _driveSyncConfig.value = driveSyncPrefsStore.load(currentUserId)
+        _driveSyncError.value = null
+        _statusBanner.value = "Koneksi otomatis Google Drive & Sheets diputus."
+    }
+
+    fun syncToGoogleDriveNow(
+        accessToken: String,
+        showBanner: Boolean = true,
+        onComplete: (Result<DriveSyncOutcome>) -> Unit = {}
+    ) {
+        if (_isDriveSyncing.value) return
+        viewModelScope.launch {
+            _isDriveSyncing.value = true
+            _driveSyncError.value = null
+            try {
+                val archive = buildCurrentBackupArchive()
+                val current = _driveSyncConfig.value
+                val result = driveSyncService.syncAllToGoogleDriveAndSheets(
+                    accessToken = accessToken,
+                    archive = archive,
+                    financialSummary = financialSummary.value,
+                    partySummaries = partySummaries.value,
+                    existingFolderId = current.folderId,
+                    existingSpreadsheetId = current.spreadsheetId,
+                    existingBackupFileId = current.backupFileId
+                )
+                result.onSuccess { outcome ->
+                    val updated = current.copy(
+                        isConnected = true,
+                        folderId = outcome.folderId,
+                        spreadsheetId = outcome.spreadsheetId,
+                        spreadsheetUrl = outcome.spreadsheetUrl,
+                        backupFileId = outcome.backupFileId,
+                        lastSyncMillis = outcome.syncedAtMillis,
+                        lastSyncSummary = outcome.summaryMessage
+                    )
+                    _driveSyncConfig.value = updated
+                    driveSyncPrefsStore.save(currentUserId, updated)
+                    if (showBanner) {
+                        _statusBanner.value = "Google Drive & Sheets diperbarui: ${outcome.summaryMessage}"
+                    }
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal sinkron ke Google Drive/Sheets."
+                    _driveSyncError.value = msg
+                    if (showBanner) {
+                        _statusBanner.value = msg
+                    }
+                }
+                onComplete(result)
+            } finally {
+                _isDriveSyncing.value = false
+            }
+        }
+    }
+
+    fun downloadBackupFromDriveForPreview(
+        accessToken: String,
+        onLoaded: (FullBackupArchive) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (_isDriveSyncing.value) return
+        viewModelScope.launch {
+            _isDriveSyncing.value = true
+            _driveSyncError.value = null
+            try {
+                val current = _driveSyncConfig.value
+                val result = driveSyncService.downloadBackupFromDrive(
+                    accessToken = accessToken,
+                    existingFolderId = current.folderId,
+                    existingBackupFileId = current.backupFileId
+                )
+                result.onSuccess { archive ->
+                    onLoaded(archive)
+                }.onFailure { err ->
+                    val msg = err.localizedMessage ?: "Gagal mengunduh backup dari Google Drive."
+                    _driveSyncError.value = msg
+                    onError(msg)
+                }
+            } finally {
+                _isDriveSyncing.value = false
+            }
+        }
+    }
+
+    private fun scheduleDriveAutoSyncIfEnabled() {
+        val cfg = _driveSyncConfig.value
+        if (!cfg.isConnected || !cfg.autoSyncEnabled) return
+        if (!isOnline.value) return
+        if (deviceAccessState.value.effectiveRole.isStaff) return
+
+        driveAutoSyncJob?.cancel()
+        driveAutoSyncJob = viewModelScope.launch {
+            delay(DRIVE_AUTO_SYNC_DEBOUNCE_MILLIS)
+            val token = GoogleDriveAuthHelper.tryGetSilentAccessToken(appContext)
+            if (!token.isNullOrBlank()) {
+                syncToGoogleDriveNow(accessToken = token, showBanner = false)
             }
         }
     }
@@ -1215,5 +1622,6 @@ class AppViewModel(
         const val STOP_TIMEOUT_MILLIS = 5000L
         const val MAX_PIN_ATTEMPTS = 5
         const val PIN_COOLDOWN_MILLIS = 30_000L
+        const val DRIVE_AUTO_SYNC_DEBOUNCE_MILLIS = 4_000L
     }
 }

@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.PaymentMethod
 import com.example.data.model.UiState
 import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
@@ -93,6 +94,7 @@ fun BukuBesarScreen(
     appViewModel: AppViewModel,
     onNavigateBack: () -> Unit,
     onNavigateToExpenses: () -> Unit = {},
+    onNavigateToCashMutation: (PaymentMethod) -> Unit = {},
     initialTab: Int = 0
 ) {
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
@@ -101,6 +103,7 @@ fun BukuBesarScreen(
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val expensesState by appViewModel.expensesState.collectAsStateWithLifecycle()
+    val cashJournalsState by appViewModel.cashJournalsState.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
     val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
@@ -130,6 +133,9 @@ fun BukuBesarScreen(
     }
     val allExpenses = remember(expensesState) {
         (expensesState as? UiState.Success)?.data?.map { it.expense }.orEmpty()
+    }
+    val allCashJournals = remember(cashJournalsState) {
+        (cashJournalsState as? UiState.Success)?.data?.map { it.entry }.orEmpty()
     }
 
     val sellerOptions = remember(allTransactions) {
@@ -268,10 +274,15 @@ fun BukuBesarScreen(
                         summary = financialSummary,
                         purchases = allTransactions,
                         sales = allSales,
+                        cashJournals = allCashJournals,
                         onSaveInitialBalances = { cash, bank ->
                             appViewModel.saveInitialBalances(cash, bank)
                         },
-                        onOpenExpenseBook = onNavigateToExpenses
+                        onOpenExpenseBook = onNavigateToExpenses,
+                        onOpenCashMutation = onNavigateToCashMutation,
+                        onSaveCashJournal = { entry ->
+                            appViewModel.saveCashJournal(entry)
+                        }
                     )
                 }
 
@@ -283,6 +294,7 @@ fun BukuBesarScreen(
                         sales = allSales,
                         debtEntries = debtEntries,
                         expenses = allExpenses,
+                        cashJournals = allCashJournals,
                         availableCommodities = savedCommodities,
                         onOpenExpenseBook = onNavigateToExpenses
                     )

@@ -369,5 +369,114 @@ data class SyncedExpenseEntry(
     val pendingSync: Boolean
 )
 
+enum class CashJournalType(
+    val title: String,
+    val shortLabel: String,
+    val isTransfer: Boolean
+) {
+    BANK_TO_CASH(
+        title = "Tarik Tunai (Bank → Tunai)",
+        shortLabel = "Bank → Tunai",
+        isTransfer = true
+    ),
+    CASH_TO_BANK(
+        title = "Setor ke Bank (Tunai → Bank)",
+        shortLabel = "Tunai → Bank",
+        isTransfer = true
+    ),
+    CAPITAL_IN(
+        title = "Tambah Modal (+)",
+        shortLabel = "Tambah Modal",
+        isTransfer = false
+    ),
+    OWNER_DRAW(
+        title = "Tarik Modal / Prive (−)",
+        shortLabel = "Tarik Modal",
+        isTransfer = false
+    ),
+    ADJUSTMENT_IN(
+        title = "Koreksi Saldo Tambah (+)",
+        shortLabel = "Koreksi (+)",
+        isTransfer = false
+    ),
+    ADJUSTMENT_OUT(
+        title = "Koreksi Saldo Kurang (−)",
+        shortLabel = "Koreksi (−)",
+        isTransfer = false
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): CashJournalType =
+            entries.firstOrNull { it.name == raw } ?: BANK_TO_CASH
+    }
+}
+
+enum class CashJournalAccount(val label: String) {
+    CASH("Kas Tunai"),
+    BANK("Kas Bank"),
+    BOTH("Kas Tunai & Bank");
+
+    companion object {
+        fun fromRaw(raw: String?): CashJournalAccount =
+            entries.firstOrNull { it.name == raw } ?: BOTH
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CashJournalEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val entryDateMillis: Long = System.currentTimeMillis(),
+    val entryType: String = CashJournalType.BANK_TO_CASH.name,
+    val account: String = CashJournalAccount.BOTH.name,
+    val amount: Double = 0.0,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedEntryType(): CashJournalType = CashJournalType.fromRaw(entryType)
+
+    fun resolvedAccount(): CashJournalAccount {
+        val type = resolvedEntryType()
+        return if (type.isTransfer) {
+            CashJournalAccount.BOTH
+        } else {
+            val parsed = CashJournalAccount.fromRaw(account)
+            if (parsed == CashJournalAccount.BOTH) CashJournalAccount.CASH else parsed
+        }
+    }
+
+    fun cashDelta(): Double {
+        val amt = amount.coerceAtLeast(0.0)
+        return when (resolvedEntryType()) {
+            CashJournalType.BANK_TO_CASH -> amt
+            CashJournalType.CASH_TO_BANK -> -amt
+            CashJournalType.CAPITAL_IN, CashJournalType.ADJUSTMENT_IN ->
+                if (resolvedAccount() == CashJournalAccount.CASH) amt else 0.0
+            CashJournalType.OWNER_DRAW, CashJournalType.ADJUSTMENT_OUT ->
+                if (resolvedAccount() == CashJournalAccount.CASH) -amt else 0.0
+        }
+    }
+
+    fun bankDelta(): Double {
+        val amt = amount.coerceAtLeast(0.0)
+        return when (resolvedEntryType()) {
+            CashJournalType.BANK_TO_CASH -> -amt
+            CashJournalType.CASH_TO_BANK -> amt
+            CashJournalType.CAPITAL_IN, CashJournalType.ADJUSTMENT_IN ->
+                if (resolvedAccount() == CashJournalAccount.BANK) amt else 0.0
+            CashJournalType.OWNER_DRAW, CashJournalType.ADJUSTMENT_OUT ->
+                if (resolvedAccount() == CashJournalAccount.BANK) -amt else 0.0
+        }
+    }
+}
+
+data class SyncedCashJournalEntry(
+    val entry: CashJournalEntry,
+    val pendingSync: Boolean
+)
+
+
 
 

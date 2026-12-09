@@ -292,6 +292,28 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidCashJournalEntry(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.entryDateMillis is int &&
+        data.entryDateMillis >= 0 &&
+        data.entryType is string &&
+        data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK', 'CAPITAL_IN', 'OWNER_DRAW', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] &&
+        data.account is string &&
+        data.account in ['CASH', 'BANK', 'BOTH'] &&
+        (
+          (data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK'] && data.account == 'BOTH') ||
+          (!(data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK']) && data.account in ['CASH', 'BANK'])
+        ) &&
+        data.amount is number &&
+        data.amount > 0 &&
+        data.note is string &&
+        data.note.size() <= 160 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -816,6 +838,51 @@ service cloud.firestore {
           ]);
 
         allow delete: if isOwner(userId) && isValidId(expenseId);
+      }
+
+      match /cashJournals/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll([
+            'userId',
+            'entryDateMillis',
+            'entryType',
+            'account',
+            'amount',
+            'note',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId',
+            'entryDateMillis',
+            'entryType',
+            'account',
+            'amount',
+            'note',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidCashJournalEntry(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(entryId) &&
+          isValidCashJournalEntry(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'entryDateMillis',
+            'entryType',
+            'account',
+            'amount',
+            'note',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(entryId);
       }
     }
   }

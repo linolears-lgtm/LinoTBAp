@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Inventory2
@@ -102,6 +103,7 @@ fun DashboardScreen(
     onNavigateToRiwayat: () -> Unit,
     onNavigateToCommodities: () -> Unit,
     onNavigateToDevices: () -> Unit,
+    onNavigateToDataBackup: () -> Unit,
     onSignOutConfirmed: () -> Unit
 ) {
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
@@ -116,6 +118,8 @@ fun DashboardScreen(
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val registeredDevices by appViewModel.registeredDevices.collectAsStateWithLifecycle()
     val deviceAccessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
+    val driveSyncConfig by appViewModel.driveSyncConfig.collectAsStateWithLifecycle()
+    val localStorageStats by appViewModel.localStorageStats.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -489,23 +493,50 @@ fun DashboardScreen(
                         }
                     }
                     item {
-                        MenuNavigationCard(
-                            title = "Akses & Perangkat",
-                            description = "PIN Admin, atur HP karyawan (Nota 30 / Timbang 300), & kontrol jarak jauh",
-                            icon = Icons.Filled.AdminPanelSettings,
-                            accentColor = if (deviceAccessState.hasAdminPin) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.secondary
-                            },
-                            trailingLabel = if (deviceAccessState.hasAdminPin) {
-                                "${registeredDevices.size} HP • PIN Aktif"
-                            } else {
-                                "${registeredDevices.size} HP"
-                            },
-                            tag = "menu_devices_card",
-                            onClick = onNavigateToDevices
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Akses & Perangkat",
+                                    description = "PIN Admin, atur HP karyawan (Nota 30 / Timbang 300), & kontrol jarak jauh",
+                                    icon = Icons.Filled.AdminPanelSettings,
+                                    accentColor = if (deviceAccessState.hasAdminPin) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.secondary
+                                    },
+                                    trailingLabel = if (deviceAccessState.hasAdminPin) {
+                                        "${registeredDevices.size} HP • PIN Aktif"
+                                    } else {
+                                        "${registeredDevices.size} HP"
+                                    },
+                                    tag = "menu_devices_card",
+                                    onClick = onNavigateToDevices
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                MenuNavigationCard(
+                                    title = "Pusat Data & Backup",
+                                    description = "Database lokal HP, sync Google Drive & Sheets pribadi, backup JSON & ekspor Excel",
+                                    icon = Icons.Filled.CloudUpload,
+                                    accentColor = if (driveSyncConfig.isConnected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    trailingLabel = if (driveSyncConfig.isConnected) {
+                                        "Drive Aktif"
+                                    } else {
+                                        "${localStorageStats.totalRecords} lokal"
+                                    },
+                                    tag = "menu_data_backup_card",
+                                    onClick = onNavigateToDataBackup
+                                )
+                            }
+                        }
                     }
                 } else {
                     item {
@@ -597,6 +628,26 @@ fun DashboardScreen(
                             },
                             tag = "menu_devices_card",
                             onClick = onNavigateToDevices
+                        )
+                    }
+
+                    item {
+                        MenuNavigationCard(
+                            title = "Pusat Data & Backup",
+                            description = "Database lokal HP, sync Google Drive & Sheets pribadi, backup JSON & ekspor Excel",
+                            icon = Icons.Filled.CloudUpload,
+                            accentColor = if (driveSyncConfig.isConnected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            },
+                            trailingLabel = if (driveSyncConfig.isConnected) {
+                                "Drive Aktif"
+                            } else {
+                                "${localStorageStats.totalRecords} lokal"
+                            },
+                            tag = "menu_data_backup_card",
+                            onClick = onNavigateToDataBackup
                         )
                     }
                 }

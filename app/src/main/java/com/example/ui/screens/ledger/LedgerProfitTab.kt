@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BusinessProfile
+import com.example.data.model.CashJournalEntry
 import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.ExpenseEntry
@@ -87,6 +88,7 @@ fun LedgerProfitTab(
     sales: List<SalesTransaction>,
     debtEntries: List<DebtLedgerEntry>,
     expenses: List<ExpenseEntry>,
+    cashJournals: List<CashJournalEntry> = emptyList(),
     availableCommodities: List<String>,
     onOpenExpenseBook: () -> Unit = {}
 ) {
@@ -180,6 +182,7 @@ fun LedgerProfitTab(
         sales,
         debtEntries,
         expenses,
+        cashJournals,
         selectedCommodity
     ) {
         value = withContext(Dispatchers.Default) {
@@ -191,6 +194,7 @@ fun LedgerProfitTab(
                 sales = sales,
                 debtEntries = debtEntries,
                 expenses = expenses,
+                cashJournals = cashJournals,
                 selectedCommodity = selectedCommodity
             )
         }

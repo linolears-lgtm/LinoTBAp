@@ -260,6 +260,39 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CashJournalEntry": {
+      "title": "CashJournalEntry",
+      "description": "Cash & Bank journal entry for internal transfers (Bank to Cash / Cash to Bank), owner capital injections, owner draws (Prive), and balance adjustments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "entryDateMillis": { "type": "integer", "description": "Journal entry timestamp in epoch milliseconds." },
+        "entryType": {
+          "type": "string",
+          "enum": ["BANK_TO_CASH", "CASH_TO_BANK", "CAPITAL_IN", "OWNER_DRAW", "ADJUSTMENT_IN", "ADJUSTMENT_OUT"],
+          "description": "Type of cash journal movement."
+        },
+        "account": {
+          "type": "string",
+          "enum": ["CASH", "BANK", "BOTH"],
+          "description": "Affected account: BOTH for Bank-Cash transfers, or CASH / BANK for capital and adjustment entries."
+        },
+        "amount": { "type": "number", "description": "Positive amount in Rupiah (> 0)." },
+        "note": { "type": "string", "description": "Optional short description (<= 160 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "entryDateMillis",
+        "entryType",
+        "account",
+        "amount",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -302,6 +335,10 @@
     "/users/{userId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/ExpenseEntry" },
       "description": "Per-user operational expenditure ledger entries that deduct Kas Tunai/Bank and feed Global P&L and Balance Sheet reports."
+    },
+    "/users/{userId}/cashJournals/{entryId}": {
+      "schema": { "$ref": "#/entities/CashJournalEntry" },
+      "description": "Per-user Cash & Bank journal entries (Bank-Cash transfers, owner capital/draws, and balance adjustments) updating live Cash/Bank balances and mutation ledgers."
     }
   }
 }

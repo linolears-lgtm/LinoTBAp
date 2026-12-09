@@ -19,9 +19,11 @@
     public <methods>;
 }
 
-# Moshi KSP-generated adapters & Apps Script payload
+# Moshi KSP-generated adapters & Apps Script / Backup JSON payloads
 -keep class com.example.data.AppsScriptPayload { *; }
 -keep class com.example.data.AppsScriptPayloadJsonAdapter { *; }
+-keep class com.example.data.local.** { *; }
+-keep class com.example.util.DriveSyncConfig { *; }
 -keepclassmembers class * implements com.squareup.moshi.JsonAdapter {
     public <init>(com.squareup.moshi.Moshi);
 }
@@ -30,15 +32,21 @@
     @com.squareup.moshi.ToJson <methods>;
 }
 
+# Room Database generated implementations
+-keep class * extends androidx.room.RoomDatabase
+-dontwarn androidx.room.paging.**
+
 # Retrofit service interfaces
 -keep,allowobfuscation,allowshrinking interface retrofit2.Call
 -keep,allowobfuscation,allowshrinking class retrofit2.Response
 -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
 -keep class com.example.data.AppsScriptApi { *; }
 
-# Jetpack Credential Manager & Google Identity Services
+# Jetpack Credential Manager & Google Identity Services (including Drive/Sheets OAuth)
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
+-keep class com.google.android.gms.auth.api.identity.** { *; }
+-keep class com.google.android.gms.common.api.Scope { *; }
 -if class androidx.credentials.CredentialManager
 -keep class androidx.credentials.playservices.** { *; }
 

@@ -984,5 +984,104 @@ test("ExpenseEntry: owner CRUD & orderBy query succeed; invalid bounds & cross-u
   await assertSucceeds(expRef.delete());
 });
 
+test("CashJournalEntry: owner CRUD for transfers, capital, draws & adjustments; invalid & cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("cashJournals").get()
+  );
+
+  const journalRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("cashJournals")
+    .doc("cj_transfer_01");
+
+  const validTransfer = {
+    userId: ALICE_UID,
+    entryDateMillis: Date.now(),
+    entryType: "BANK_TO_CASH",
+    account: "BOTH",
+    amount: 5000000.0,
+    note: "Tarik ATM untuk kas gudang",
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  await assertSucceeds(journalRef.set(validTransfer));
+
+  await assertSucceeds(
+    journalRef.update({
+      entryType: "CAPITAL_IN",
+      account: "BANK",
+      amount: 10000000.0,
+      note: "Setor modal tambahan",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .orderBy("entryDateMillis", "desc")
+      .get()
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .doc("cj_bad_transfer_acct")
+      .set({ ...validTransfer, account: "CASH" })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .doc("cj_bad_cap_acct")
+      .set({ ...validTransfer, entryType: "CAPITAL_IN", account: "BOTH" })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .doc("cj_zero_amt")
+      .set({ ...validTransfer, amount: 0.0 })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .doc("cj_ghost")
+      .set({ ...validTransfer, fee: 6500.0 })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("cashJournals").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("cashJournals")
+      .doc("cj_transfer_01")
+      .delete()
+  );
+
+  await assertSucceeds(journalRef.delete());
+});
+
 
 

@@ -41,15 +41,21 @@ import androidx.navigation.compose.rememberNavController
 import com.example.auth.authStateFlow
 import com.example.auth.signOutFromApp
 import com.example.data.CloudSyncRepository
+import com.example.data.FirestoreBackupRestorer
 import com.example.data.FirestoreProvider
+import com.example.data.GoogleDriveSheetsSyncService
 import com.example.data.NotaRepository
+import com.example.data.local.LocalMirrorRepository
+import com.example.data.model.PaymentMethod
 import com.example.ui.components.AdminNavigationRail
 import com.example.ui.components.buildAdminRailDestinations
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BukuBesarScreen
+import com.example.ui.screens.CashMutationScreen
 import com.example.ui.screens.CommodityManagerScreen
 import com.example.ui.screens.CustomerDirectoryScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DataBackupScreen
 import com.example.ui.screens.DebtListMode
 import com.example.ui.screens.DebtListScreen
 import com.example.ui.screens.DeviceAccessScreen
@@ -63,6 +69,7 @@ import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.NotaTimbangTheme
 import com.example.ui.theme.ProvideAdaptiveLayout
 import com.example.util.DeviceIdentityStore
+import com.example.util.DriveSyncPrefsStore
 import com.example.util.NetworkMonitor
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.NotaUiState
@@ -80,11 +87,14 @@ private const val ROUTE_PENGELUARAN = "pengeluaran"
 private const val ROUTE_KELOLA_BARANG = "kelola_barang"
 private const val ROUTE_BUKU_BESAR = "buku_besar"
 private const val ROUTE_LAPORAN_GLOBAL = "laporan_global"
+private const val ROUTE_CASH_MUTATION_CASH = "cash_mutation_cash"
+private const val ROUTE_CASH_MUTATION_BANK = "cash_mutation_bank"
 private const val ROUTE_CUSTOMERS = "customers"
 private const val ROUTE_DEBT_RECEIVABLE = "debt_receivable"
 private const val ROUTE_DEBT_PAYABLE = "debt_payable"
 private const val ROUTE_RIWAYAT = "riwayat"
 private const val ROUTE_DEVICES = "devices"
+private const val ROUTE_DATA_BACKUP = "data_backup"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,7 +151,12 @@ private fun AuthenticatedAppNav(
                 }
                 val db = FirestoreProvider.getInstance(app)
                 AppViewModel(
+                    appContext = app,
                     repository = NotaRepository(db),
+                    localMirrorRepository = LocalMirrorRepository(app),
+                    backupRestorer = FirestoreBackupRestorer(db),
+                    driveSyncService = GoogleDriveSheetsSyncService(),
+                    driveSyncPrefsStore = DriveSyncPrefsStore(app),
                     networkMonitor = NetworkMonitor(app),
                     cloudSyncRepository = CloudSyncRepository(),
                     deviceIdentityStore = DeviceIdentityStore(app),
@@ -244,7 +259,8 @@ private fun AuthenticatedAppNav(
             customersRoute = ROUTE_CUSTOMERS,
             riwayatRoute = ROUTE_RIWAYAT,
             commoditiesRoute = ROUTE_KELOLA_BARANG,
-            devicesRoute = ROUTE_DEVICES
+            devicesRoute = ROUTE_DEVICES,
+            backupRoute = ROUTE_DATA_BACKUP
         )
     }
 
@@ -296,6 +312,7 @@ private fun AuthenticatedAppNav(
                             onNavigateToRiwayat = { navigateTopLevel(ROUTE_RIWAYAT) },
                             onNavigateToCommodities = { navigateTopLevel(ROUTE_KELOLA_BARANG) },
                             onNavigateToDevices = { navigateTopLevel(ROUTE_DEVICES) },
+                            onNavigateToDataBackup = { navigateTopLevel(ROUTE_DATA_BACKUP) },
                             onSignOutConfirmed = {
                                 signOutFromApp(
                                     credentialManager = credentialManager,
@@ -373,7 +390,12 @@ private fun AuthenticatedAppNav(
                         BukuBesarScreen(
                             appViewModel = appViewModel,
                             onNavigateBack = { navController.popBackStack() },
-                            onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) }
+                            onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) },
+                            onNavigateToCashMutation = { method ->
+                                navController.navigate(
+                                    if (method == PaymentMethod.CASH) ROUTE_CASH_MUTATION_CASH else ROUTE_CASH_MUTATION_BANK
+                                )
+                            }
                         )
                     }
 
@@ -382,7 +404,28 @@ private fun AuthenticatedAppNav(
                             appViewModel = appViewModel,
                             onNavigateBack = { navController.popBackStack() },
                             onNavigateToExpenses = { navigateTopLevel(ROUTE_PENGELUARAN) },
+                            onNavigateToCashMutation = { method ->
+                                navController.navigate(
+                                    if (method == PaymentMethod.CASH) ROUTE_CASH_MUTATION_CASH else ROUTE_CASH_MUTATION_BANK
+                                )
+                            },
                             initialTab = 2
+                        )
+                    }
+
+                    composable(ROUTE_CASH_MUTATION_CASH) {
+                        CashMutationScreen(
+                            appViewModel = appViewModel,
+                            initialAccount = PaymentMethod.CASH,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(ROUTE_CASH_MUTATION_BANK) {
+                        CashMutationScreen(
+                            appViewModel = appViewModel,
+                            initialAccount = PaymentMethod.BANK,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
 
@@ -418,6 +461,13 @@ private fun AuthenticatedAppNav(
 
                     composable(ROUTE_DEVICES) {
                         DeviceAccessScreen(
+                            appViewModel = appViewModel,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(ROUTE_DATA_BACKUP) {
+                        DataBackupScreen(
                             appViewModel = appViewModel,
                             onNavigateBack = { navController.popBackStack() }
                         )

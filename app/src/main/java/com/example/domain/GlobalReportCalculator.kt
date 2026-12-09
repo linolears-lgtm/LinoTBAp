@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.model.BusinessProfile
+import com.example.data.model.CashJournalEntry
 import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.ExpenseEntry
@@ -151,6 +152,7 @@ object GlobalReportCalculator {
         sales: List<SalesTransaction>,
         debtEntries: List<DebtLedgerEntry>,
         expenses: List<ExpenseEntry>,
+        cashJournals: List<CashJournalEntry> = emptyList(),
         selectedCommodity: String? = null
     ): GlobalFinancialReport {
         val start = bounds.startMillis
@@ -214,8 +216,10 @@ object GlobalReportCalculator {
         val salesAsOf = sales.filter { it.saleDateMillis <= end }
         val debtsAsOf = debtEntries.filter { it.entryDateMillis <= end }
         val expensesAsOf = expenses.filter { it.expenseDateMillis <= end }
+        val journalsAsOf = cashJournals.filter { it.entryDateMillis <= end }
 
         val debtImpactAsOf = PartyBalanceCalculator.computeDebtCashImpact(debtsAsOf)
+        val journalImpactAsOf = CashMutationCalculator.computeJournalImpact(journalsAsOf)
         val cashOutPurchasesAsOf = purchasesAsOf.sumOf { it.cashPaid }
         val bankOutPurchasesAsOf = purchasesAsOf.sumOf { it.bankPaid }
         val cashInSalesAsOf = salesAsOf.sumOf { it.cashReceived }
@@ -228,12 +232,12 @@ object GlobalReportCalculator {
             .sumOf { it.amount.coerceAtLeast(0.0) }
 
         val cashAsOf = profile.initialCashBalance +
-            cashInSalesAsOf + debtImpactAsOf.cashIn -
-            cashOutPurchasesAsOf - debtImpactAsOf.cashOut - cashOutExpensesAsOf
+            cashInSalesAsOf + debtImpactAsOf.cashIn + journalImpactAsOf.cashIn -
+            cashOutPurchasesAsOf - debtImpactAsOf.cashOut - cashOutExpensesAsOf - journalImpactAsOf.cashOut
 
         val bankAsOf = profile.initialBankBalance +
-            bankInSalesAsOf + debtImpactAsOf.bankIn -
-            bankOutPurchasesAsOf - debtImpactAsOf.bankOut - bankOutExpensesAsOf
+            bankInSalesAsOf + debtImpactAsOf.bankIn + journalImpactAsOf.bankIn -
+            bankOutPurchasesAsOf - debtImpactAsOf.bankOut - bankOutExpensesAsOf - journalImpactAsOf.bankOut
 
         val stocksAsOf = FifoCalculator.computeAllCommodityStocks(purchasesAsOf, salesAsOf)
         val inventoryValueAsOf = stocksAsOf.sumOf { it.inventoryValueRp }

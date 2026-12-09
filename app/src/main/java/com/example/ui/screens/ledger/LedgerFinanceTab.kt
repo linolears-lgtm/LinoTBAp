@@ -1,6 +1,7 @@
 package com.example.ui.screens.ledger
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +51,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CashJournalEntry
+import com.example.data.model.CashJournalType
+import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
@@ -70,10 +78,15 @@ fun LedgerFinanceTab(
     summary: FinancialSummary,
     purchases: List<WeighingTransaction>,
     sales: List<SalesTransaction>,
+    cashJournals: List<CashJournalEntry> = emptyList(),
     onSaveInitialBalances: (Double, Double) -> Unit,
-    onOpenExpenseBook: () -> Unit = {}
+    onOpenExpenseBook: () -> Unit = {},
+    onOpenCashMutation: (PaymentMethod) -> Unit = {},
+    onSaveCashJournal: (CashJournalEntry) -> Unit = {}
 ) {
     var showInitialBalanceDialog by remember { mutableStateOf(false) }
+    var showJournalDialog by remember { mutableStateOf(false) }
+    var journalInitialType by remember { mutableStateOf(CashJournalType.BANK_TO_CASH) }
 
     val sellerRows = remember(purchases) {
         purchases
@@ -168,22 +181,134 @@ fun LedgerFinanceTab(
                             title = "Kas Tunai",
                             currentBalance = summary.currentCashBalance,
                             initialBalance = summary.initialCashBalance,
-                            cashIn = summary.totalCashInSales + summary.totalDebtCashIn,
-                            cashOut = summary.totalCashOutPurchases + summary.totalDebtCashOut + summary.totalCashOutExpenses,
+                            cashIn = summary.totalCashInSales + summary.totalDebtCashIn + summary.totalJournalCashIn,
+                            cashOut = summary.totalCashOutPurchases + summary.totalDebtCashOut + summary.totalCashOutExpenses + summary.totalJournalCashOut,
                             icon = Icons.Filled.Payments,
                             accent = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
+                            onClick = { onOpenCashMutation(PaymentMethod.CASH) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("finance_cash_box")
                         )
                         CashBalanceBox(
                             title = "Kas Bank",
                             currentBalance = summary.currentBankBalance,
                             initialBalance = summary.initialBankBalance,
-                            cashIn = summary.totalBankInSales + summary.totalDebtBankIn,
-                            cashOut = summary.totalBankOutPurchases + summary.totalDebtBankOut + summary.totalBankOutExpenses,
+                            cashIn = summary.totalBankInSales + summary.totalDebtBankIn + summary.totalJournalBankIn,
+                            cashOut = summary.totalBankOutPurchases + summary.totalDebtBankOut + summary.totalBankOutExpenses + summary.totalJournalBankOut,
                             icon = Icons.Filled.AccountBalance,
                             accent = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.weight(1f)
+                            onClick = { onOpenCashMutation(PaymentMethod.BANK) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("finance_bank_box")
                         )
+                    }
+
+                    // Jurnal Kas & Pindah Saldo Action Strip
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                MaterialTheme.shapes.medium
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SwapHoriz,
+                                        contentDescription = "Jurnal Kas & Pindah Saldo",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Jurnal Kas & Pindah Saldo",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (cashJournals.isEmpty()) {
+                                                "Klik kartu kas di atas untuk riwayat mutasi"
+                                            } else {
+                                                "${cashJournals.size} jurnal tercatat • Klik kartu kas untuk mutasi"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        journalInitialType = CashJournalType.BANK_TO_CASH
+                                        showJournalDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("finance_add_journal_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Jurnal Kas", fontSize = 12.sp)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        journalInitialType = CashJournalType.BANK_TO_CASH
+                                        showJournalDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .testTag("finance_quick_bank_to_cash")
+                                ) {
+                                    Text("Bank → Tunai", fontSize = 11.sp, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        journalInitialType = CashJournalType.CASH_TO_BANK
+                                        showJournalDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .testTag("finance_quick_cash_to_bank")
+                                ) {
+                                    Text("Tunai → Bank", fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -379,6 +504,20 @@ fun LedgerFinanceTab(
             }
         )
     }
+
+    if (showJournalDialog) {
+        CashJournalEntryDialog(
+            initialType = journalInitialType,
+            initialAccount = PaymentMethod.CASH,
+            currentCashBalance = summary.currentCashBalance,
+            currentBankBalance = summary.currentBankBalance,
+            onDismiss = { showJournalDialog = false },
+            onSave = { entry ->
+                onSaveCashJournal(entry)
+                showJournalDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -390,31 +529,47 @@ private fun CashBalanceBox(
     cashOut: Double,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accent: Color,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
+            .border(1.dp, accent.copy(alpha = 0.35f), MaterialTheme.shapes.medium)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Icon(
-                    imageVector = icon,
-                    contentDescription = title,
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Lihat mutasi $title",
                     tint = accent,
                     modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Text(
@@ -437,6 +592,11 @@ private fun CashBalanceBox(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Lihat mutasi",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                color = accent
             )
         }
     }
