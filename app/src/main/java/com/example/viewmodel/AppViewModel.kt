@@ -42,11 +42,14 @@ import com.example.domain.CommodityStockSummary
 import com.example.domain.FifoCalculator
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
+import com.example.domain.shouldTriggerSheetsSyncReminder
 import com.example.util.DeviceIdentityStore
 import com.example.util.DriveSyncConfig
 import com.example.util.DriveSyncPrefsStore
 import com.example.util.NetworkMonitor
 import com.example.util.PinSecurityHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -143,6 +146,9 @@ class AppViewModel(
     private val _driveSyncError = MutableStateFlow<String?>(null)
     val driveSyncError: StateFlow<String?> = _driveSyncError.asStateFlow()
 
+    val currentUserEmail: String
+        get() = Firebase.auth.currentUser?.email?.trim().orEmpty()
+
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnlineFlow
         .stateIn(
             scope = viewModelScope,
@@ -218,8 +224,8 @@ class AppViewModel(
                 role
             }
             else -> {
-                // New unregistered device: locked to Karyawan (Nota 30) automatically if Admin PIN is active
-                val initialRole = if (hasPin) DeviceRole.STAFF_NOTA_30 else DeviceRole.ADMIN
+                // New unregistered device: locked to Karyawan (Eceran, Nota 30 & 300) automatically if Admin PIN is active
+                val initialRole = if (hasPin) DeviceRole.STAFF_NOTA_30_300 else DeviceRole.ADMIN
                 deviceIdentityStore.setCachedRole(currentUserId, initialRole)
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, hasPin)
                 if (!hasAutoRegisteredDevice) {
@@ -507,6 +513,45 @@ class AppViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = 0
+        )
+
+    val totalTransactionCount: StateFlow<Int> = combine(
+        transactionsState,
+        salesState,
+        expensesState,
+        debtEntries,
+        cashJournalsState
+    ) { txState, saleState, expState, debts, journalState ->
+        val txCount = if (txState is UiState.Success) txState.data.size else 0
+        val saleCount = if (saleState is UiState.Success) saleState.data.size else 0
+        val expCount = if (expState is UiState.Success) expState.data.size else 0
+        val journalCount = if (journalState is UiState.Success) journalState.data.size else 0
+        txCount + saleCount + expCount + debts.size + journalCount
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = 0
+        )
+
+    val shouldShowSheetsSyncReminder: StateFlow<Boolean> = combine(
+        totalTransactionCount,
+        driveSyncConfig
+    ) { totalCount, syncCfg ->
+        shouldTriggerSheetsSyncReminder(
+            totalTransactionCount = totalCount,
+            isDriveConnected = syncCfg.isConnected,
+            lastSyncMillis = syncCfg.lastSyncMillis,
+            nowMillis = System.currentTimeMillis()
+        )
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = false
         )
 
     val savedSellers: StateFlow<List<String>> = combine(contacts, catalogFlow, transactionsState) { contactList, catalog, txState ->
@@ -984,6 +1029,38 @@ class AppViewModel(
         )
     }
 
+    suspend fun updateWeighingDraftByStaff(
+        originalDraft: WeighingDraft,
+        editedDraft: WeighingDraft
+    ): Result<WeighingDraft> {
+        val deviceName = deviceAccessState.value.currentDeviceName.ifBlank { defaultDeviceName }
+        return repository.updateWeighingDraftWithStaffEdit(
+            originalDraft = originalDraft,
+            editedDraft = editedDraft,
+            editedByDeviceName = deviceName,
+            isOnline = isOnline.value
+        )
+    }
+
+    fun approveEceranDraftToTransaction(
+        draft: WeighingDraft,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val previewTx = draft.toPreviewPurchaseTransaction()
+            val result = saveWeighingTransaction(
+                transaction = previewTx,
+                sourceDraftId = draft.id.ifBlank { null }
+            )
+            result.onSuccess {
+                _statusBanner.value = "Nota Eceran \"${draft.partyName}\" disetujui dan masuk Buku Besar."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menyetujui Nota Eceran: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
     fun deleteWeighingDraft(draftId: String, showBanner: Boolean = true) {
         viewModelScope.launch {
             val result = repository.deleteWeighingDraft(
@@ -992,9 +1069,9 @@ class AppViewModel(
             )
             if (showBanner) {
                 result.onSuccess {
-                    _statusBanner.value = "Draf timbangan 300 berhasil dihapus."
+                    _statusBanner.value = "Item antrean review karyawan berhasil dihapus."
                 }.onFailure { err ->
-                    _statusBanner.value = "Gagal menghapus draf: ${err.localizedMessage ?: "Coba lagi"}"
+                    _statusBanner.value = "Gagal menghapus item antrean: ${err.localizedMessage ?: "Coba lagi"}"
                 }
             }
         }
@@ -1039,15 +1116,24 @@ class AppViewModel(
 
     fun saveDebtEntry(
         entry: DebtLedgerEntry,
+        allocations: List<com.example.domain.PlannedNoteAllocation> = emptyList(),
         onComplete: () -> Unit = {}
     ) {
         viewModelScope.launch {
             val result = repository.saveDebtEntry(
                 entry = entry,
+                allocations = allocations,
                 isOnline = isOnline.value
             )
             result.onSuccess { saved ->
-                _statusBanner.value = "${saved.resolvedEntryType().shortLabel} untuk ${saved.contactName} tercatat (${saved.resolvedPaymentMethod().label})."
+                val linkedInfo = if (allocations.isNotEmpty()) {
+                    val paidCount = allocations.count { it.willBecomePaid }
+                    if (paidCount > 0) " • $paidCount nota lunas" else " • ${allocations.size} nota diperbarui"
+                } else {
+                    ""
+                }
+                _statusBanner.value = "${saved.resolvedEntryType().simplifiedActionLabel} untuk ${saved.contactName} tercatat (${saved.resolvedPaymentMethod().label}$linkedInfo)."
+                scheduleDriveAutoSyncIfEnabled()
                 onComplete()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal mencatat mutasi: ${err.localizedMessage ?: "Coba lagi"}"
@@ -1055,16 +1141,29 @@ class AppViewModel(
         }
     }
 
-    fun deleteDebtEntry(entryId: String) {
+    fun deleteDebtEntry(entry: DebtLedgerEntry) {
         viewModelScope.launch {
+            val txState = transactionsState.value
+            val saleState = salesState.value
+            val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
+            val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
+
             val result = repository.deleteDebtEntry(
-                entryId = entryId,
+                entry = entry,
+                purchases = purchases,
+                sales = sales,
                 isOnline = isOnline.value
             )
             result.onSuccess {
-                _statusBanner.value = "Catatan cicilan/kasbon berhasil dihapus."
+                val reverted = entry.parsedNoteAllocations().size
+                _statusBanner.value = if (reverted > 0) {
+                    "Mutasi dihapus & sisa $reverted nota terkait dikembalikan."
+                } else {
+                    "Mutasi berhasil dihapus."
+                }
+                scheduleDriveAutoSyncIfEnabled()
             }.onFailure { err ->
-                _statusBanner.value = "Gagal menghapus catatan: ${err.localizedMessage ?: "Coba lagi"}"
+                _statusBanner.value = "Gagal menghapus mutasi: ${err.localizedMessage ?: "Coba lagi"}"
             }
         }
     }
@@ -1089,8 +1188,8 @@ class AppViewModel(
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
-        if (!PinSecurityHelper.isValidPinFormat(newPin)) {
-            onError("PIN Admin harus terdiri dari 4 sampai 6 angka.")
+        if (!PinSecurityHelper.isValidNewAdminPinFormat(newPin)) {
+            onError("PIN Admin harus tepat 4 angka.")
             return
         }
         val profile = businessProfile.value
@@ -1123,7 +1222,6 @@ class AppViewModel(
             )
             pinResult.onSuccess {
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, true)
-                // Ensure the current device is explicitly recorded as ADMIN
                 val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
                 repository.upsertDeviceAccess(
                     deviceId = currentDeviceId,
@@ -1133,10 +1231,98 @@ class AppViewModel(
                     isOnline = isOnline.value
                 )
                 deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.ADMIN)
-                _statusBanner.value = "PIN Admin berhasil disimpan. Perangkat baru otomatis terkunci Mode Karyawan."
+                _statusBanner.value = "PIN Admin 4 angka berhasil disimpan."
                 onSuccess()
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Gagal menyimpan PIN Admin.")
+            }
+        }
+    }
+
+    /**
+     * Verifies the Admin PIN before allowing sensitive actions such as deleting history entries.
+     */
+    fun verifyAdminPinForAction(
+        enteredPin: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMillis) {
+            val remainingSec = ((pinLockoutUntilMillis - now) / 1000L).coerceAtLeast(1L)
+            onError("Terlalu banyak percobaan salah. Coba lagi dalam $remainingSec detik.")
+            return
+        }
+        val profile = businessProfile.value
+        if (!profile.hasAdminPin) {
+            onError("PIN Admin 4 angka belum diatur. Atur PIN terlebih dahulu.")
+            return
+        }
+        viewModelScope.launch {
+            val valid = withContext(Dispatchers.Default) {
+                PinSecurityHelper.verifyPin(
+                    pin = enteredPin,
+                    saltHex = profile.adminPinSalt,
+                    expectedHashHex = profile.adminPinHash
+                )
+            }
+            if (!valid) {
+                consecutiveFailedPinAttempts += 1
+                if (consecutiveFailedPinAttempts >= MAX_PIN_ATTEMPTS) {
+                    pinLockoutUntilMillis = System.currentTimeMillis() + PIN_COOLDOWN_MILLIS
+                    consecutiveFailedPinAttempts = 0
+                    onError("PIN salah 5 kali. Tunggu 30 detik sebelum mencoba lagi.")
+                } else {
+                    val left = MAX_PIN_ATTEMPTS - consecutiveFailedPinAttempts
+                    onError("PIN Admin salah. Sisa percobaan: $left")
+                }
+                return@launch
+            }
+            consecutiveFailedPinAttempts = 0
+            pinLockoutUntilMillis = 0L
+            onSuccess()
+        }
+    }
+
+    /**
+     * Resets the 4-digit Admin PIN after the active owner re-authenticates their Google account.
+     */
+    fun resetAdminPinAfterGoogleReAuth(
+        verifiedGoogleEmail: String,
+        newPin: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val activeEmail = currentUserEmail
+        if (activeEmail.isBlank() || !verifiedGoogleEmail.trim().equals(activeEmail, ignoreCase = true)) {
+            onError("Akun Google yang dipilih tidak cocok dengan akun pemilik aktif ($activeEmail).")
+            return
+        }
+        if (!PinSecurityHelper.isValidNewAdminPinFormat(newPin)) {
+            onError("PIN Admin baru harus tepat 4 angka.")
+            return
+        }
+        val profile = businessProfile.value
+        viewModelScope.launch {
+            val (salt, hash) = withContext(Dispatchers.Default) {
+                val generatedSalt = PinSecurityHelper.generateSaltHex()
+                val computedHash = PinSecurityHelper.hashPin(newPin, generatedSalt)
+                generatedSalt to computedHash
+            }
+            val pinResult = repository.saveAdminPin(
+                adminPinHash = hash,
+                adminPinSalt = salt,
+                existingProfile = profile,
+                isOnline = isOnline.value
+            )
+            pinResult.onSuccess {
+                consecutiveFailedPinAttempts = 0
+                pinLockoutUntilMillis = 0L
+                deviceIdentityStore.setCachedPinEnabled(currentUserId, true)
+                _statusBanner.value = "PIN Admin 4 angka berhasil disetel ulang."
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal menyetel ulang PIN Admin.")
             }
         }
     }

@@ -65,10 +65,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import com.example.BuildConfig
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
 import com.example.domain.Formatters
+import com.example.ui.components.ForgotAdminPinResetDialog
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.PlayUpdateCheckDialog
+import com.example.ui.components.PlayUpdateStatusBanner
+import com.example.ui.components.PlayUpdateUiState
 import com.example.ui.components.SetAdminPinDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.rememberPlayInAppUpdateController
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
@@ -79,15 +93,19 @@ fun DeviceAccessScreen(
     appViewModel: AppViewModel,
     onNavigateBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
     val accessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
     val devices by appViewModel.registeredDevices.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
+    val playUpdateController = rememberPlayInAppUpdateController()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var showPinDialog by remember { mutableStateOf(false) }
+    var showForgotPinDialog by remember { mutableStateOf(false) }
+    var showUpdateCheckDialog by remember { mutableStateOf(false) }
     var pendingLockCurrentRole by remember { mutableStateOf<DeviceRole?>(null) }
     var pendingRenameDevice by remember { mutableStateOf<DeviceAccess?>(null) }
     var pendingDeleteDevice by remember { mutableStateOf<DeviceAccess?>(null) }
@@ -108,7 +126,7 @@ fun DeviceAccessScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -150,7 +168,7 @@ fun DeviceAccessScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
@@ -201,9 +219,9 @@ fun DeviceAccessScreen(
                                     )
                                     Text(
                                         text = if (hasPin) {
-                                            "Perangkat baru yang login akun Google ini otomatis terkunci Mode Karyawan (Nota 30)."
+                                            "Perangkat baru yang login akun Google ini otomatis terkunci Mode Karyawan (Eceran, Nota 30 & 300)."
                                         } else {
-                                            "Buat PIN Admin dulu agar HP karyawan bisa dikunci khusus Nota Timbang 30."
+                                            "Buat PIN Admin dulu agar HP/tablet karyawan bisa dikunci khusus Eceran, Nota 30 & Nota 300."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -238,6 +256,107 @@ fun DeviceAccessScreen(
                     }
                 }
 
+                // Pembaruan Aplikasi (Google Play Store) Card
+                item {
+                    val updateState = playUpdateController.state
+                    val isHighlight = updateState is PlayUpdateUiState.Downloaded ||
+                        updateState is PlayUpdateUiState.UpdateAvailable
+                    val updateAccent = if (isHighlight) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = if (isHighlight) updateAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+                                shape = MaterialTheme.shapes.large
+                            )
+                            .testTag("device_app_update_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = updateAccent.copy(alpha = 0.18f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.SystemUpdate,
+                                            contentDescription = "Pembaruan Google Play",
+                                            tint = updateAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Pembaruan Aplikasi (Google Play)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Versi terpasang: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            PlayUpdateStatusBanner(
+                                state = updateState,
+                                onCompleteUpdate = { playUpdateController.completeFlexibleUpdate() }
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        showUpdateCheckDialog = true
+                                        playUpdateController.checkForUpdateAndPrompt()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("device_check_update_button")
+                                ) {
+                                    Text(
+                                        text = "Cek Pembaruan",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { playUpdateController.openPlayStore() },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("device_open_play_store_button")
+                                ) {
+                                    Text(
+                                        text = "Play Store",
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Quick Lock Current Device Card
                 item {
                     Surface(
@@ -257,7 +376,7 @@ fun DeviceAccessScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Pilih tingkat akses Karyawan: khusus Nota Timbang 30 saja, atau Nota 30 ditambah Timbang 300 (catat draf timbangan tanpa harga & potongan lanjutan, diselesaikan oleh Admin).",
+                                text = "Mode Karyawan hanya mengakses Nota Eceran, Draf Nota 30, dan Draf Nota 300. Seluruh input masuk antrean Review Karyawan untuk diperiksa 1-per-1 oleh Admin.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -283,54 +402,27 @@ fun DeviceAccessScreen(
                                     )
                                 }
                             } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                OutlinedButton(
+                                    onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30_300 },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("lock_current_device_nota30_300_button")
                                 ) {
-                                    OutlinedButton(
-                                        onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30 },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("lock_current_device_nota30_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Nota 30 Saja",
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30_300 },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("lock_current_device_nota30_300_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Nota 30 + 300",
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Kunci ke Mode Karyawan (Eceran, Nota 30 & 300)",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -459,17 +551,44 @@ fun DeviceAccessScreen(
                     onSuccess = onSuccess,
                     onError = onError
                 )
+            },
+            onForgotPinClick = if (accessState.hasAdminPin) {
+                {
+                    showPinDialog = false
+                    showForgotPinDialog = true
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    if (showForgotPinDialog) {
+        ForgotAdminPinResetDialog(
+            appViewModel = appViewModel,
+            onDismiss = { showForgotPinDialog = false },
+            onResetSuccess = { showForgotPinDialog = false }
+        )
+    }
+
+    if (showUpdateCheckDialog) {
+        PlayUpdateCheckDialog(
+            state = playUpdateController.state,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            onCheckNow = { playUpdateController.checkForUpdateAndPrompt() },
+            onCompleteUpdate = { playUpdateController.completeFlexibleUpdate() },
+            onOpenPlayStore = { playUpdateController.openPlayStore() },
+            onDismiss = {
+                showUpdateCheckDialog = false
+                playUpdateController.resetStatus()
             }
         )
     }
 
     val targetLockRole = pendingLockCurrentRole
     if (targetLockRole != null) {
-        val roleDesc = if (targetLockRole == DeviceRole.STAFF_NOTA_30_300) {
-            "Perangkat ini akan langsung berpindah ke Mode Karyawan (Nota 30 + Draf Timbang 300 & Riwayat Hari Ini tanpa hapus/edit). Draf Timbang 300 hanya berisi timbangan & potongan karung, sedangkan potongan lanjutan dan harga diisi Admin."
-        } else {
-            "Perangkat ini akan langsung berpindah ke Mode Karyawan (khusus Nota Timbang 30 & Riwayat Hari Ini tanpa hapus). Anda bisa membuka kembali Mode Admin kapan saja dengan PIN Admin atau dari HP Admin lain."
-        }
+        val roleDesc = "Perangkat ini akan langsung berpindah ke Mode Karyawan (Nota Eceran, Draf Nota 30, Draf Nota 300 & Riwayat Hari Ini). Seluruh input akan masuk antrean Review Karyawan di Admin. Anda bisa membuka kembali Mode Admin kapan saja dengan PIN Admin."
         AlertDialog(
             onDismissRequest = { pendingLockCurrentRole = null },
             icon = {
@@ -479,7 +598,7 @@ fun DeviceAccessScreen(
                     tint = MaterialTheme.colorScheme.secondary
                 )
             },
-            title = { Text("Kunci ke ${targetLockRole.shortLabel}?") },
+            title = { Text("Kunci ke Mode Karyawan?") },
             text = { Text(roleDesc) },
             confirmButton = {
                 Button(
@@ -671,13 +790,13 @@ private fun DeviceAccessCard(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilterChip(
                         selected = role == DeviceRole.ADMIN,
                         onClick = { if (role != DeviceRole.ADMIN) onToggleRole(DeviceRole.ADMIN) },
-                        label = { Text("Admin", fontSize = 11.sp, maxLines = 1) },
+                        label = { Text("Admin (Penuh)", fontSize = 12.sp, maxLines = 1) },
                         leadingIcon = if (role == DeviceRole.ADMIN) {
                             {
                                 Icon(
@@ -692,25 +811,23 @@ private fun DeviceAccessCard(
                             .testTag("role_chip_admin_${device.deviceId}")
                     )
                     FilterChip(
-                        selected = role == DeviceRole.STAFF_NOTA_30,
+                        selected = role.isStaff,
                         enabled = hasAdminPin || !isCurrentDevice,
                         onClick = {
-                            if (role != DeviceRole.STAFF_NOTA_30) onToggleRole(DeviceRole.STAFF_NOTA_30)
+                            if (!role.isStaff) onToggleRole(DeviceRole.STAFF_NOTA_30_300)
                         },
-                        label = { Text("Nota 30", fontSize = 11.sp, maxLines = 1) },
+                        label = { Text("Karyawan", fontSize = 12.sp, maxLines = 1) },
+                        leadingIcon = if (role.isStaff) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else null,
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("role_chip_nota30_${device.deviceId}")
-                    )
-                    FilterChip(
-                        selected = role == DeviceRole.STAFF_NOTA_30_300,
-                        enabled = hasAdminPin || !isCurrentDevice,
-                        onClick = {
-                            if (role != DeviceRole.STAFF_NOTA_30_300) onToggleRole(DeviceRole.STAFF_NOTA_30_300)
-                        },
-                        label = { Text("30 + 300", fontSize = 11.sp, maxLines = 1) },
-                        modifier = Modifier
-                            .weight(1.1f)
                             .testTag("role_chip_nota30_300_${device.deviceId}")
                     )
                 }
@@ -757,21 +874,11 @@ private fun RenameDeviceDialog(
     onSave: (String) -> Unit
 ) {
     var name by remember(currentName) { mutableStateOf(currentName) }
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Ubah Nama Perangkat") },
-        text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it.take(80) },
-                label = { Text("Label Perangkat (mis. HP Timbangan 1)") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("rename_device_input")
-            )
-        },
-        confirmButton = {
+        title = "Ubah Nama Perangkat",
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
             Button(
                 enabled = name.trim().isNotEmpty(),
                 onClick = { onSave(name.trim()) },
@@ -779,9 +886,18 @@ private fun RenameDeviceDialog(
             ) {
                 Text("Simpan", fontWeight = FontWeight.Bold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(80) },
+            label = { Text("Label Perangkat (mis. HP Timbangan 1)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("rename_device_input")
+        )
+    }
 }

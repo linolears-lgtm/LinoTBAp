@@ -72,22 +72,29 @@ class FirestoreBackupRestorer(
                 val cleanUrl = profile.appsScriptUrl.trim().take(300)
                 val cleanCash = profile.initialCashBalance.coerceAtLeast(0.0)
                 val cleanBank = profile.initialBankBalance.coerceAtLeast(0.0)
+                val cleanUpdateCode = profile.latestAppVersionCode.coerceIn(0L, 1_000_000L)
+                val cleanUpdateName = profile.latestAppVersionName.trim().take(30)
+                val rawUpdateUrl = profile.appUpdateUrl.trim().take(400)
+                val cleanUpdateUrl = if (rawUpdateUrl.startsWith("https://")) rawUpdateUrl else ""
+                val cleanUpdateNotes = profile.appUpdateNotes.trim().take(400)
 
                 if (existingIds.profileExists) {
-                    ops.add(
-                        BatchOp.UpdateOp(
-                            userDoc,
-                            mapOf(
-                                "businessName" to cleanName,
-                                "businessAddress" to cleanAddress,
-                                "businessPhone" to cleanPhone,
-                                "appsScriptUrl" to cleanUrl,
-                                "initialCashBalance" to cleanCash,
-                                "initialBankBalance" to cleanBank,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
+                    val updateMap = mutableMapOf<String, Any>(
+                        "businessName" to cleanName,
+                        "businessAddress" to cleanAddress,
+                        "businessPhone" to cleanPhone,
+                        "appsScriptUrl" to cleanUrl,
+                        "initialCashBalance" to cleanCash,
+                        "initialBankBalance" to cleanBank,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (cleanUpdateCode > 0L || cleanUpdateUrl.isNotEmpty()) {
+                        updateMap["latestAppVersionCode"] = cleanUpdateCode
+                        updateMap["latestAppVersionName"] = cleanUpdateName
+                        updateMap["appUpdateUrl"] = cleanUpdateUrl
+                        updateMap["appUpdateNotes"] = cleanUpdateNotes
+                    }
+                    ops.add(BatchOp.UpdateOp(userDoc, updateMap))
                 } else {
                     ops.add(
                         BatchOp.SetOp(
@@ -100,6 +107,10 @@ class FirestoreBackupRestorer(
                                 "appsScriptUrl" to cleanUrl,
                                 "initialCashBalance" to cleanCash,
                                 "initialBankBalance" to cleanBank,
+                                "latestAppVersionCode" to cleanUpdateCode,
+                                "latestAppVersionName" to cleanUpdateName,
+                                "appUpdateUrl" to cleanUpdateUrl,
+                                "appUpdateNotes" to cleanUpdateNotes,
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -235,7 +246,7 @@ class FirestoreBackupRestorer(
                     } else {
                         cleanWeights.indices.map { it.toLong() }
                     }
-                    val cap = if (tx.gridCapacity in setOf(10L, 30L, 300L)) tx.gridCapacity else 300L
+                    val cap = if (tx.gridCapacity in setOf(1L, 10L, 30L, 300L)) tx.gridCapacity else 300L
                     val docId = sanitizeDocId(tx.id, "restored_tx_${tx.transactionDateMillis}_$idx")
                     val ref = txCol.document(docId)
                     val common = mapOf(
@@ -258,6 +269,7 @@ class FirestoreBackupRestorer(
                         "cashPaid" to tx.cashPaid.coerceAtLeast(0.0),
                         "bankPaid" to tx.bankPaid.coerceAtLeast(0.0),
                         "unpaidAmount" to tx.unpaidAmount.coerceAtLeast(0.0),
+                        "settledAmount" to tx.settledAmount.coerceAtLeast(0.0),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     if (docId in existingIds.transactionIds) {
@@ -307,6 +319,7 @@ class FirestoreBackupRestorer(
                         "cashReceived" to sale.cashReceived.coerceAtLeast(0.0),
                         "bankReceived" to sale.bankReceived.coerceAtLeast(0.0),
                         "unpaidAmount" to sale.unpaidAmount.coerceAtLeast(0.0),
+                        "settledAmount" to sale.settledAmount.coerceAtLeast(0.0),
                         "weights" to cleanWeights,
                         "weightCellIndices" to cleanIndices,
                         "grossWeightKg" to sale.grossWeightKg.coerceAtLeast(0.0),
@@ -351,6 +364,7 @@ class FirestoreBackupRestorer(
                         "amount" to item.amount,
                         "entryDateMillis" to item.entryDateMillis.coerceAtLeast(0L),
                         "note" to item.note.trim().take(160),
+                        "noteAllocations" to item.noteAllocations.take(50).map { it.take(160) },
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     if (docId in existingIds.debtEntryIds) {
@@ -385,34 +399,52 @@ class FirestoreBackupRestorer(
                     }
                     val docId = sanitizeDocId(item.id, "restored_draft_${item.weighingDateMillis}_$idx")
                     val ref = draftCol.document(docId)
-                    val updateFields = mapOf(
-                        "weighingDateMillis" to item.weighingDateMillis.coerceAtLeast(0L),
-                        "partyName" to party,
-                        "commodityName" to commodity,
-                        "note" to item.note.trim().take(160),
-                        "weights" to cleanWeights,
-                        "weightCellIndices" to cleanIndices,
-                        "grossWeightKg" to item.grossWeightKg.coerceAtLeast(0.0),
-                        "sackCount" to item.sackCount.coerceIn(0L, 600L),
-                        "sackTarePerSackKg" to item.sackTarePerSackKg.coerceIn(0.0, 50.0),
-                        "autoSackDeductionKg" to item.autoSackDeductionKg.coerceAtLeast(0.0),
-                        "netAfterSackKg" to item.netAfterSackKg.coerceAtLeast(0.0),
-                        "createdByDeviceName" to item.createdByDeviceName.trim().take(80),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (docId in existingIds.draftIds) {
-                        ops.add(BatchOp.UpdateOp(ref, updateFields))
-                    } else {
-                        ops.add(
-                            BatchOp.SetOp(
-                                ref,
-                                updateFields + mapOf(
-                                    "userId" to uid,
-                                    "createdByDeviceId" to item.createdByDeviceId.trim().take(128),
-                                    "createdAt" to FieldValue.serverTimestamp()
-                                )
-                            )
+                    if (docId !in existingIds.draftIds) {
+                        val kind = com.example.data.model.StaffDraftKind.fromRaw(item.draftKind)
+                        val restoredWeights = if (kind == com.example.data.model.StaffDraftKind.ECERAN) {
+                            cleanWeights.take(1)
+                        } else if (kind == com.example.data.model.StaffDraftKind.NOTA_30) {
+                            cleanWeights.take(30)
+                        } else {
+                            cleanWeights
+                        }
+                        val restoredIndices = cleanIndices.take(restoredWeights.size)
+                        val createMap = linkedMapOf<String, Any>(
+                            "userId" to uid,
+                            "draftKind" to kind.name,
+                            "gridCapacity" to kind.defaultGridCapacity,
+                            "weighingDateMillis" to item.weighingDateMillis.coerceAtLeast(0L),
+                            "partyName" to party,
+                            "commodityName" to commodity,
+                            "note" to item.note.trim().take(160),
+                            "weights" to restoredWeights,
+                            "weightCellIndices" to restoredIndices,
+                            "grossWeightKg" to item.grossWeightKg.coerceAtLeast(0.0),
+                            "sackCount" to item.sackCount.coerceIn(0L, 600L),
+                            "sackTarePerSackKg" to item.sackTarePerSackKg.coerceIn(0.0, 50.0),
+                            "autoSackDeductionKg" to item.autoSackDeductionKg.coerceAtLeast(0.0),
+                            "netAfterSackKg" to item.netAfterSackKg.coerceAtLeast(0.0),
+                            "createdByDeviceId" to item.createdByDeviceId.trim().take(128),
+                            "createdByDeviceName" to item.createdByDeviceName.trim().take(80),
+                            "staffEditCount" to 0L,
+                            "editedAtMillis" to 0L,
+                            "editedByDeviceName" to "",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (kind == com.example.data.model.StaffDraftKind.ECERAN) {
+                            createMap["deductionType"] = DeductionType.fromRaw(item.deductionType).name
+                            createMap["deductionValue"] = item.deductionValue.coerceAtLeast(0.0)
+                            createMap["deductionKg"] = item.deductionKg.coerceAtLeast(0.0)
+                            createMap["netWeightKg"] = item.netWeightKg.coerceAtLeast(0.0)
+                            createMap["pricePerKg"] = item.pricePerKg.coerceAtLeast(0.0)
+                            createMap["totalPrice"] = item.totalPrice.coerceAtLeast(0.0)
+                            createMap["cashPaid"] = item.cashPaid.coerceAtLeast(0.0)
+                            createMap["bankPaid"] = item.bankPaid.coerceAtLeast(0.0)
+                            createMap["unpaidAmount"] = item.unpaidAmount.coerceAtLeast(0.0)
+                            createMap["settledAmount"] = item.settledAmount.coerceAtLeast(0.0)
+                        }
+                        ops.add(BatchOp.SetOp(ref, createMap))
                     }
                 }
             }

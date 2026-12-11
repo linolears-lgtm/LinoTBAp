@@ -52,22 +52,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ContactType
 import com.example.data.model.CustomerContact
-import com.example.data.model.DebtEntryType
+import com.example.data.model.DebtActionMode
+import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.UiState
 import com.example.domain.Formatters
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
+import com.example.domain.ReceiptDataBuilder
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.customers.CustomerDetailDialog
+import com.example.ui.components.AdminPinDeleteConfirmDialog
 import com.example.ui.screens.customers.CustomerDetailPane
 import com.example.ui.screens.customers.DebtMovementDialog
+import com.example.ui.screens.customers.FinancialMutationReceiptDialog
 import com.example.ui.screens.customers.PartyHighlightMode
 import com.example.ui.screens.customers.PartySummaryCard
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
@@ -127,8 +135,13 @@ fun DebtListScreen(
 
     var previewPurchaseDetail by remember { mutableStateOf<SyncedTransaction?>(null) }
     var previewSaleDetail by remember { mutableStateOf<SyncedSale?>(null) }
+    var previewDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
+    var pendingDeletePurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
+    var pendingDeleteSale by remember { mutableStateOf<SyncedSale?>(null) }
+    var pendingDeleteDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
     var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingPrintSale by remember { mutableStateOf<SyncedSale?>(null) }
+    var pendingPrintDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
 
     val isReceivableMode = selectedTab == 0
     val idLocale = remember { Locale("id", "ID") }
@@ -171,7 +184,7 @@ fun DebtListScreen(
         (salesState as? UiState.Success)?.data.orEmpty()
     }
 
-    val accent = if (isReceivableMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+    val accent = if (isReceivableMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
     val totalAmount = if (isReceivableMode) {
         financialSummary.totalReceivableFromBuyers
     } else {
@@ -179,7 +192,7 @@ fun DebtListScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -242,7 +255,7 @@ fun DebtListScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             if (adaptive.useListDetail) {
@@ -342,7 +355,8 @@ fun DebtListScreen(
                                 onOpenDebtMovement = { movementTargetParty = paneParty },
                                 onOpenPurchaseDetail = { tx -> previewPurchaseDetail = tx },
                                 onOpenSaleDetail = { sale -> previewSaleDetail = sale },
-                                onDeleteDebtEntry = { entry -> appViewModel.deleteDebtEntry(entry.id) }
+                                onOpenDebtEntryDetail = { entry -> previewDebtEntry = entry },
+                                onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry }
                             )
                         } else {
                             EmptyDetailPanePlaceholder(
@@ -448,7 +462,8 @@ fun DebtListScreen(
             onOpenDebtMovement = { movementTargetParty = modalParty },
             onOpenPurchaseDetail = { tx -> previewPurchaseDetail = tx },
             onOpenSaleDetail = { sale -> previewSaleDetail = sale },
-            onDeleteDebtEntry = { entry -> appViewModel.deleteDebtEntry(entry.id) }
+            onOpenDebtEntryDetail = { entry -> previewDebtEntry = entry },
+            onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry }
         )
     }
 
@@ -456,14 +471,12 @@ fun DebtListScreen(
     if (moveTarget != null) {
         DebtMovementDialog(
             party = moveTarget,
-            defaultEntryType = if (isReceivableMode) {
-                DebtEntryType.RECEIVE_RECEIVABLE
-            } else {
-                DebtEntryType.PAY_PAYABLE
-            },
+            allPurchases = allPurchases.map { it.transaction },
+            allSales = allSales.map { it.sale },
+            defaultActionMode = if (isReceivableMode) DebtActionMode.TERIMA else DebtActionMode.BAYAR,
             onDismiss = { movementTargetParty = null },
-            onSave = { entry ->
-                appViewModel.saveDebtEntry(entry) {
+            onSave = { entry, allocations ->
+                appViewModel.saveDebtEntry(entry, allocations) {
                     movementTargetParty = null
                 }
             }
@@ -498,19 +511,34 @@ fun DebtListScreen(
 
     val detailPurchase = previewPurchaseDetail
     if (detailPurchase != null) {
+        val purchaseHistory = remember(detailPurchase.transaction, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(detailPurchase.transaction, debtEntries)
+        }
+        val purchaseBalance = remember(detailPurchase.transaction.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                detailPurchase.transaction.sellerName,
+                partySummaries
+            )
+        }
         TransactionDetailDialog(
             item = detailPurchase,
             profile = businessProfile,
+            paymentHistory = purchaseHistory,
+            partyNetBalance = purchaseBalance,
             onDismiss = { previewPurchaseDetail = null },
             onPrintNota = { pendingPrintPurchase = detailPurchase },
             onSharePng = {
-                ReceiptExporter.shareReceiptPngToWhatsApp(context, detailPurchase.transaction, businessProfile)
-            },
-            onShareText = {
-                ReceiptExporter.shareTextToWhatsApp(context, detailPurchase.transaction, businessProfile)
+                ReceiptExporter.shareReceiptPngToWhatsApp(
+                    context = context,
+                    transaction = detailPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = purchaseHistory,
+                    partyNetBalance = purchaseBalance
+                )
             },
             onDeleteClick = {
-                appViewModel.deleteTransaction(detailPurchase.transaction.id)
+                pendingDeletePurchase = detailPurchase
                 previewPurchaseDetail = null
             }
         )
@@ -518,26 +546,141 @@ fun DebtListScreen(
 
     val detailSale = previewSaleDetail
     if (detailSale != null) {
+        val saleHistory = remember(detailSale.sale, debtEntries) {
+            ReceiptDataBuilder.buildSalePaymentHistory(detailSale.sale, debtEntries)
+        }
+        val saleBalance = remember(detailSale.sale.buyerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.BUYER,
+                detailSale.sale.buyerName,
+                partySummaries
+            )
+        }
         SaleDetailDialog(
             item = detailSale,
+            paymentHistory = saleHistory,
+            partyNetBalance = saleBalance,
             onDismiss = { previewSaleDetail = null },
             onPrintNota = { pendingPrintSale = detailSale },
             onDeleteClick = {
-                appViewModel.deleteSale(detailSale.sale.id)
+                pendingDeleteSale = detailSale
                 previewSaleDetail = null
+            }
+        )
+    }
+
+    val detailDebt = previewDebtEntry
+    if (detailDebt != null) {
+        val linkedNotes = remember(detailDebt, allPurchases, allSales) {
+            ReceiptDataBuilder.buildLinkedNoteSummaries(
+                entry = detailDebt,
+                purchases = allPurchases.map { it.transaction },
+                sales = allSales.map { it.sale }
+            )
+        }
+        val entryPartyBalance = remember(detailDebt, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                detailDebt.resolvedContactType(),
+                detailDebt.contactName,
+                partySummaries
+            )
+        }
+        FinancialMutationReceiptDialog(
+            entry = detailDebt,
+            profile = businessProfile,
+            linkedNotes = linkedNotes,
+            partyNetBalance = entryPartyBalance,
+            onDismiss = { previewDebtEntry = null },
+            onPrintReceipt = { pendingPrintDebtEntry = detailDebt },
+            onSharePng = {
+                ReceiptExporter.shareFinancialReceiptPngToWhatsApp(
+                    context = context,
+                    entry = detailDebt,
+                    profile = businessProfile,
+                    linkedNotes = linkedNotes,
+                    partyNetBalance = entryPartyBalance
+                )
+            },
+            onDeleteEntry = {
+                pendingDeleteDebtEntry = detailDebt
+                previewDebtEntry = null
+            }
+        )
+    }
+
+    val delPurchase = pendingDeletePurchase
+    if (delPurchase != null) {
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Nota Pembelian?",
+            itemDescription = "${delPurchase.transaction.sellerName} • ${delPurchase.transaction.commodityName} (${Formatters.formatRupiah(delPurchase.transaction.totalPrice)})",
+            onDismiss = { pendingDeletePurchase = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteTransaction(delPurchase.transaction.id)
+                pendingDeletePurchase = null
+            }
+        )
+    }
+
+    val delSale = pendingDeleteSale
+    if (delSale != null) {
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Nota Penjualan?",
+            itemDescription = "${delSale.sale.buyerName} • ${delSale.sale.commodityName} (${Formatters.formatRupiah(delSale.sale.totalRevenue)})",
+            onDismiss = { pendingDeleteSale = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteSale(delSale.sale.id)
+                pendingDeleteSale = null
+            }
+        )
+    }
+
+    val delDebt = pendingDeleteDebtEntry
+    if (delDebt != null) {
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Mutasi Utang / Simpanan?",
+            itemDescription = "${delDebt.contactName} • ${Formatters.formatRupiah(delDebt.amount)} (${delDebt.note.ifBlank { delDebt.resolvedEntryType().name }})",
+            onDismiss = { pendingDeleteDebtEntry = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteDebtEntry(delDebt)
+                pendingDeleteDebtEntry = null
             }
         )
     }
 
     val printPurchase = pendingPrintPurchase
     if (printPurchase != null) {
+        val printHistory = remember(printPurchase.transaction, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(printPurchase.transaction, debtEntries)
+        }
+        val printBalance = remember(printPurchase.transaction.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                printPurchase.transaction.sellerName,
+                partySummaries
+            )
+        }
         PrintReceiptOptionsDialog(
             title = "Print Ulang Nota Timbang",
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportPurchaseImageToSystem(context, printPurchase.transaction, businessProfile)
+                ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                    context = context,
+                    transaction = printPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = printHistory,
+                    partyNetBalance = printBalance
+                )
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printPurchaseViaAndroidService(context, printPurchase.transaction, businessProfile)
+                ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                    context = context,
+                    transaction = printPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = printHistory,
+                    partyNetBalance = printBalance
+                )
             },
             onDismiss = { pendingPrintPurchase = null }
         )
@@ -545,15 +688,77 @@ fun DebtListScreen(
 
     val printSale = pendingPrintSale
     if (printSale != null) {
+        val printSaleHistory = remember(printSale.sale, debtEntries) {
+            ReceiptDataBuilder.buildSalePaymentHistory(printSale.sale, debtEntries)
+        }
+        val printSaleBalance = remember(printSale.sale.buyerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.BUYER,
+                printSale.sale.buyerName,
+                partySummaries
+            )
+        }
         PrintReceiptOptionsDialog(
             title = "Print Ulang Nota Penjualan",
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportSaleImageToSystem(context, printSale.sale, businessProfile)
+                ThermalReceiptPrinter.exportSaleImageToSystem(
+                    context = context,
+                    sale = printSale.sale,
+                    profile = businessProfile,
+                    paymentHistory = printSaleHistory,
+                    partyNetBalance = printSaleBalance
+                )
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printSaleViaAndroidService(context, printSale.sale, businessProfile)
+                ThermalReceiptPrinter.printSaleViaAndroidService(
+                    context = context,
+                    sale = printSale.sale,
+                    profile = businessProfile,
+                    paymentHistory = printSaleHistory,
+                    partyNetBalance = printSaleBalance
+                )
             },
             onDismiss = { pendingPrintSale = null }
+        )
+    }
+
+    val printDebt = pendingPrintDebtEntry
+    if (printDebt != null) {
+        val linkedNotes = remember(printDebt, allPurchases, allSales) {
+            ReceiptDataBuilder.buildLinkedNoteSummaries(
+                entry = printDebt,
+                purchases = allPurchases.map { it.transaction },
+                sales = allSales.map { it.sale }
+            )
+        }
+        val entryPartyBalance = remember(printDebt, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                printDebt.resolvedContactType(),
+                printDebt.contactName,
+                partySummaries
+            )
+        }
+        PrintReceiptOptionsDialog(
+            title = "Print Bukti Bayar / Terima",
+            onExportToRawBtApp = {
+                ThermalReceiptPrinter.exportFinancialReceiptToSystem(
+                    context = context,
+                    entry = printDebt,
+                    profile = businessProfile,
+                    linkedNotes = linkedNotes,
+                    partyNetBalance = entryPartyBalance
+                )
+            },
+            onPrintViaSystemService = {
+                ThermalReceiptPrinter.printFinancialReceiptViaAndroidService(
+                    context = context,
+                    entry = printDebt,
+                    profile = businessProfile,
+                    linkedNotes = linkedNotes,
+                    partyNetBalance = entryPartyBalance
+                )
+            },
+            onDismiss = { pendingPrintDebtEntry = null }
         )
     }
 }
@@ -565,12 +770,16 @@ private fun DebtHeroSummaryCard(
     totalAmount: Double,
     activeCount: Int
 ) {
+    val cs = MaterialTheme.colorScheme
+    val containerColor = if (isReceivableMode) cs.primaryContainer else cs.errorContainer
+    val contentColor = if (isReceivableMode) cs.onPrimaryContainer else cs.onErrorContainer
+    val prefix = if (isReceivableMode) "+" else "−"
     Surface(
         shape = MaterialTheme.shapes.large,
-        color = accent.copy(alpha = 0.13f),
+        color = containerColor,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, accent.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+            .border(1.5.dp, accent.copy(alpha = 0.78f), MaterialTheme.shapes.large)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -578,22 +787,22 @@ private fun DebtHeroSummaryCard(
         ) {
             Text(
                 text = if (isReceivableMode) {
-                    "TOTAL PIUTANG AKTIF (PIUTANG KITA DI ORANG)"
+                    "TOTAL PIUTANG AKTIF (+) • ORANG UTANG KE KITA"
                 } else {
-                    "TOTAL UTANG AKTIF (UTANG KITA KE ORANG)"
+                    "TOTAL UTANG AKTIF (−) • KITA UTANG KE ORANG"
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = accent
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = contentColor.copy(alpha = 0.9f)
             )
             Text(
-                text = Formatters.formatRupiah(totalAmount),
-                style = TabularNumericStyle.copy(fontSize = 22.sp),
-                color = accent
+                text = if (totalAmount > 0.5) "$prefix${Formatters.formatRupiah(totalAmount)}" else "Rp 0.00",
+                style = TabularNumericStyle.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                color = contentColor
             )
             Text(
                 text = "Menampilkan $activeCount nasabah/buyer aktif",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = contentColor.copy(alpha = 0.8f)
             )
         }
     }
@@ -622,6 +831,7 @@ private fun DebtSearchAndSortHeader(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
+                .bringIntoViewOnFocus()
                 .testTag("debt_list_search_input")
         )
 

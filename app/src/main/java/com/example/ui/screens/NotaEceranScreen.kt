@@ -1,0 +1,1430 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ContactType
+import com.example.data.model.DeductionType
+import com.example.domain.Formatters
+import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PaymentFlowSelection
+import com.example.domain.ReceiptDataBuilder
+import com.example.domain.ThousandRoundingMode
+import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.EditableComboBox
+import com.example.ui.components.PartyBalanceNotaBanner
+import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.nota.SaveDraftSuccessDialog
+import com.example.ui.screens.nota.SaveSuccessDialog
+import com.example.ui.theme.LocalAdaptiveLayout
+import com.example.ui.theme.TabularNumericStyle
+import com.example.util.AppPreferencesStore
+import com.example.util.ReceiptExporter
+import com.example.util.ThermalReceiptPrinter
+import com.example.viewmodel.AppViewModel
+import com.example.viewmodel.NotaViewModel
+import java.util.Calendar
+import kotlin.math.abs
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun NotaEceranScreen(
+    appViewModel: AppViewModel,
+    notaViewModel: NotaViewModel,
+    onNavigateBack: () -> Unit,
+    isStaffLockedMode: Boolean = false,
+    staffModeSwitcher: (@Composable () -> Unit)? = null,
+    onOpenStaffTodayHistory: (() -> Unit)? = null,
+    onRequestAdminUnlock: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val adaptive = LocalAdaptiveLayout.current
+    val appPrefs = remember(context) { AppPreferencesStore(context) }
+
+    val state by notaViewModel.uiState.collectAsStateWithLifecycle()
+    val savedSellers by appViewModel.savedSellers.collectAsStateWithLifecycle()
+    val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
+    val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
+    val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+
+    val matchedSellerSummary = remember(partySummaries, state.sellerName, isStaffLockedMode) {
+        if (isStaffLockedMode || state.sellerName.isBlank()) {
+            null
+        } else {
+            val targetKey = PartyBalanceCalculator.partyKey(ContactType.SUPPLIER, state.sellerName)
+            partySummaries.firstOrNull { it.key == targetKey }
+        }
+    }
+    val sellerAvailableOffset = (matchedSellerSummary?.netBalance ?: 0.0).coerceAtLeast(0.0)
+
+    LaunchedEffect(Unit) {
+        notaViewModel.syncPreferredRoundingMode(appPrefs.getPreferredRoundingMode())
+    }
+    LaunchedEffect(commodityConfigs) {
+        notaViewModel.syncCommodityConfigs(commodityConfigs)
+    }
+
+    val useSplitPane = adaptive.useSplitPane
+    val scrollState = rememberScrollState()
+    val rightPaneScrollState = rememberScrollState()
+    LaunchedEffect(state.highlightPaymentSelection, useSplitPane) {
+        if (state.highlightPaymentSelection) {
+            if (useSplitPane) {
+                rightPaneScrollState.animateScrollTo(rightPaneScrollState.maxValue)
+            } else {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
+        }
+    }
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+    var showPrintOptionsForSaved by remember { mutableStateOf(false) }
+    var showPrintOptionsForSavedDraft by remember { mutableStateOf(false) }
+
+    val singleWeightText = state.cells.firstOrNull().orEmpty()
+    val isStaffEditing = isStaffLockedMode && state.editingStaffDraft != null
+
+    val onSaveEceranClick: () -> Unit = {
+        if (isStaffLockedMode) {
+            notaViewModel.saveEceranAsStaffDraft(
+                onSave = { draft -> appViewModel.saveWeighingDraft(draft) },
+                onUpdateEdit = { original, edited ->
+                    appViewModel.updateWeighingDraftByStaff(original, edited)
+                }
+            )
+        } else {
+            notaViewModel.saveTransaction { tx, draftId ->
+                appViewModel.saveWeighingTransaction(tx, draftId)
+            }
+        }
+    }
+
+    Scaffold(
+        contentWindowInsets = screenScaffoldInsets(),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = if (isStaffEditing) "Edit Nota Eceran" else "Nota Eceran",
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = Formatters.formatDateTime(state.transactionDateMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("eceran_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { showDatePicker = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("eceran_date_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CalendarMonth,
+                                contentDescription = "Pilih Tanggal Nota",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        if (isStaffLockedMode && !adaptive.isNavigationRailVisible && onOpenStaffTodayHistory != null) {
+                            IconButton(
+                                onClick = onOpenStaffTodayHistory,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("eceran_staff_history_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = "Riwayat Hari Ini",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (isStaffLockedMode && !adaptive.isNavigationRailVisible && onRequestAdminUnlock != null) {
+                            IconButton(
+                                onClick = onRequestAdminUnlock,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("eceran_admin_unlock_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LockOpen,
+                                    contentDescription = "Buka Mode Admin",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { showResetConfirm = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("eceran_reset_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "Bersihkan Form",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                )
+                staffModeSwitcher?.invoke()
+            }
+        },
+        bottomBar = {
+            if (!useSplitPane) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .imePadding()
+                        .navigationBarsPadding()
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                        )
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = adaptive.maxContentWidth)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "NETTO ${Formatters.formatKg(state.netWeightKg)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = Formatters.formatRupiah(state.totalPrice),
+                                    style = TabularNumericStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = onSaveEceranClick,
+                                enabled = !state.isSaving,
+                                shape = MaterialTheme.shapes.medium,
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("eceran_save_button")
+                            ) {
+                                if (state.isSaving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Menyimpan...", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Save,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isStaffEditing) "Simpan Perubahan" else "Simpan Nota",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        val leftInputSection: @Composable () -> Unit = {
+            if (isStaffEditing) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                            MaterialTheme.shapes.medium
+                        )
+                        .testTag("eceran_staff_edit_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Sedang mengedit nota tersimpan",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { notaViewModel.cancelStaffEdit() },
+                            modifier = Modifier.testTag("eceran_cancel_staff_edit_button")
+                        ) {
+                            Text("Batal Edit")
+                        }
+                    }
+                }
+            } else if (!isStaffLockedMode && state.activeSourceDraftId != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                            MaterialTheme.shapes.medium
+                        )
+                        .testTag("eceran_active_source_draft_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "MEMPROSES NOTA ECERAN KARYAWAN",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${state.activeSourceDraftInfo.orEmpty()} • Otomatis masuk Buku Besar & hapus dari antrean saat disimpan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        TextButton(
+                            onClick = { notaViewModel.clearActiveSourceDraft() },
+                            modifier = Modifier.testTag("eceran_detach_source_draft_button")
+                        ) {
+                            Text("Lepas")
+                        }
+                    }
+                }
+            }
+
+            // Error Banner (inline at top if validation fails)
+            state.errorMessage?.let { err ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("eceran_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 1. Data Penjual & Barang
+            EceranSectionCard(title = "DATA TRANSAKSI") {
+                EditableComboBox(
+                    label = "Nama Penjual / Customer",
+                    value = state.sellerName,
+                    suggestions = savedSellers,
+                    onValueChange = notaViewModel::updateSellerName,
+                    placeholder = "Pilih atau ketik nama penjual",
+                    testTagPrefix = "eceran_seller_combobox"
+                )
+
+                if (matchedSellerSummary != null && abs(matchedSellerSummary.netBalance) > 0.5) {
+                    val canOffset = matchedSellerSummary.netBalance > 0.5
+                    val maxApply = if (state.totalPrice > 0.5) {
+                        minOf(sellerAvailableOffset, state.totalPrice)
+                    } else {
+                        sellerAvailableOffset
+                    }
+                    PartyBalanceNotaBanner(
+                        partyName = matchedSellerSummary.name,
+                        netBalance = matchedSellerSummary.netBalance,
+                        unpaidNoteCount = matchedSellerSummary.unpaidNoteCount,
+                        canOffsetCurrentNote = canOffset,
+                        appliedOffsetAmount = state.balanceOffset,
+                        maxApplicableOffset = maxApply,
+                        onApplyFullOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                        onClearOffset = notaViewModel::clearBalanceOffset,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("eceran_party_balance_banner")
+                    )
+                }
+
+                EditableComboBox(
+                    label = "Jenis Barang",
+                    value = state.commodityName,
+                    suggestions = savedCommodities,
+                    onValueChange = notaViewModel::updateCommodityName,
+                    placeholder = "Pilih atau ketik komoditas",
+                    testTagPrefix = "eceran_commodity_combobox"
+                )
+            }
+
+            // 2. Timbangan Tunggal & Potongan Kemasan Manual
+            EceranSectionCard(title = "TIMBANGAN & POTONGAN KEMASAN") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = singleWeightText,
+                        onValueChange = { notaViewModel.updateCell(0, it) },
+                        label = { Text("Berat (Kg)") },
+                        placeholder = { Text("0") },
+                        suffix = { Text("kg") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next
+                        ),
+                        textStyle = TabularNumericStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .bringIntoViewOnFocus()
+                            .testTag("eceran_weight_input")
+                    )
+
+                    OutlinedTextField(
+                        value = state.manualPackagingInput,
+                        onValueChange = notaViewModel::updateManualPackagingInput,
+                        label = { Text("Kemasan (Kg)") },
+                        placeholder = { Text("0 (opsional)") },
+                        suffix = { Text("kg") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next
+                        ),
+                        textStyle = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
+                            .testTag("eceran_packaging_input")
+                    )
+                }
+
+                // Potongan tambahan (% atau Kg) — sama seperti Nota 30
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = state.deductionType == DeductionType.PERCENT,
+                        onClick = { notaViewModel.updateDeductionType(DeductionType.PERCENT) },
+                        label = { Text("Pot. %", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("eceran_deduction_percent_chip")
+                    )
+                    FilterChip(
+                        selected = state.deductionType == DeductionType.KG,
+                        onClick = { notaViewModel.updateDeductionType(DeductionType.KG) },
+                        label = { Text("Pot. Kg", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("eceran_deduction_kg_chip")
+                    )
+                    OutlinedTextField(
+                        value = state.deductionInput,
+                        onValueChange = notaViewModel::updateDeductionInput,
+                        label = {
+                            Text(
+                                if (state.deductionType == DeductionType.PERCENT) "Potongan (%)" else "Potongan (Kg)"
+                            )
+                        },
+                        placeholder = { Text("0") },
+                        suffix = {
+                            Text(if (state.deductionType == DeductionType.PERCENT) "%" else "kg")
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next
+                        ),
+                        textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .bringIntoViewOnFocus()
+                            .testTag("eceran_deduction_input")
+                    )
+                }
+
+                // Ringkasan Berat (Bruto, Kemasan, Netto)
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        WeightMetricMini(
+                            label = "BRUTO",
+                            value = Formatters.formatKg(state.grossWeightKg),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        WeightMetricMini(
+                            label = "KEMASAN",
+                            value = if (state.autoSackDeductionKg > 0.0) {
+                                "-${Formatters.formatKg(state.autoSackDeductionKg)}"
+                            } else {
+                                "0 kg"
+                            },
+                            color = if (state.autoSackDeductionKg > 0.0) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        if (state.deductionKg > 0.0) {
+                            WeightMetricMini(
+                                label = "POTONGAN",
+                                value = "-${Formatters.formatKg(state.deductionKg)}",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        WeightMetricMini(
+                            label = "NETTO",
+                            value = Formatters.formatKg(state.netWeightKg),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
+        val priceAndPaymentSection: @Composable () -> Unit = {
+                // 3. Harga & Pembulatan
+                EceranSectionCard(title = "HARGA & PEMBULATAN") {
+                    OutlinedTextField(
+                        value = state.pricePerKgInput,
+                        onValueChange = notaViewModel::updatePricePerKgInput,
+                        label = { Text("Harga / Kilo (Rp)") },
+                        prefix = { Text("Rp ") },
+                        isError = state.highlightPriceInput,
+                        supportingText = if (state.highlightPriceInput) {
+                            { Text("Wajib diisi sebelum menyimpan nota") }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        visualTransformation = CurrencyVisualTransformation,
+                        textStyle = TabularNumericStyle.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewOnFocus()
+                            .testTag("eceran_price_input")
+                    )
+
+                    // Thousand Rounding (warning only when subtotal has non-zero hundreds/tens/ones)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (state.needsRoundingWarning) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            Color.Transparent
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (state.needsRoundingWarning) {
+                                    Modifier.border(
+                                        1.5.dp,
+                                        MaterialTheme.colorScheme.secondary,
+                                        MaterialTheme.shapes.medium
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Column(
+                            modifier = if (state.needsRoundingWarning) Modifier.padding(10.dp) else Modifier,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (state.needsRoundingWarning) {
+                                    Icon(
+                                        imageVector = Icons.Filled.WarningAmber,
+                                        contentDescription = "Saran Pembulatan",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "PEMBULATAN RIBUAN",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (state.needsRoundingWarning) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (state.needsRoundingWarning) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            if (state.needsRoundingWarning) {
+                                Text(
+                                    text = "Subtotal (${Formatters.formatRupiah(state.subtotalBeforeRounding)}) memiliki nominal ratusan/satuan rupiah. Pilih Bulat Bawah atau Bulat Atas — pilihan akan diingat otomatis di nota berikutnya.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ThousandRoundingMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = state.roundingMode == mode,
+                                        onClick = {
+                                            notaViewModel.updateRoundingMode(mode)
+                                            if (mode == ThousandRoundingMode.DOWN || mode == ThousandRoundingMode.UP) {
+                                                appPrefs.savePreferredRoundingMode(mode)
+                                            }
+                                        },
+                                        label = { Text(mode.shortLabel, fontSize = 11.sp) },
+                                        modifier = Modifier.testTag("eceran_rounding_${mode.name.lowercase()}_chip")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (abs(state.roundingAdjustment) >= 0.5) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Pembulatan (${state.roundingMode.shortLabel})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Text(
+                                text = Formatters.formatSignedRupiah(state.roundingAdjustment),
+                                style = TabularNumericStyle.copy(fontSize = 12.sp),
+                                color = if (state.roundingAdjustment < 0.0) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        }
+                    }
+
+                    // Potong Saldo / Kasbon (Admin only, when seller has positive kasbon balance)
+                    if (sellerAvailableOffset > 0.5 || state.balanceOffset > 0.5) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                    MaterialTheme.shapes.medium
+                                )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "POTONG SALDO / KASBON",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    if (sellerAvailableOffset > 0.5) {
+                                        Text(
+                                            text = "Tersedia: +${Formatters.formatRupiah(sellerAvailableOffset)}",
+                                            style = TabularNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = state.balanceOffsetInput,
+                                        onValueChange = { notaViewModel.updateBalanceOffsetInput(it, sellerAvailableOffset) },
+                                        label = { Text("Nominal Potong Saldo") },
+                                        prefix = { Text("Rp ") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        visualTransformation = CurrencyVisualTransformation,
+                                        textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bringIntoViewOnFocus()
+                                            .testTag("eceran_balance_offset_input")
+                                    )
+                                    if (sellerAvailableOffset > 0.5) {
+                                        Button(
+                                            onClick = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("eceran_apply_max_offset_button")
+                                        ) {
+                                            Text("Maks", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    if (state.balanceOffset > 0.5) {
+                                        OutlinedButton(
+                                            onClick = notaViewModel::clearBalanceOffset,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("eceran_clear_offset_button")
+                                        ) {
+                                            Text("0", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                                if (state.balanceOffset > 0.5) {
+                                    Text(
+                                        text = "Sisa dibayar tunai/bank: ${Formatters.formatRupiah(state.remainingAfterOffset)}",
+                                        style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Alur Pembayaran (Wajib Pilih Tanpa Default)
+                val paymentHighlight = state.highlightPaymentSelection
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = if (paymentHighlight) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = if (paymentHighlight) 2.dp else 1.dp,
+                            color = if (paymentHighlight) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                            shape = MaterialTheme.shapes.large
+                        )
+                        .testTag("eceran_payment_section")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (paymentHighlight) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = "Wajib Pilih Pembayaran",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = if (paymentHighlight) {
+                                    "WAJIB PILIH ALUR PEMBAYARAN KE PENJUAL"
+                                } else {
+                                    "ALUR PEMBAYARAN KE PENJUAL (WAJIB PILIH)"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (paymentHighlight) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        if (paymentHighlight) {
+                            Text(
+                                text = "Pilih Lunas Tunai, Lunas Bank, Belum Bayar Penuh, atau ketik nominal bayar sebagian terlebih dahulu.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = state.paymentSelection == PaymentFlowSelection.FULL_CASH,
+                                onClick = notaViewModel::payFullCash,
+                                label = { Text("Lunas Tunai", fontSize = 12.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Payments,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("eceran_pay_full_cash_chip")
+                            )
+                            FilterChip(
+                                selected = state.paymentSelection == PaymentFlowSelection.FULL_BANK,
+                                onClick = notaViewModel::payFullBank,
+                                label = { Text("Lunas Bank", fontSize = 12.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountBalance,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("eceran_pay_full_bank_chip")
+                            )
+                            FilterChip(
+                                selected = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID,
+                                onClick = notaViewModel::selectNotFullyPaid,
+                                label = { Text("Belum Bayar Penuh", fontSize = 12.sp) },
+                                modifier = Modifier.testTag("eceran_pay_unpaid_chip")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = state.cashPaidInput,
+                                onValueChange = notaViewModel::updateCashPaidInput,
+                                label = { Text("Kas Tunai") },
+                                prefix = { Text("Rp ") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Next
+                                ),
+                                visualTransformation = CurrencyVisualTransformation,
+                                textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bringIntoViewOnFocus()
+                                    .testTag("eceran_cash_paid_input")
+                            )
+                            OutlinedTextField(
+                                value = state.bankPaidInput,
+                                onValueChange = notaViewModel::updateBankPaidInput,
+                                label = { Text("Kas Bank") },
+                                prefix = { Text("Rp ") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
+                                visualTransformation = CurrencyVisualTransformation,
+                                textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bringIntoViewOnFocus()
+                                    .testTag("eceran_bank_paid_input")
+                            )
+                        }
+
+                        if (state.totalPrice > 0.0) {
+                            val offsetNote = if (state.balanceOffset > 0.5) {
+                                " • Potong Saldo ${Formatters.formatRupiah(state.balanceOffset)}"
+                            } else {
+                                ""
+                            }
+                            val (statusBg, statusFg, statusLabel) = when {
+                                state.overpaidAmount > 1.0 -> Triple(
+                                    MaterialTheme.colorScheme.errorContainer,
+                                    MaterialTheme.colorScheme.onErrorContainer,
+                                    "Pembayaran lebih ${Formatters.formatRupiah(state.overpaidAmount)} dari total harga"
+                                )
+                                !state.isPaymentFlowResolved -> Triple(
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                    MaterialTheme.colorScheme.onErrorContainer,
+                                    "Alur pembayaran belum dipilih — pilih Lunas Tunai, Lunas Bank, atau Belum Bayar Penuh"
+                                )
+                                state.unpaidAmount > 0.5 -> Triple(
+                                    MaterialTheme.colorScheme.errorContainer,
+                                    MaterialTheme.colorScheme.onErrorContainer,
+                                    "Belum Bayar Penuh (Sisa: −${Formatters.formatRupiah(state.unpaidAmount)})$offsetNote"
+                                )
+                                else -> Triple(
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                    MaterialTheme.colorScheme.onPrimaryContainer,
+                                    "Status Pembayaran: Lunas$offsetNote"
+                                )
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = statusBg,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = statusFg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .scaffoldImeContentPadding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            if (useSplitPane) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.52f)
+                            .fillMaxHeight()
+                            .verticalScroll(scrollState),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        leftInputSection()
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 3.dp,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .weight(0.48f)
+                            .fillMaxHeight()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(18.dp)
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Sticky Hero Total Card
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "TOTAL HARGA NOTA ECERAN",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Netto ${Formatters.formatKg(state.netWeightKg)}",
+                                            style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    Text(
+                                        text = Formatters.formatRupiah(state.totalPrice),
+                                        style = TabularNumericStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.ExtraBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rightPaneScrollState),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                priceAndPaymentSection()
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            Button(
+                                onClick = onSaveEceranClick,
+                                enabled = !state.isSaving,
+                                shape = MaterialTheme.shapes.medium,
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("eceran_save_button")
+                            ) {
+                                if (state.isSaving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Menyimpan...", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Save,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isStaffEditing) "Simpan Perubahan" else "Simpan Nota Eceran",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    leftInputSection()
+                    priceAndPaymentSection()
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = state.transactionDateMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pickedUtcMillis = datePickerState.selectedDateMillis
+                        if (pickedUtcMillis != null) {
+                            val currentCal = Calendar.getInstance().apply {
+                                timeInMillis = state.transactionDateMillis
+                            }
+                            val pickedCal = Calendar.getInstance().apply {
+                                timeInMillis = pickedUtcMillis
+                            }
+                            val merged = Calendar.getInstance().apply {
+                                set(Calendar.YEAR, pickedCal.get(Calendar.YEAR))
+                                set(Calendar.MONTH, pickedCal.get(Calendar.MONTH))
+                                set(Calendar.DAY_OF_MONTH, pickedCal.get(Calendar.DAY_OF_MONTH))
+                                set(Calendar.HOUR_OF_DAY, currentCal.get(Calendar.HOUR_OF_DAY))
+                                set(Calendar.MINUTE, currentCal.get(Calendar.MINUTE))
+                                set(Calendar.SECOND, 0)
+                            }
+                            notaViewModel.updateDate(merged.timeInMillis)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Pilih")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Batal")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Bersihkan Nota Eceran?") },
+            text = {
+                Text("Seluruh isian timbangan, kemasan, potongan, harga, dan pembayaran yang sedang diisi akan dikosongkan.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirm = false
+                        notaViewModel.resetForm()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("eceran_confirm_reset_button")
+                ) {
+                    Text("Ya, Bersihkan")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    val savedTx = state.savedTransaction
+    if (savedTx != null) {
+        val savedPaymentHistory = remember(savedTx, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(savedTx, debtEntries)
+        }
+        val savedPartyNetBalance = remember(savedTx.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                savedTx.sellerName,
+                partySummaries
+            )
+        }
+        SaveSuccessDialog(
+            transaction = savedTx,
+            profile = businessProfile,
+            onPrintNota = { showPrintOptionsForSaved = true },
+            onSharePng = {
+                ReceiptExporter.shareReceiptPngToWhatsApp(
+                    context = context,
+                    transaction = savedTx,
+                    profile = businessProfile,
+                    paymentHistory = savedPaymentHistory,
+                    partyNetBalance = savedPartyNetBalance
+                )
+            },
+            onFinishAndClear = {
+                showPrintOptionsForSaved = false
+                notaViewModel.dismissSavedDialog(resetAfter = true)
+            },
+            onKeepEditing = {
+                showPrintOptionsForSaved = false
+                notaViewModel.dismissSavedDialog(resetAfter = false)
+            }
+        )
+
+        if (showPrintOptionsForSaved) {
+            PrintReceiptOptionsDialog(
+                title = "Print Nota Timbang",
+                onExportToRawBtApp = {
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                        context = context,
+                        transaction = savedTx,
+                        profile = businessProfile,
+                        paymentHistory = savedPaymentHistory,
+                        partyNetBalance = savedPartyNetBalance
+                    )
+                },
+                onPrintViaSystemService = {
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                        context = context,
+                        transaction = savedTx,
+                        profile = businessProfile,
+                        paymentHistory = savedPaymentHistory,
+                        partyNetBalance = savedPartyNetBalance
+                    )
+                },
+                onDismiss = { showPrintOptionsForSaved = false }
+            )
+        }
+    }
+
+    val savedDraft = state.savedDraft
+    if (savedDraft != null) {
+        val previewTx = remember(savedDraft) { savedDraft.toPreviewPurchaseTransaction() }
+        SaveDraftSuccessDialog(
+            draft = savedDraft,
+            profile = businessProfile,
+            wasEdit = state.savedDraftWasEdit,
+            onPrintSlip = { showPrintOptionsForSavedDraft = true },
+            onSharePng = {
+                ReceiptExporter.shareReceiptPngToWhatsApp(
+                    context = context,
+                    transaction = previewTx,
+                    profile = businessProfile
+                )
+            },
+            onEditSavedDraft = if (savedDraft.canBeEditedByStaff()) {
+                {
+                    showPrintOptionsForSavedDraft = false
+                    notaViewModel.loadDraftForStaffEdit(savedDraft)
+                }
+            } else {
+                null
+            },
+            onFinishAndClear = {
+                showPrintOptionsForSavedDraft = false
+                notaViewModel.dismissSavedDraftDialog(resetAfter = true)
+            },
+            onKeepEditing = {
+                showPrintOptionsForSavedDraft = false
+                notaViewModel.dismissSavedDraftDialog(resetAfter = false)
+            }
+        )
+
+        if (showPrintOptionsForSavedDraft) {
+            PrintReceiptOptionsDialog(
+                title = "Print Nota Eceran",
+                onExportToRawBtApp = {
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                        context = context,
+                        transaction = previewTx,
+                        profile = businessProfile
+                    )
+                },
+                onPrintViaSystemService = {
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                        context = context,
+                        transaction = previewTx,
+                        profile = businessProfile
+                    )
+                },
+                onDismiss = { showPrintOptionsForSavedDraft = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EceranSectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WeightMetricMini(
+    label: String,
+    value: String,
+    color: Color
+) {
+    Column(horizontalAlignment = Alignment.Start) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+            color = color
+        )
+    }
+}

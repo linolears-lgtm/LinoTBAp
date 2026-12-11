@@ -16,6 +16,12 @@ object PinSecurityHelper {
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_BYTES = 16
 
+    /** Strictly 4 digits for newly created or updated Admin PINs. */
+    fun isValidNewAdminPinFormat(pin: String): Boolean {
+        return pin.length == 4 && pin.all { it.isDigit() }
+    }
+
+    /** Backward-compatible check for verifying existing 4..6 digit Admin PIN hashes. */
     fun isValidPinFormat(pin: String): Boolean {
         return pin.length in 4..6 && pin.all { it.isDigit() }
     }

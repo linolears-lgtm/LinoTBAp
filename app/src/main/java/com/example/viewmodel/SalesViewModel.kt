@@ -10,12 +10,14 @@ import com.example.domain.CommodityRules
 import com.example.domain.FifoCalculationResult
 import com.example.domain.FifoCalculator
 import com.example.domain.Formatters
+import com.example.domain.PaymentFlowSelection
+import com.example.domain.ThousandRoundingMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.roundToLong
+import kotlin.math.abs
 
 data class SalesUiState(
     val saleDateMillis: Long = System.currentTimeMillis(),
@@ -24,8 +26,13 @@ data class SalesUiState(
     val stockSoldInput: String = "",
     val actualSoldInput: String = "",
     val sellPricePerKgInput: String = "",
+    val roundingMode: ThousandRoundingMode = ThousandRoundingMode.NONE,
+    val balanceOffsetInput: String = "",
     val cashReceivedInput: String = "",
     val bankReceivedInput: String = "",
+    val paymentSelection: PaymentFlowSelection = PaymentFlowSelection.UNSELECTED,
+    val highlightPaymentSelection: Boolean = false,
+    val highlightPriceInput: Boolean = false,
     val purchasesSnapshot: List<WeighingTransaction> = emptyList(),
     val salesSnapshot: List<SalesTransaction> = emptyList(),
     val attachedWeighingDraft: WeighingSaleDraft? = null,
@@ -53,8 +60,14 @@ data class SalesUiState(
     val sellPricePerKg: Double
         get() = CommodityRules.parseDecimalInput(sellPricePerKgInput)
 
-    val totalRevenue: Double
+    val subtotalRevenue: Double
         get() = actualSoldKg * sellPricePerKg
+
+    val totalRevenue: Double
+        get() = CommodityRules.applyThousandRounding(subtotalRevenue, roundingMode)
+
+    val roundingAdjustment: Double
+        get() = totalRevenue - subtotalRevenue
 
     val fifoResult: FifoCalculationResult
         get() = FifoCalculator.calculateFifoForSale(
@@ -67,11 +80,29 @@ data class SalesUiState(
     val availableStockKg: Double
         get() = fifoResult.availableBeforeSaleKg
 
+    val availableStockValueRp: Double
+        get() = fifoResult.availableBeforeSaleValueRp
+
+    val availableAvgCostPerKg: Double
+        get() = fifoResult.availableAverageCostPerKg
+
     val fifoCostTotal: Double
         get() = fifoResult.totalCost
 
+    val selectedAvgCostPerKg: Double
+        get() = fifoResult.averageSelectedCostPerKg
+
     val profitAmount: Double
         get() = totalRevenue - fifoCostTotal
+
+    val balanceOffset: Double
+        get() {
+            val raw = CommodityRules.parseDecimalInput(balanceOffsetInput).coerceAtLeast(0.0)
+            return if (totalRevenue > 0.0) raw.coerceAtMost(totalRevenue) else raw
+        }
+
+    val remainingAfterOffset: Double
+        get() = (totalRevenue - balanceOffset).coerceAtLeast(0.0)
 
     val cashReceived: Double
         get() = CommodityRules.parseDecimalInput(cashReceivedInput)
@@ -83,16 +114,54 @@ data class SalesUiState(
         get() = cashReceived + bankReceived
 
     val unpaidAmount: Double
-        get() = (totalRevenue - totalReceived).coerceAtLeast(0.0)
+        get() = (totalRevenue - totalReceived - balanceOffset).coerceAtLeast(0.0)
 
     val overpaidAmount: Double
-        get() = (totalReceived - totalRevenue).coerceAtLeast(0.0)
+        get() = (totalReceived + balanceOffset - totalRevenue).coerceAtLeast(0.0)
+
+    val needsRoundingWarning: Boolean
+        get() = CommodityRules.needsThousandRounding(subtotalRevenue) &&
+            roundingMode == ThousandRoundingMode.NONE
+
+    val isPaymentFlowResolved: Boolean
+        get() = totalRevenue <= 0.5 ||
+            remainingAfterOffset <= 0.5 ||
+            paymentSelection != PaymentFlowSelection.UNSELECTED ||
+            totalReceived > 0.5
 }
 
-class SalesViewModel : ViewModel() {
+class SalesViewModel(
+    initialRoundingMode: ThousandRoundingMode = ThousandRoundingMode.NONE
+) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SalesUiState())
+    private var savedDefaultRoundingMode: ThousandRoundingMode = initialRoundingMode
+
+    private val _uiState = MutableStateFlow(SalesUiState(roundingMode = initialRoundingMode))
     val uiState: StateFlow<SalesUiState> = _uiState.asStateFlow()
+
+    fun syncPreferredRoundingMode(preferred: ThousandRoundingMode?) {
+        if (preferred == null || preferred == ThousandRoundingMode.NONE) return
+        savedDefaultRoundingMode = preferred
+        _uiState.update { state ->
+            if (state.roundingMode == ThousandRoundingMode.NONE) {
+                state.copy(roundingMode = preferred).syncFullPaymentAmounts()
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun SalesUiState.syncFullPaymentAmounts(): SalesUiState = when (paymentSelection) {
+        PaymentFlowSelection.FULL_CASH -> copy(
+            cashReceivedInput = Formatters.formatCurrencyForInput(remainingAfterOffset),
+            bankReceivedInput = ""
+        )
+        PaymentFlowSelection.FULL_BANK -> copy(
+            cashReceivedInput = "",
+            bankReceivedInput = Formatters.formatCurrencyForInput(remainingAfterOffset)
+        )
+        else -> this
+    }
 
     fun syncInventoryData(
         purchases: List<WeighingTransaction>,
@@ -193,13 +262,19 @@ class SalesViewModel : ViewModel() {
     }
 
     private fun formatDecimalForInput(value: Double): String {
-        if (value <= 0.0) return ""
-        val plain = Formatters.formatWeightPlain(value)
-        return plain.replace(",", ".")
+        return Formatters.formatInputDecimal(value)
     }
 
     fun updateBuyerName(name: String) {
-        _uiState.update { it.copy(buyerName = name.take(100), errorMessage = null) }
+        _uiState.update { state ->
+            val trimmedNew = name.take(100)
+            val changedParty = !trimmedNew.trim().equals(state.buyerName.trim(), ignoreCase = true)
+            state.copy(
+                buyerName = trimmedNew,
+                balanceOffsetInput = if (changedParty) "" else state.balanceOffsetInput,
+                errorMessage = null
+            )
+        }
     }
 
     fun updateCommodityName(name: String) {
@@ -219,33 +294,151 @@ class SalesViewModel : ViewModel() {
     fun updateActualSoldInput(raw: String) {
         _uiState.update {
             it.copy(actualSoldInput = CommodityRules.sanitizeDecimalString(raw), errorMessage = null)
+                .syncFullPaymentAmounts()
         }
     }
 
     fun updateSellPriceInput(raw: String) {
         _uiState.update {
-            it.copy(sellPricePerKgInput = CommodityRules.sanitizeDecimalString(raw, maxLength = 15), errorMessage = null)
+            it.copy(
+                sellPricePerKgInput = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15),
+                highlightPriceInput = false,
+                errorMessage = null
+            ).syncFullPaymentAmounts()
         }
     }
 
+    fun updateRoundingMode(mode: ThousandRoundingMode) {
+        if (mode == ThousandRoundingMode.DOWN || mode == ThousandRoundingMode.UP) {
+            savedDefaultRoundingMode = mode
+        }
+        _uiState.update { state ->
+            state.copy(roundingMode = mode, errorMessage = null).syncFullPaymentAmounts()
+        }
+    }
+
+    fun updateBalanceOffsetInput(raw: String, maxAvailablePayableAbs: Double) {
+        val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
+        val parsed = CommodityRules.parseDecimalInput(sanitized)
+        val capped = if (maxAvailablePayableAbs > 0.0 && parsed > maxAvailablePayableAbs) {
+            Formatters.formatCurrencyForInput(maxAvailablePayableAbs)
+        } else {
+            sanitized
+        }
+        _uiState.update { state ->
+            val updated = state.copy(balanceOffsetInput = capped, errorMessage = null)
+                .syncFullPaymentAmounts()
+            val cleared = if (updated.remainingAfterOffset <= 0.5 && updated.balanceOffset > 0.5) {
+                updated.copy(highlightPaymentSelection = false)
+            } else {
+                updated
+            }
+            when {
+                cleared.overpaidAmount > 1.0 && cleared.bankReceived == 0.0 && cleared.cashReceived > 0.0 -> cleared.copy(
+                    cashReceivedInput = Formatters.formatCurrencyForInput(cleared.remainingAfterOffset)
+                )
+                cleared.overpaidAmount > 1.0 && cleared.cashReceived == 0.0 && cleared.bankReceived > 0.0 -> cleared.copy(
+                    bankReceivedInput = Formatters.formatCurrencyForInput(cleared.remainingAfterOffset)
+                )
+                else -> cleared
+            }
+        }
+    }
+
+    fun applyBalanceOffset(availablePayableAbs: Double) {
+        val cleanAvail = availablePayableAbs.coerceAtLeast(0.0)
+        _uiState.update { state ->
+            val target = if (state.totalRevenue > 0.0) {
+                minOf(cleanAvail, state.totalRevenue)
+            } else {
+                cleanAvail
+            }
+            val updated = state.copy(
+                balanceOffsetInput = Formatters.formatCurrencyForInput(target),
+                errorMessage = null
+            ).syncFullPaymentAmounts()
+            val cleared = if (updated.remainingAfterOffset <= 0.5 && updated.balanceOffset > 0.5) {
+                updated.copy(highlightPaymentSelection = false)
+            } else {
+                updated
+            }
+            when {
+                cleared.overpaidAmount > 1.0 && cleared.bankReceived == 0.0 -> cleared.copy(
+                    cashReceivedInput = Formatters.formatCurrencyForInput(cleared.remainingAfterOffset),
+                    bankReceivedInput = ""
+                )
+                cleared.overpaidAmount > 1.0 && cleared.cashReceived == 0.0 -> cleared.copy(
+                    cashReceivedInput = "",
+                    bankReceivedInput = Formatters.formatCurrencyForInput(cleared.remainingAfterOffset)
+                )
+                else -> cleared
+            }
+        }
+    }
+
+    fun clearBalanceOffset() {
+        _uiState.update { it.copy(balanceOffsetInput = "", errorMessage = null).syncFullPaymentAmounts() }
+    }
+
     fun updateCashReceivedInput(raw: String) {
-        _uiState.update {
-            it.copy(cashReceivedInput = CommodityRules.sanitizeDecimalString(raw, maxLength = 15), errorMessage = null)
+        val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
+        _uiState.update { state ->
+            val provisional = state.copy(
+                cashReceivedInput = sanitized,
+                paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
+                    PaymentFlowSelection.NOT_FULLY_PAID
+                } else {
+                    state.paymentSelection
+                },
+                errorMessage = null
+            )
+            val nextSelection = when {
+                provisional.totalReceived > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.bankReceived <= 0.5 -> PaymentFlowSelection.FULL_CASH
+                provisional.totalReceived > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.cashReceived <= 0.5 -> PaymentFlowSelection.FULL_BANK
+                provisional.totalReceived > 0.5 -> PaymentFlowSelection.NOT_FULLY_PAID
+                state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID -> PaymentFlowSelection.NOT_FULLY_PAID
+                else -> PaymentFlowSelection.UNSELECTED
+            }
+            provisional.copy(
+                paymentSelection = nextSelection,
+                highlightPaymentSelection = if (nextSelection != PaymentFlowSelection.UNSELECTED) false else provisional.highlightPaymentSelection
+            )
         }
     }
 
     fun updateBankReceivedInput(raw: String) {
-        _uiState.update {
-            it.copy(bankReceivedInput = CommodityRules.sanitizeDecimalString(raw, maxLength = 15), errorMessage = null)
+        val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
+        _uiState.update { state ->
+            val provisional = state.copy(
+                bankReceivedInput = sanitized,
+                paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
+                    PaymentFlowSelection.NOT_FULLY_PAID
+                } else {
+                    state.paymentSelection
+                },
+                errorMessage = null
+            )
+            val nextSelection = when {
+                provisional.totalReceived > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.cashReceived <= 0.5 -> PaymentFlowSelection.FULL_BANK
+                provisional.totalReceived > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.bankReceived <= 0.5 -> PaymentFlowSelection.FULL_CASH
+                provisional.totalReceived > 0.5 -> PaymentFlowSelection.NOT_FULLY_PAID
+                state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID -> PaymentFlowSelection.NOT_FULLY_PAID
+                else -> PaymentFlowSelection.UNSELECTED
+            }
+            provisional.copy(
+                paymentSelection = nextSelection,
+                highlightPaymentSelection = if (nextSelection != PaymentFlowSelection.UNSELECTED) false else provisional.highlightPaymentSelection
+            )
         }
     }
 
     fun receiveFullCash() {
         _uiState.update { state ->
-            val rev = state.totalRevenue.roundToLong().coerceAtLeast(0L)
             state.copy(
-                cashReceivedInput = if (rev > 0L) rev.toString() else "",
+                paymentSelection = PaymentFlowSelection.FULL_CASH,
+                cashReceivedInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 bankReceivedInput = "",
+                highlightPaymentSelection = false,
                 errorMessage = null
             )
         }
@@ -253,20 +446,30 @@ class SalesViewModel : ViewModel() {
 
     fun receiveFullBank() {
         _uiState.update { state ->
-            val rev = state.totalRevenue.roundToLong().coerceAtLeast(0L)
             state.copy(
+                paymentSelection = PaymentFlowSelection.FULL_BANK,
                 cashReceivedInput = "",
-                bankReceivedInput = if (rev > 0L) rev.toString() else "",
+                bankReceivedInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
+                highlightPaymentSelection = false,
                 errorMessage = null
             )
         }
     }
 
-    fun clearReceipts() {
-        _uiState.update {
-            it.copy(cashReceivedInput = "", bankReceivedInput = "", errorMessage = null)
+    fun selectNotFullyPaid() {
+        _uiState.update { state ->
+            val clearFullPaid = state.unpaidAmount <= 0.5 && state.totalReceived > 0.5
+            state.copy(
+                paymentSelection = PaymentFlowSelection.NOT_FULLY_PAID,
+                cashReceivedInput = if (clearFullPaid) "" else state.cashReceivedInput,
+                bankReceivedInput = if (clearFullPaid) "" else state.bankReceivedInput,
+                highlightPaymentSelection = false,
+                errorMessage = null
+            )
         }
     }
+
+    fun clearReceipts() = selectNotFullyPaid()
 
     fun dismissSavedDialog(resetAfter: Boolean) {
         if (resetAfter) {
@@ -281,6 +484,7 @@ class SalesViewModel : ViewModel() {
         _uiState.value = SalesUiState(
             saleDateMillis = System.currentTimeMillis(),
             commodityName = prev.commodityName,
+            roundingMode = savedDefaultRoundingMode,
             purchasesSnapshot = prev.purchasesSnapshot,
             salesSnapshot = prev.salesSnapshot
         )
@@ -310,9 +514,27 @@ class SalesViewModel : ViewModel() {
             _uiState.update { it.copy(errorMessage = "Berat Jual Asli (Kg) harus lebih dari 0.") }
             return
         }
-        if (current.totalRevenue > 0.0 && current.totalReceived > current.totalRevenue + 1.0) {
+        if (current.sellPricePerKg <= 0.0 || current.totalRevenue <= 0.0) {
             _uiState.update {
-                it.copy(errorMessage = "Nominal diterima (Tunai + Bank) melebihi Total Penjualan.")
+                it.copy(
+                    highlightPriceInput = true,
+                    errorMessage = "Isi Harga Jual / Kg terlebih dahulu sebelum menyimpan."
+                )
+            }
+            return
+        }
+        if (!current.isPaymentFlowResolved) {
+            _uiState.update {
+                it.copy(
+                    highlightPaymentSelection = true,
+                    errorMessage = "Pilih alur pembayaran (Lunas Tunai, Lunas Bank, atau Belum Bayar Penuh) terlebih dahulu."
+                )
+            }
+            return
+        }
+        if (current.totalRevenue > 0.0 && (current.totalReceived + current.balanceOffset) > current.totalRevenue + 1.0) {
+            _uiState.update {
+                it.copy(errorMessage = "Total diterima (Tunai + Bank + Potong Saldo) melebihi Total Penjualan.")
             }
             return
         }
@@ -334,6 +556,7 @@ class SalesViewModel : ViewModel() {
             cashReceived = current.cashReceived,
             bankReceived = current.bankReceived,
             unpaidAmount = current.unpaidAmount,
+            settledAmount = current.balanceOffset,
             weights = draft?.weights.orEmpty(),
             weightCellIndices = draft?.weightCellIndices.orEmpty(),
             grossWeightKg = draft?.grossWeightKg ?: 0.0,

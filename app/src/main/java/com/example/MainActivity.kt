@@ -22,8 +22,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +51,8 @@ import com.example.data.NotaRepository
 import com.example.data.local.LocalMirrorRepository
 import com.example.data.model.PaymentMethod
 import com.example.ui.components.AdminNavigationRail
+import com.example.ui.components.SIDEBAR_COLLAPSED_WIDTH
+import com.example.ui.components.SIDEBAR_EXPANDED_WIDTH
 import com.example.ui.components.buildAdminRailDestinations
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BukuBesarScreen
@@ -61,6 +66,8 @@ import com.example.ui.screens.DebtListScreen
 import com.example.ui.screens.DeviceAccessScreen
 import com.example.ui.screens.DraftQueueScreen
 import com.example.ui.screens.ExpenseBookScreen
+import com.example.ui.screens.HistoricalSummaryScreen
+import com.example.ui.screens.NotaEceranScreen
 import com.example.ui.screens.NotaTimbangScreen
 import com.example.ui.screens.RiwayatScreen
 import com.example.ui.screens.SalesScreen
@@ -80,6 +87,7 @@ import com.google.firebase.auth.auth
 
 private const val ROUTE_DASHBOARD = "dashboard"
 private const val ROUTE_NOTA_TIMBANG_30 = "nota_timbang_30"
+private const val ROUTE_NOTA_ECERAN = "nota_eceran"
 private const val ROUTE_NOTA_TIMBANG_300 = "nota_timbang_300"
 private const val ROUTE_DRAFT_QUEUE = "draft_queue"
 private const val ROUTE_PENJUALAN = "penjualan"
@@ -93,6 +101,7 @@ private const val ROUTE_CUSTOMERS = "customers"
 private const val ROUTE_DEBT_RECEIVABLE = "debt_receivable"
 private const val ROUTE_DEBT_PAYABLE = "debt_payable"
 private const val ROUTE_RIWAYAT = "riwayat"
+private const val ROUTE_REKAP_HISTORIS = "rekap_historis"
 private const val ROUTE_DEVICES = "devices"
 private const val ROUTE_DATA_BACKUP = "data_backup"
 
@@ -202,28 +211,12 @@ private fun AuthenticatedAppNav(
         }
     )
 
-    // Staff locked mode NEVER displays Admin NavigationRail and never allocates SalesViewModel
-    // (or Nota 300 ViewModel when locked to Nota 30 only)
-    if (deviceAccessState.effectiveRole.isStaff) {
-        val allowTimbang300 = deviceAccessState.effectiveRole.canAccessTimbang300
-        val staffNota300ViewModel: NotaViewModel? = if (allowTimbang300) {
-            viewModel(
-                key = "nota300_vm_$currentUserId",
-                factory = viewModelFactory {
-                    initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
-                }
-            )
-        } else {
-            null
+    val notaEceranViewModel: NotaViewModel = viewModel(
+        key = "nota_eceran_vm_$currentUserId",
+        factory = viewModelFactory {
+            initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_ECERAN) }
         }
-        StaffLockedFlow(
-            appViewModel = appViewModel,
-            nota30ViewModel = nota30ViewModel,
-            nota300ViewModel = staffNota300ViewModel,
-            allowTimbang300 = allowTimbang300
-        )
-        return
-    }
+    )
 
     val nota300ViewModel: NotaViewModel = viewModel(
         key = "nota300_vm_$currentUserId",
@@ -231,6 +224,18 @@ private fun AuthenticatedAppNav(
             initializer { NotaViewModel(gridCapacity = NotaUiState.CAPACITY_300) }
         }
     )
+
+    // Staff locked mode strictly limits access to Nota Eceran, Nota 30 (Draf), Nota 300 (Draf),
+    // and Today's History with adaptive phone/tablet navigation — never allocates Admin SalesViewModel.
+    if (deviceAccessState.effectiveRole.isStaff) {
+        StaffLockedFlow(
+            appViewModel = appViewModel,
+            nota30ViewModel = nota30ViewModel,
+            notaEceranViewModel = notaEceranViewModel,
+            nota300ViewModel = nota300ViewModel
+        )
+        return
+    }
 
     val salesViewModel: SalesViewModel = viewModel(
         key = "sales_vm_$currentUserId",
@@ -240,16 +245,21 @@ private fun AuthenticatedAppNav(
     )
 
     val pendingDraftCount by appViewModel.pendingDraftCount.collectAsStateWithLifecycle()
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val rootAdaptive = LocalAdaptiveLayout.current
     val showRail = rootAdaptive.isMediumOrLarger
+    var isSidebarExpanded by rememberSaveable(rootAdaptive.isExpanded) {
+        mutableStateOf(rootAdaptive.isExpanded)
+    }
 
     val railDestinations = remember(pendingDraftCount) {
         buildAdminRailDestinations(
             dashboardRoute = ROUTE_DASHBOARD,
             nota30Route = ROUTE_NOTA_TIMBANG_30,
+            notaEceranRoute = ROUTE_NOTA_ECERAN,
             nota300Route = ROUTE_NOTA_TIMBANG_300,
             draftQueueRoute = ROUTE_DRAFT_QUEUE,
             pendingDraftCount = pendingDraftCount,
@@ -258,6 +268,7 @@ private fun AuthenticatedAppNav(
             bukuBesarRoute = ROUTE_BUKU_BESAR,
             customersRoute = ROUTE_CUSTOMERS,
             riwayatRoute = ROUTE_RIWAYAT,
+            historicalSummaryRoute = ROUTE_REKAP_HISTORIS,
             commoditiesRoute = ROUTE_KELOLA_BARANG,
             devicesRoute = ROUTE_DEVICES,
             backupRoute = ROUTE_DATA_BACKUP
@@ -276,8 +287,19 @@ private fun AuthenticatedAppNav(
         }
     }
 
-    val adminPaneAdaptive = remember(rootAdaptive, showRail) {
-        rootAdaptive.copy(isNavigationRailVisible = showRail)
+    val activeSidebarWidth = if (!showRail) {
+        0.dp
+    } else if (isSidebarExpanded) {
+        SIDEBAR_EXPANDED_WIDTH
+    } else {
+        SIDEBAR_COLLAPSED_WIDTH
+    }
+
+    val adminPaneAdaptive = remember(rootAdaptive, showRail, activeSidebarWidth) {
+        rootAdaptive.copy(
+            isNavigationRailVisible = showRail,
+            sidebarWidthDp = activeSidebarWidth
+        )
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -285,7 +307,10 @@ private fun AuthenticatedAppNav(
             AdminNavigationRail(
                 currentRoute = currentRoute,
                 destinations = railDestinations,
-                onSelectRoute = navigateTopLevel
+                onSelectRoute = navigateTopLevel,
+                isExpanded = isSidebarExpanded,
+                onToggleExpanded = { isSidebarExpanded = !isSidebarExpanded },
+                businessTitle = businessProfile.businessName
             )
         }
 
@@ -301,6 +326,7 @@ private fun AuthenticatedAppNav(
                             userDisplayName = userDisplayName,
                             userEmail = userEmail,
                             onNavigateToNota30 = { navigateTopLevel(ROUTE_NOTA_TIMBANG_30) },
+                            onNavigateToNotaEceran = { navigateTopLevel(ROUTE_NOTA_ECERAN) },
                             onNavigateToNota300 = { navigateTopLevel(ROUTE_NOTA_TIMBANG_300) },
                             onNavigateToDraftQueue = { navigateTopLevel(ROUTE_DRAFT_QUEUE) },
                             onNavigateToSales = { navigateTopLevel(ROUTE_PENJUALAN) },
@@ -310,6 +336,7 @@ private fun AuthenticatedAppNav(
                             onNavigateToReceivableList = { navController.navigate(ROUTE_DEBT_RECEIVABLE) },
                             onNavigateToPayableList = { navController.navigate(ROUTE_DEBT_PAYABLE) },
                             onNavigateToRiwayat = { navigateTopLevel(ROUTE_RIWAYAT) },
+                            onNavigateToHistoricalSummary = { navigateTopLevel(ROUTE_REKAP_HISTORIS) },
                             onNavigateToCommodities = { navigateTopLevel(ROUTE_KELOLA_BARANG) },
                             onNavigateToDevices = { navigateTopLevel(ROUTE_DEVICES) },
                             onNavigateToDataBackup = { navigateTopLevel(ROUTE_DATA_BACKUP) },
@@ -331,6 +358,14 @@ private fun AuthenticatedAppNav(
                         )
                     }
 
+                    composable(ROUTE_NOTA_ECERAN) {
+                        NotaEceranScreen(
+                            appViewModel = appViewModel,
+                            notaViewModel = notaEceranViewModel,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
                     composable(ROUTE_NOTA_TIMBANG_300) {
                         NotaTimbangScreen(
                             appViewModel = appViewModel,
@@ -348,7 +383,15 @@ private fun AuthenticatedAppNav(
                         DraftQueueScreen(
                             appViewModel = appViewModel,
                             onNavigateBack = { navController.popBackStack() },
-                            onProcessAsPurchase = { draft ->
+                            onEditEceranInForm = { draft ->
+                                notaEceranViewModel.loadFromWeighingDraft(draft)
+                                navigateTopLevel(ROUTE_NOTA_ECERAN)
+                            },
+                            onProcessNota30Purchase = { draft ->
+                                nota30ViewModel.loadFromWeighingDraft(draft)
+                                navigateTopLevel(ROUTE_NOTA_TIMBANG_30)
+                            },
+                            onProcessNota300Purchase = { draft ->
                                 nota300ViewModel.loadFromWeighingDraft(draft)
                                 navigateTopLevel(ROUTE_NOTA_TIMBANG_300)
                             },
@@ -454,6 +497,13 @@ private fun AuthenticatedAppNav(
 
                     composable(ROUTE_RIWAYAT) {
                         RiwayatScreen(
+                            appViewModel = appViewModel,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(ROUTE_REKAP_HISTORIS) {
+                        HistoricalSummaryScreen(
                             appViewModel = appViewModel,
                             onNavigateBack = { navController.popBackStack() }
                         )

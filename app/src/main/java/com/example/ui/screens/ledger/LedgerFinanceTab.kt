@@ -58,11 +58,14 @@ import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import androidx.compose.ui.text.input.ImeAction
+import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.FinancialSummary
 import java.util.Locale
-import kotlin.math.roundToLong
 
 private data class CustomerFinanceRow(
     val customerName: String,
@@ -741,49 +744,18 @@ private fun InitialBalanceDialog(
     onSave: (Double, Double) -> Unit
 ) {
     var cashInput by remember(initialCash) {
-        mutableStateOf(if (initialCash > 0.0) initialCash.roundToLong().toString() else "")
+        mutableStateOf(Formatters.formatCurrencyForInput(initialCash))
     }
     var bankInput by remember(initialBank) {
-        mutableStateOf(if (initialBank > 0.0) initialBank.roundToLong().toString() else "")
+        mutableStateOf(Formatters.formatCurrencyForInput(initialBank))
     }
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Atur Saldo Kas Awal") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Saldo awal menjadi dasar perhitungan Kas Tunai dan Kas Bank. Setiap pembelian, penjualan, cicilan, dan pengeluaran otomatis mengurangi atau menambah saldo.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = cashInput,
-                    onValueChange = { cashInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15) },
-                    label = { Text("Saldo Kas Tunai Awal (Rp)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("initial_cash_input")
-                )
-                OutlinedTextField(
-                    value = bankInput,
-                    onValueChange = { bankInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15) },
-                    label = { Text("Saldo Kas Bank Awal (Rp)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("initial_bank_input")
-                )
-            }
-        },
-        confirmButton = {
+        title = "Atur Saldo Kas Awal",
+        subtitle = "Saldo awal menjadi dasar perhitungan Kas Tunai dan Kas Bank.",
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
             Button(
                 onClick = {
                     onSave(
@@ -795,9 +767,46 @@ private fun InitialBalanceDialog(
             ) {
                 Text("Simpan", fontWeight = FontWeight.Bold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
         }
-    )
+    ) {
+        Text(
+            text = "Setiap pembelian, penjualan, cicilan, jurnal kas, dan pengeluaran otomatis mengurangi atau menambah saldo.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = cashInput,
+            onValueChange = { cashInput = CommodityRules.sanitizeCurrencyInput(it, maxLength = 15) },
+            label = { Text("Saldo Kas Tunai Awal (Rp)") },
+            prefix = { Text("Rp ") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next
+            ),
+            visualTransformation = CurrencyVisualTransformation,
+            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("initial_cash_input")
+        )
+        OutlinedTextField(
+            value = bankInput,
+            onValueChange = { bankInput = CommodityRules.sanitizeCurrencyInput(it, maxLength = 15) },
+            label = { Text("Saldo Kas Bank Awal (Rp)") },
+            prefix = { Text("Rp ") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done
+            ),
+            visualTransformation = CurrencyVisualTransformation,
+            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("initial_bank_input")
+        )
+    }
 }

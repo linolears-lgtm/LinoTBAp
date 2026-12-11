@@ -428,14 +428,14 @@ class GoogleDriveSheetsSyncService {
             listOf("", ""),
             listOf("AKUMULASI LABA RUGI KESELURUHAN", "NILAI (RP)"),
             listOf("Total Omzet Penjualan (${archive.sales.size} nota)", round2(totalRevenue)),
-            listOf("Total Modal Pokok FIFO", round2(totalFifo)),
-            listOf("Laba Kotor FIFO", round2(grossProfit)),
+            listOf("Total Modal Pokok", round2(totalFifo)),
+            listOf("Laba Kotor", round2(grossProfit)),
             listOf("Total Beban Pengeluaran (${archive.expenses.size} catatan)", round2(totalExpenses)),
             listOf("Laba Bersih Usaha", round2(netProfit)),
             listOf("", ""),
             listOf("JUMLAH DATA TERSIMPAN", "CATATAN"),
-            listOf("Pembelian (Nota 30 & 300)", archive.transactions.size),
-            listOf("Penjualan (FIFO)", archive.sales.size),
+            listOf("Pembelian (Nota 30, Eceran & 300)", archive.transactions.size),
+            listOf("Penjualan", archive.sales.size),
             listOf("Pengeluaran", archive.expenses.size),
             listOf("Jurnal Kas (Pindah/Modal/Koreksi)", archive.cashJournals.size),
             listOf("Kontak Nasabah & Buyer", archive.contacts.size),
@@ -483,8 +483,8 @@ class GoogleDriveSheetsSyncService {
         rows.add(
             listOf(
                 "Tanggal", "Pembeli", "Barang", "Stok Keluar (Kg)", "Berat Asli (Kg)",
-                "Selisih (Kg)", "Harga Jual/Kg", "Omzet", "Modal FIFO", "Laba Kotor",
-                "Tunai", "Bank", "Piutang", "Rincian FIFO"
+                "Selisih (Kg)", "Harga Jual/Kg", "Omzet", "Modal Pokok", "Laba Kotor",
+                "Tunai", "Bank", "Piutang", "Rincian Modal"
             )
         )
         archive.sales.sortedByDescending { it.saleDateMillis }.forEach { sale ->

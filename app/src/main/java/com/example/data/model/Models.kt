@@ -90,10 +90,13 @@ data class WeighingTransaction(
     val cashPaid: Double = 0.0,
     val bankPaid: Double = 0.0,
     val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
+    val totalNonCashObligation: Double
+        get() = unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0)
 }
 
 data class SyncedTransaction(
@@ -120,6 +123,7 @@ data class SalesTransaction(
     val cashReceived: Double = 0.0,
     val bankReceived: Double = 0.0,
     val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
     val weights: List<Double> = emptyList(),
     val weightCellIndices: List<Long> = emptyList(),
     val grossWeightKg: Double = 0.0,
@@ -134,6 +138,9 @@ data class SalesTransaction(
 ) {
     val hasWeighingDetails: Boolean
         get() = weights.isNotEmpty()
+
+    val totalNonCashObligation: Double
+        get() = unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0)
 
     fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
 }
@@ -197,9 +204,52 @@ enum class DebtEntryType(
         isCashInflow = true
     );
 
+    val isBayar: Boolean
+        get() = !isCashInflow
+
+    val isTerima: Boolean
+        get() = isCashInflow
+
+    val simplifiedActionLabel: String
+        get() = if (isBayar) "Bayar" else "Terima"
+
+    val simplifiedDetailLabel: String
+        get() = if (isBayar) "Bayar (Uang Keluar)" else "Terima (Uang Masuk)"
+
     companion object {
         fun fromRaw(raw: String?): DebtEntryType =
             entries.firstOrNull { it.name == raw } ?: RECEIVE_RECEIVABLE
+    }
+}
+
+enum class DebtActionMode(val label: String, val subtitle: String, val isBayar: Boolean) {
+    BAYAR("Bayar", "Uang keluar • Saldo naik (+)", true),
+    TERIMA("Terima", "Uang masuk • Saldo turun (−)", false)
+}
+
+data class NoteAllocationRecord(
+    val noteId: String,
+    val amount: Double
+) {
+    fun encode(): String {
+        val rounded = kotlin.math.round(amount * 100.0) / 100.0
+        val numStr = if (kotlin.math.abs(rounded - rounded.toLong()) < 0.005) {
+            rounded.toLong().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.2f", rounded)
+        }
+        return "${noteId.trim()}|$numStr"
+    }
+
+    companion object {
+        fun decode(raw: String): NoteAllocationRecord? {
+            val idx = raw.lastIndexOf('|')
+            if (idx <= 0 || idx >= raw.lastIndex) return null
+            val id = raw.substring(0, idx).trim()
+            val amt = raw.substring(idx + 1).trim().toDoubleOrNull() ?: return null
+            if (id.isEmpty() || amt <= 0.0) return null
+            return NoteAllocationRecord(noteId = id, amount = amt)
+        }
     }
 }
 
@@ -242,12 +292,15 @@ data class DebtLedgerEntry(
     val amount: Double = 0.0,
     val entryDateMillis: Long = System.currentTimeMillis(),
     val note: String = "",
+    val noteAllocations: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedContactType(): ContactType = ContactType.fromRaw(contactType)
     fun resolvedEntryType(): DebtEntryType = DebtEntryType.fromRaw(entryType)
     fun resolvedPaymentMethod(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+    fun parsedNoteAllocations(): List<NoteAllocationRecord> =
+        noteAllocations.mapNotNull { NoteAllocationRecord.decode(it) }
 }
 
 /**
@@ -271,11 +324,83 @@ data class WeighingSaleDraft(
     val sourceDraftId: String? = null
 )
 
+enum class StaffDraftKind(
+    val label: String,
+    val shortLabel: String,
+    val defaultGridCapacity: Long
+) {
+    ECERAN("Nota Eceran", "Eceran", 1L),
+    NOTA_30("Draf Nota 30", "Nota 30", 30L),
+    NOTA_300("Draf Nota 300", "Nota 300", 300L);
+
+    val isEceran: Boolean
+        get() = this == ECERAN
+
+    companion object {
+        fun fromRaw(raw: String?): StaffDraftKind =
+            entries.firstOrNull { it.name == raw } ?: NOTA_300
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WeighingDraftOriginalSnapshot(
+    val weighingDateMillis: Long = 0L,
+    val partyName: String = "",
+    val commodityName: String = "",
+    val note: String = "",
+    val weights: List<Double> = emptyList(),
+    val weightCellIndices: List<Long> = emptyList(),
+    val grossWeightKg: Double = 0.0,
+    val sackCount: Long = 0L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
+    val netAfterSackKg: Double = 0.0,
+    val deductionType: String = DeductionType.PERCENT.name,
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val pricePerKg: Double = 0.0,
+    val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0
+) {
+    fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
+
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "weighingDateMillis" to weighingDateMillis.coerceAtLeast(0L),
+        "partyName" to partyName.trim().take(100),
+        "commodityName" to commodityName.trim().take(80),
+        "note" to note.trim().take(160),
+        "weights" to weights,
+        "weightCellIndices" to weightCellIndices,
+        "grossWeightKg" to grossWeightKg.coerceAtLeast(0.0),
+        "sackCount" to sackCount.coerceIn(0L, 600L),
+        "sackTarePerSackKg" to sackTarePerSackKg.coerceIn(0.0, 50.0),
+        "autoSackDeductionKg" to autoSackDeductionKg.coerceAtLeast(0.0),
+        "netAfterSackKg" to netAfterSackKg.coerceAtLeast(0.0),
+        "deductionType" to resolvedDeductionType().name,
+        "deductionValue" to deductionValue.coerceAtLeast(0.0),
+        "deductionKg" to deductionKg.coerceAtLeast(0.0),
+        "netWeightKg" to netWeightKg.coerceAtLeast(0.0),
+        "pricePerKg" to pricePerKg.coerceAtLeast(0.0),
+        "totalPrice" to totalPrice.coerceAtLeast(0.0),
+        "cashPaid" to cashPaid.coerceAtLeast(0.0),
+        "bankPaid" to bankPaid.coerceAtLeast(0.0),
+        "unpaidAmount" to unpaidAmount.coerceAtLeast(0.0),
+        "settledAmount" to settledAmount.coerceAtLeast(0.0)
+    )
+}
+
 @Keep
 @IgnoreExtraProperties
 data class WeighingDraft(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val draftKind: String = StaffDraftKind.NOTA_300.name,
+    val gridCapacity: Long = 300L,
     val weighingDateMillis: Long = System.currentTimeMillis(),
     val partyName: String = "",
     val commodityName: String = "",
@@ -287,11 +412,91 @@ data class WeighingDraft(
     val sackTarePerSackKg: Double = 0.0,
     val autoSackDeductionKg: Double = 0.0,
     val netAfterSackKg: Double = 0.0,
+    val deductionType: String = DeductionType.PERCENT.name,
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val pricePerKg: Double = 0.0,
+    val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
     val createdByDeviceId: String = "",
     val createdByDeviceName: String = "",
+    val staffEditCount: Long = 0L,
+    val editedAtMillis: Long = 0L,
+    val editedByDeviceName: String = "",
+    val originalSnapshot: WeighingDraftOriginalSnapshot? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolvedDraftKind(): StaffDraftKind = StaffDraftKind.fromRaw(draftKind)
+
+    fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
+
+    fun effectiveGridCapacity(): Long = when (resolvedDraftKind()) {
+        StaffDraftKind.ECERAN -> 1L
+        StaffDraftKind.NOTA_30 -> 30L
+        StaffDraftKind.NOTA_300 -> 300L
+    }
+
+    fun effectiveNetWeightKg(): Double =
+        if (resolvedDraftKind() == StaffDraftKind.ECERAN && netWeightKg > 0.0) netWeightKg else netAfterSackKg
+
+    fun canBeEditedByStaff(): Boolean = staffEditCount < 1L
+
+    fun wasEditedByStaff(): Boolean = staffEditCount > 0L
+
+    fun captureOriginalSnapshot(): WeighingDraftOriginalSnapshot = WeighingDraftOriginalSnapshot(
+        weighingDateMillis = weighingDateMillis,
+        partyName = partyName,
+        commodityName = commodityName,
+        note = note,
+        weights = weights,
+        weightCellIndices = weightCellIndices,
+        grossWeightKg = grossWeightKg,
+        sackCount = sackCount,
+        sackTarePerSackKg = sackTarePerSackKg,
+        autoSackDeductionKg = autoSackDeductionKg,
+        netAfterSackKg = netAfterSackKg,
+        deductionType = resolvedDeductionType().name,
+        deductionValue = deductionValue,
+        deductionKg = deductionKg,
+        netWeightKg = effectiveNetWeightKg(),
+        pricePerKg = pricePerKg,
+        totalPrice = totalPrice,
+        cashPaid = cashPaid,
+        bankPaid = bankPaid,
+        unpaidAmount = unpaidAmount,
+        settledAmount = settledAmount
+    )
+
+    fun toPreviewPurchaseTransaction(): WeighingTransaction = WeighingTransaction(
+        id = id,
+        userId = userId,
+        transactionDateMillis = weighingDateMillis,
+        sellerName = partyName,
+        commodityName = commodityName,
+        weights = weights,
+        weightCellIndices = weightCellIndices,
+        grossWeightKg = grossWeightKg,
+        sackCount = sackCount,
+        gridCapacity = effectiveGridCapacity(),
+        sackTarePerSackKg = sackTarePerSackKg,
+        autoSackDeductionKg = autoSackDeductionKg,
+        deductionType = resolvedDeductionType().name,
+        deductionValue = deductionValue,
+        deductionKg = deductionKg,
+        netWeightKg = effectiveNetWeightKg(),
+        pricePerKg = pricePerKg,
+        totalPrice = totalPrice,
+        cashPaid = cashPaid,
+        bankPaid = bankPaid,
+        unpaidAmount = unpaidAmount,
+        settledAmount = settledAmount
+    )
+
     fun toWeighingSaleDraft(): WeighingSaleDraft = WeighingSaleDraft(
         dateMillis = weighingDateMillis,
         partyName = partyName,
@@ -318,18 +523,18 @@ data class SyncedWeighingDraft(
 
 enum class DeviceRole(val label: String, val shortLabel: String) {
     ADMIN("Admin (Akses Penuh)", "Admin"),
-    STAFF_NOTA_30("Karyawan (Nota 30 Saja)", "Nota 30"),
-    STAFF_NOTA_30_300("Karyawan (Nota 30 + Timbang 300)", "Nota 30 + 300");
+    STAFF_NOTA_30("Karyawan (Eceran, Nota 30 & 300)", "Karyawan"),
+    STAFF_NOTA_30_300("Karyawan (Eceran, Nota 30 & 300)", "Karyawan");
 
     val isStaff: Boolean
         get() = this != ADMIN
 
     val canAccessTimbang300: Boolean
-        get() = this != STAFF_NOTA_30
+        get() = true
 
     companion object {
         fun fromRaw(raw: String?): DeviceRole =
-            entries.firstOrNull { it.name == raw } ?: STAFF_NOTA_30
+            entries.firstOrNull { it.name == raw } ?: STAFF_NOTA_30_300
     }
 }
 

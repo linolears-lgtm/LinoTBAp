@@ -2,12 +2,46 @@ package com.example.domain
 
 import com.example.data.model.ContactType
 import com.example.data.model.CustomerContact
+import com.example.data.model.DebtActionMode
 import com.example.data.model.DebtEntryType
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
 import java.util.Locale
+import kotlin.math.abs
+
+enum class NoteAllocationMode(val label: String) {
+    AUTO_OLDEST("Otomatis (Tertua)"),
+    MANUAL("Pilih Manual")
+}
+
+data class UnpaidNoteCandidate(
+    val noteId: String,
+    val isPurchase: Boolean,
+    val dateMillis: Long,
+    val commodityName: String,
+    val totalValue: Double,
+    val currentUnpaid: Double,
+    val currentSettled: Double
+)
+
+data class PlannedNoteAllocation(
+    val note: UnpaidNoteCandidate,
+    val allocatedAmount: Double,
+    val remainingAfter: Double
+) {
+    val willBecomePaid: Boolean
+        get() = allocatedAmount > 0.5 && remainingAfter <= 0.5
+}
+
+data class NoteAllocationPlan(
+    val allocations: List<PlannedNoteAllocation>,
+    val totalAllocatedToNotes: Double,
+    val excessAmount: Double,
+    val balanceBefore: Double,
+    val balanceAfter: Double
+)
 
 data class PartyLedgerSummary(
     val key: String,
@@ -26,12 +60,26 @@ data class PartyLedgerSummary(
     val totalPayablePaid: Double,
     val currentReceivable: Double,
     val currentPayable: Double,
+    val netBalance: Double,
+    val unpaidNoteCount: Int,
+    val openUnpaidNoteTotal: Double,
+    val totalBayarOut: Double,
+    val totalTerimaIn: Double,
     val transactionCount: Int,
     val totalTransactionValue: Double,
     val cashFlowTotal: Double,
     val bankFlowTotal: Double,
     val debtEntryCount: Int
-)
+) {
+    val isReceivable: Boolean
+        get() = netBalance > 0.5
+
+    val isPayable: Boolean
+        get() = netBalance < -0.5
+
+    val isSettled: Boolean
+        get() = abs(netBalance) <= 0.5
+}
 
 data class DebtCashImpact(
     val cashIn: Double = 0.0,
@@ -104,15 +152,29 @@ object PartyBalanceCalculator {
             val initialReceivable = (saved?.initialReceivable ?: 0.0).coerceAtLeast(0.0)
             val initialPayable = (saved?.initialPayable ?: 0.0).coerceAtLeast(0.0)
 
-            val txReceivable = if (contactType == ContactType.BUYER) {
-                partySales.sumOf { it.unpaidAmount.coerceAtLeast(0.0) }
+            // Non-cash obligation of notes = unpaidAmount + settledAmount (= total - cash - bank).
+            // Keeping settledAmount separate from cashPaid/cashReceived preserves exact historical
+            // cash dates & balance sheets while letting unpaidAmount drop to 0 when settled.
+            val txReceivableObligation = if (contactType == ContactType.BUYER) {
+                partySales.sumOf { it.totalNonCashObligation }
             } else {
                 0.0
             }
-            val txPayable = if (contactType == ContactType.SUPPLIER) {
-                partyPurchases.sumOf { it.unpaidAmount.coerceAtLeast(0.0) }
+            val txPayableObligation = if (contactType == ContactType.SUPPLIER) {
+                partyPurchases.sumOf { it.totalNonCashObligation }
             } else {
                 0.0
+            }
+
+            val openUnpaidNotesCount = if (contactType == ContactType.SUPPLIER) {
+                partyPurchases.count { it.unpaidAmount > 0.5 }
+            } else {
+                partySales.count { it.unpaidAmount > 0.5 }
+            }
+            val openUnpaidNoteTotal = if (contactType == ContactType.SUPPLIER) {
+                partyPurchases.sumOf { it.unpaidAmount.coerceAtLeast(0.0) }
+            } else {
+                partySales.sumOf { it.unpaidAmount.coerceAtLeast(0.0) }
             }
 
             var kasbonGiven = 0.0
@@ -130,10 +192,19 @@ object PartyBalanceCalculator {
                 }
             }
 
-            val currentReceivable = (initialReceivable + txReceivable + kasbonGiven - receivablePaid)
-                .coerceAtLeast(0.0)
-            val currentPayable = (initialPayable + txPayable + loanReceived - payablePaid)
-                .coerceAtLeast(0.0)
+            val totalBayarOut = kasbonGiven + payablePaid
+            val totalTerimaIn = receivablePaid + loanReceived
+
+            // Single unified running balance (Rekening Koran):
+            //   (+) Positive = Piutang (party owes us: kasbon nasabah / piutang buyer)
+            //   (-) Negative = Utang Kita (we owe party: unpaid purchase notes / titipan & pinjaman bos)
+            //   (0) Zero     = Lunas / Impas
+            val rawNetBalance = (initialReceivable - initialPayable) +
+                (txReceivableObligation - txPayableObligation) +
+                (totalBayarOut - totalTerimaIn)
+            val netBalance = if (abs(rawNetBalance) <= 0.5) 0.0 else rawNetBalance
+            val currentReceivable = netBalance.coerceAtLeast(0.0)
+            val currentPayable = (-netBalance).coerceAtLeast(0.0)
 
             val txCount = if (contactType == ContactType.SUPPLIER) partyPurchases.size else partySales.size
             val totalTxValue = if (contactType == ContactType.SUPPLIER) {
@@ -161,14 +232,19 @@ object PartyBalanceCalculator {
                 savedContact = saved,
                 initialReceivable = initialReceivable,
                 initialPayable = initialPayable,
-                transactionReceivable = txReceivable,
-                transactionPayable = txPayable,
+                transactionReceivable = txReceivableObligation,
+                transactionPayable = txPayableObligation,
                 totalKasbonGiven = kasbonGiven,
                 totalReceivablePaid = receivablePaid,
                 totalLoanReceived = loanReceived,
                 totalPayablePaid = payablePaid,
                 currentReceivable = currentReceivable,
                 currentPayable = currentPayable,
+                netBalance = netBalance,
+                unpaidNoteCount = openUnpaidNotesCount,
+                openUnpaidNoteTotal = openUnpaidNoteTotal,
+                totalBayarOut = totalBayarOut,
+                totalTerimaIn = totalTerimaIn,
                 transactionCount = txCount,
                 totalTransactionValue = totalTxValue,
                 cashFlowTotal = cashFlow,
@@ -176,6 +252,138 @@ object PartyBalanceCalculator {
                 debtEntryCount = partyDebts.size
             )
         }.sortedBy { it.name.lowercase(idLocale) }
+    }
+
+    fun buildUnpaidNoteCandidates(
+        party: PartyLedgerSummary,
+        actionMode: DebtActionMode,
+        purchases: List<WeighingTransaction>,
+        sales: List<SalesTransaction>
+    ): List<UnpaidNoteCandidate> {
+        val normName = normalizeName(party.name)
+        return when {
+            actionMode == DebtActionMode.BAYAR && party.contactType == ContactType.SUPPLIER -> {
+                purchases
+                    .filter {
+                        it.id.isNotBlank() &&
+                            it.unpaidAmount > 0.5 &&
+                            normalizeName(it.sellerName) == normName
+                    }
+                    .sortedBy { it.transactionDateMillis }
+                    .map { tx ->
+                        UnpaidNoteCandidate(
+                            noteId = tx.id,
+                            isPurchase = true,
+                            dateMillis = tx.transactionDateMillis,
+                            commodityName = tx.commodityName,
+                            totalValue = tx.totalPrice,
+                            currentUnpaid = tx.unpaidAmount.coerceAtLeast(0.0),
+                            currentSettled = tx.settledAmount.coerceAtLeast(0.0)
+                        )
+                    }
+            }
+
+            actionMode == DebtActionMode.TERIMA && party.contactType == ContactType.BUYER -> {
+                sales
+                    .filter {
+                        it.id.isNotBlank() &&
+                            it.unpaidAmount > 0.5 &&
+                            normalizeName(it.buyerName) == normName
+                    }
+                    .sortedBy { it.saleDateMillis }
+                    .map { sale ->
+                        UnpaidNoteCandidate(
+                            noteId = sale.id,
+                            isPurchase = false,
+                            dateMillis = sale.saleDateMillis,
+                            commodityName = sale.commodityName,
+                            totalValue = sale.totalRevenue,
+                            currentUnpaid = sale.unpaidAmount.coerceAtLeast(0.0),
+                            currentSettled = sale.settledAmount.coerceAtLeast(0.0)
+                        )
+                    }
+            }
+
+            else -> emptyList()
+        }
+    }
+
+    fun computeNoteAllocationPlan(
+        actionMode: DebtActionMode,
+        amount: Double,
+        currentNetBalance: Double,
+        candidates: List<UnpaidNoteCandidate>,
+        allocationMode: NoteAllocationMode,
+        selectedManualIds: Set<String>
+    ): NoteAllocationPlan {
+        val cleanAmount = amount.coerceAtLeast(0.0)
+        val ordered = when (allocationMode) {
+            NoteAllocationMode.AUTO_OLDEST -> candidates.sortedBy { it.dateMillis }
+            NoteAllocationMode.MANUAL -> candidates
+                .filter { it.noteId in selectedManualIds }
+                .sortedBy { it.dateMillis }
+        }
+
+        var remaining = cleanAmount
+        val allocations = mutableListOf<PlannedNoteAllocation>()
+        for (note in ordered) {
+            if (remaining <= 0.005) break
+            val unpaid = note.currentUnpaid.coerceAtLeast(0.0)
+            if (unpaid <= 0.5) continue
+            val applied = minOf(remaining, unpaid)
+            remaining = (remaining - applied).coerceAtLeast(0.0)
+            val remAfterRaw = (unpaid - applied).coerceAtLeast(0.0)
+            val remAfter = if (remAfterRaw <= 0.5) 0.0 else remAfterRaw
+            allocations.add(
+                PlannedNoteAllocation(
+                    note = note,
+                    allocatedAmount = applied,
+                    remainingAfter = remAfter
+                )
+            )
+        }
+
+        val totalAllocated = allocations.sumOf { it.allocatedAmount }
+        val rawExcess = (cleanAmount - totalAllocated).coerceAtLeast(0.0)
+        val excess = if (rawExcess <= 0.5) 0.0 else rawExcess
+
+        val rawAfter = when (actionMode) {
+            DebtActionMode.BAYAR -> currentNetBalance + cleanAmount
+            DebtActionMode.TERIMA -> currentNetBalance - cleanAmount
+        }
+        val balanceAfter = if (abs(rawAfter) <= 0.5) 0.0 else rawAfter
+
+        return NoteAllocationPlan(
+            allocations = allocations,
+            totalAllocatedToNotes = totalAllocated,
+            excessAmount = excess,
+            balanceBefore = if (abs(currentNetBalance) <= 0.5) 0.0 else currentNetBalance,
+            balanceAfter = balanceAfter
+        )
+    }
+
+    fun resolveStoredEntryType(
+        actionMode: DebtActionMode,
+        currentNetBalance: Double,
+        allocatedToNotesTotal: Double
+    ): DebtEntryType {
+        return when (actionMode) {
+            DebtActionMode.BAYAR -> {
+                if (allocatedToNotesTotal > 0.5 || currentNetBalance < -0.5) {
+                    DebtEntryType.PAY_PAYABLE
+                } else {
+                    DebtEntryType.GIVE_KASBON
+                }
+            }
+
+            DebtActionMode.TERIMA -> {
+                if (allocatedToNotesTotal > 0.5 || currentNetBalance > 0.5) {
+                    DebtEntryType.RECEIVE_RECEIVABLE
+                } else {
+                    DebtEntryType.RECEIVE_LOAN
+                }
+            }
+        }
     }
 
     fun computeDebtCashImpact(debtEntries: List<DebtLedgerEntry>): DebtCashImpact {

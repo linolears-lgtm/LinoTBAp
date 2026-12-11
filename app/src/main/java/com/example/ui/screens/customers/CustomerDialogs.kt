@@ -19,14 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -60,16 +55,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ContactType
 import com.example.data.model.CustomerContact
-import com.example.data.model.DebtEntryType
 import com.example.data.model.DebtLedgerEntry
-import com.example.data.model.PaymentMethod
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.domain.PartyLedgerSummary
+import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.MutationDirectionBadge
+import com.example.ui.components.NetBalancePill
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.TabularNumericStyle
-import kotlin.math.roundToLong
+import kotlin.math.abs
+
+enum class PartyHighlightMode {
+    BOTH,
+    RECEIVABLE_ONLY,
+    PAYABLE_ONLY
+}
 
 @Composable
 fun PartySummaryCard(
@@ -80,11 +84,12 @@ fun PartySummaryCard(
     onCardClick: () -> Unit,
     onRecordMovementClick: () -> Unit
 ) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val cs = MaterialTheme.colorScheme
+    val borderColor = if (isSelected) cs.primary else cs.outlineVariant
     val containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        cs.primaryContainer.copy(alpha = 0.25f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainer
+        cs.surfaceContainer
     }
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -106,7 +111,9 @@ fun PartySummaryCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Row(
@@ -116,16 +123,16 @@ fun PartySummaryCard(
                         Text(
                             text = party.name,
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (showRoleBadge) {
                             val badgeColor = if (party.contactType == ContactType.SUPPLIER) {
-                                MaterialTheme.colorScheme.primary
+                                cs.primary
                             } else {
-                                MaterialTheme.colorScheme.tertiary
+                                cs.tertiary
                             }
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -154,13 +161,13 @@ fun PartySummaryCard(
                                     Icon(
                                         imageVector = Icons.Filled.LocationOn,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = cs.onSurfaceVariant,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = party.address,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -174,13 +181,13 @@ fun PartySummaryCard(
                                     Icon(
                                         imageVector = Icons.Filled.Phone,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = cs.onSurfaceVariant,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = party.phone,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = cs.onSurfaceVariant,
                                         maxLines = 1
                                     )
                                 }
@@ -189,92 +196,38 @@ fun PartySummaryCard(
                     } else {
                         Text(
                             text = if (party.savedContact == null) {
-                                "Dari transaksi • Ketuk untuk lengkapi desa/telepon"
+                                "Dari transaksi • Ketuk untuk lengkapi profil"
                             } else {
                                 "${party.transactionCount} nota tercatat"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = cs.onSurfaceVariant
                         )
                     }
                 }
 
-                when (highlightMode) {
-                    PartyHighlightMode.RECEIVABLE_ONLY -> {
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "PIUTANG",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            Text(
-                                text = Formatters.formatRupiah(party.currentReceivable),
-                                style = TabularNumericStyle.copy(fontSize = 15.sp),
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                    }
-
-                    PartyHighlightMode.PAYABLE_ONLY -> {
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "UTANG KITA",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                text = Formatters.formatRupiah(party.currentPayable),
-                                style = TabularNumericStyle.copy(fontSize = 15.sp),
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-
-                    PartyHighlightMode.BOTH -> {
-                        if (party.currentReceivable <= 0.5 && party.currentPayable <= 0.5) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            ) {
-                                Text(
-                                    text = "Lunas",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    }
+                // Single high-contrast signed balance pill (+ green Piutang, − red Utang Kita, neutral Lunas)
+                val displayNet = when (highlightMode) {
+                    PartyHighlightMode.RECEIVABLE_ONLY -> party.currentReceivable
+                    PartyHighlightMode.PAYABLE_ONLY -> -party.currentPayable
+                    PartyHighlightMode.BOTH -> party.netBalance
                 }
+                NetBalancePill(
+                    netBalance = displayNet,
+                    amountFontSize = 13.sp,
+                    compactZeroAsBadgeOnly = true
+                )
             }
 
-            if (highlightMode == PartyHighlightMode.BOTH &&
-                (party.currentReceivable > 0.5 || party.currentPayable > 0.5)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (party.currentReceivable > 0.5) {
-                        BalanceMiniChip(
-                            label = "Piutang",
-                            value = Formatters.formatRupiah(party.currentReceivable),
-                            accent = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (party.currentPayable > 0.5) {
-                        BalanceMiniChip(
-                            label = "Utang Kita",
-                            value = Formatters.formatRupiah(party.currentPayable),
-                            accent = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+            if (party.unpaidNoteCount > 0) {
+                Text(
+                    text = "${party.unpaidNoteCount} nota belum lunas (${Formatters.formatRupiah(party.openUnpaidNoteTotal)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.secondary
+                )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.55f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -282,9 +235,9 @@ fun PartySummaryCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${party.transactionCount} nota • ${party.debtEntryCount} cicilan/kasbon",
+                    text = "${party.transactionCount} nota • ${party.debtEntryCount} mutasi",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = cs.onSurfaceVariant
                 )
 
                 OutlinedButton(
@@ -299,50 +252,97 @@ fun PartySummaryCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Bayar / Kasbon", fontSize = 11.sp)
+                    Text("Bayar / Terima", fontSize = 11.sp)
                 }
             }
         }
     }
 }
 
-enum class PartyHighlightMode {
-    BOTH,
-    RECEIVABLE_ONLY,
-    PAYABLE_ONLY
-}
-
 @Composable
-private fun BalanceMiniChip(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
+private fun InitialSignedBalanceEditor(
+    isPositiveInitial: Boolean,
+    amountInput: String,
+    onDirectionChange: (Boolean) -> Unit,
+    onAmountChange: (String) -> Unit,
+    testTagPrefix: String
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = accent.copy(alpha = 0.12f),
-        modifier = modifier.border(1.dp, accent.copy(alpha = 0.35f), MaterialTheme.shapes.small)
-    ) {
+    val cs = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "SALDO AWAL (OPSIONAL)",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant
+        )
         Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isPositiveInitial) cs.primaryContainer else cs.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = if (isPositiveInitial) 1.5.dp else 1.dp,
+                    color = if (isPositiveInitial) cs.primary else cs.outlineVariant
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onDirectionChange(true) }
+                    .testTag("${testTagPrefix}_initial_plus")
+            ) {
+                Text(
+                    text = "+ Piutang Awal",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (isPositiveInitial) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (!isPositiveInitial) cs.errorContainer else cs.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = if (!isPositiveInitial) 1.5.dp else 1.dp,
+                    color = if (!isPositiveInitial) cs.error else cs.outlineVariant
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onDirectionChange(false) }
+                    .testTag("${testTagPrefix}_initial_minus")
+            ) {
+                Text(
+                    text = "− Utang Awal",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (!isPositiveInitial) cs.onErrorContainer else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = amountInput,
+            onValueChange = { onAmountChange(CommodityRules.sanitizeCurrencyInput(it, 15)) },
+            label = {
+                Text(
+                    if (isPositiveInitial) {
+                        "Nominal Piutang Awal (+) (Orang Utang ke Kita)"
+                    } else {
+                        "Nominal Utang Awal (−) (Kita Utang ke Orang)"
+                    }
+                )
+            },
+            prefix = { Text(if (isPositiveInitial) "+Rp " else "−Rp ") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            visualTransformation = CurrencyVisualTransformation,
+            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = value,
-                style = TabularNumericStyle.copy(fontSize = 12.sp),
-                color = accent,
-                maxLines = 1
-            )
-        }
+                .bringIntoViewOnFocus()
+                .testTag("${testTagPrefix}_initial_amount_input")
+        )
     }
 }
 
@@ -356,110 +356,15 @@ fun CustomerCreateDialog(
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
-    var initialReceivableInput by remember { mutableStateOf("") }
-    var initialPayableInput by remember { mutableStateOf("") }
+    var isPositiveInitial by remember { mutableStateOf(true) }
+    var initialAmountInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Tambah Catatan Customer", style = MaterialTheme.typography.titleLarge) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ContactType.entries.forEach { type ->
-                        FilterChip(
-                            selected = selectedType == type,
-                            onClick = { selectedType = type },
-                            label = { Text(type.label, fontSize = 11.sp, maxLines = 1) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("create_contact_type_${type.name}")
-                        )
-                    }
-                }
-
-                if (errorText != null) {
-                    Text(
-                        text = errorText.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it.take(100)
-                        errorText = null
-                    },
-                    label = { Text("Nama Langganan *") },
-                    placeholder = { Text("Contoh: Pak Hasan / CV. Sumber Rempah") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("contact_name_input")
-                )
-
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it.take(160) },
-                    label = { Text("Alamat / Desa (Opsional)") },
-                    placeholder = { Text("Contoh: Desa Sukamaju") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("contact_address_input")
-                )
-
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it.take(30) },
-                    label = { Text("Nomor Telepon / WA (Opsional)") },
-                    placeholder = { Text("08xxxxxxxxxx") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("contact_phone_input")
-                )
-
-                OutlinedTextField(
-                    value = initialReceivableInput,
-                    onValueChange = { initialReceivableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                    label = { Text("Saldo Piutang Awal (Orang Utang ke Kita)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("contact_initial_receivable_input")
-                )
-
-                OutlinedTextField(
-                    value = initialPayableInput,
-                    onValueChange = { initialPayableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                    label = { Text("Saldo Utang Awal (Kita Utang ke Orang)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("contact_initial_payable_input")
-                )
-            }
-        },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
             Button(
                 onClick = {
                     val trimmed = name.trim()
@@ -467,14 +372,15 @@ fun CustomerCreateDialog(
                         errorText = "Nama langganan wajib diisi."
                         return@Button
                     }
+                    val parsedInitial = CommodityRules.parseDecimalInput(initialAmountInput)
                     onSave(
                         CustomerContact(
                             contactType = selectedType.name,
                             name = trimmed,
                             address = address.trim(),
                             phone = phone.trim(),
-                            initialReceivable = CommodityRules.parseDecimalInput(initialReceivableInput),
-                            initialPayable = CommodityRules.parseDecimalInput(initialPayableInput)
+                            initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
+                            initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                         )
                     )
                 },
@@ -482,11 +388,485 @@ fun CustomerCreateDialog(
             ) {
                 Text("Simpan", fontWeight = FontWeight.Bold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ContactType.entries.forEach { type ->
+                    FilterChip(
+                        selected = selectedType == type,
+                        onClick = { selectedType = type },
+                        label = { Text(type.label, fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_contact_type_${type.name}")
+                    )
+                }
+            }
+
+            if (errorText != null) {
+                Text(
+                    text = errorText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it.take(100)
+                    errorText = null
+                },
+                label = { Text("Nama Langganan *") },
+                placeholder = { Text("Contoh: Pak Hasan / CV. Sumber Rempah") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("contact_name_input")
+            )
+
+            OutlinedTextField(
+                value = address,
+                onValueChange = { address = it.take(160) },
+                label = { Text("Alamat / Desa (Opsional)") },
+                placeholder = { Text("Contoh: Desa Sukamaju") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("contact_address_input")
+            )
+
+            OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it.take(30) },
+                label = { Text("Nomor Telepon / WA (Opsional)") },
+                placeholder = { Text("08xxxxxxxxxx") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("contact_phone_input")
+            )
+
+            InitialSignedBalanceEditor(
+                isPositiveInitial = isPositiveInitial,
+                amountInput = initialAmountInput,
+                onDirectionChange = { isPositiveInitial = it },
+                onAmountChange = { initialAmountInput = it },
+                testTagPrefix = "contact"
+            )
+        }
+    }
+}
+
+@Composable
+private fun PartyBalanceOverviewCard(
+    party: PartyLedgerSummary,
+    onOpenDebtMovement: () -> Unit,
+    buttonHeightDp: Int = 44
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = cs.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cs.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "SALDO BERSIH SAAT INI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    Text(
+                        text = when {
+                            party.isReceivable -> "Orang berutang ke kita (Piutang/Kasbon)"
+                            party.isPayable -> "Kita berutang ke orang (Utang/Titipan)"
+                            else -> "Tidak ada sisa utang maupun piutang"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                NetBalancePill(
+                    netBalance = party.netBalance,
+                    amountFontSize = 14.sp
+                )
+            }
+
+            if (party.unpaidNoteCount > 0) {
+                Text(
+                    text = "Nota belum lunas: ${party.unpaidNoteCount} nota (${Formatters.formatRupiah(party.openUnpaidNoteTotal)})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.secondary
+                )
+            }
+
+            val initialNet = party.initialReceivable - party.initialPayable
+            if (abs(initialNet) > 0.5 || party.totalBayarOut > 0.5 || party.totalTerimaIn > 0.5) {
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                Text(
+                    text = buildString {
+                        if (abs(initialNet) > 0.5) {
+                            append("Awal ${Formatters.formatSignedRupiah(initialNet)} • ")
+                        }
+                        append("Bayar (+) ${Formatters.formatRupiah(party.totalBayarOut)}")
+                        append(" • Terima (−) ${Formatters.formatRupiah(party.totalTerimaIn)}")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = cs.onSurfaceVariant
+                )
+            }
+
+            Button(
+                onClick = onOpenDebtMovement,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.secondary,
+                    contentColor = cs.onSecondary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(buttonHeightDp.dp)
+                    .testTag("detail_record_debt_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SwapHoriz,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Catat Bayar / Terima (Kas Tunai/Bank)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyHistoryTabContent(
+    party: PartyLedgerSummary,
+    partyPurchases: List<SyncedTransaction>,
+    partySales: List<SyncedSale>,
+    partyDebtEntries: List<DebtLedgerEntry>,
+    onOpenPurchaseDetail: (SyncedTransaction) -> Unit,
+    onOpenSaleDetail: (SyncedSale) -> Unit,
+    onOpenDebtEntryDetail: (DebtLedgerEntry) -> Unit,
+    onDeleteDebtEntry: (DebtLedgerEntry) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val noteCount = partyPurchases.size + partySales.size
+    val financeCount = partyDebtEntries.size
+    var historySubTab by remember(party.key) { mutableIntStateOf(0) }
+
+    // Separated sub-tabs: Riwayat Nota vs Riwayat Keuangan
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = historySubTab == 0,
+            onClick = { historySubTab = 0 },
+            label = { Text("Riwayat Nota ($noteCount)", fontSize = 12.sp, maxLines = 1) },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("customer_history_subtab_notes")
+        )
+        FilterChip(
+            selected = historySubTab == 1,
+            onClick = { historySubTab = 1 },
+            label = { Text("Riwayat Keuangan ($financeCount)", fontSize = 12.sp, maxLines = 1) },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("customer_history_subtab_finance")
+        )
+    }
+
+    if (historySubTab == 0) {
+        if (noteCount == 0) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = cs.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Belum ada riwayat nota untuk ${party.name}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+            return
+        }
+
+        if (partyPurchases.isNotEmpty()) {
+            Text(
+                text = "RIWAYAT NOTA PEMBELIAN (${partyPurchases.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.primary
+            )
+            partyPurchases.forEach { synced ->
+                val tx = synced.transaction
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = cs.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .border(1.dp, cs.outlineVariant, MaterialTheme.shapes.medium)
+                        .clickable { onOpenPurchaseDetail(synced) }
+                        .testTag("customer_history_purchase_item")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${tx.commodityName} • Netto ${Formatters.formatKg(tx.netWeightKg)}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "${Formatters.formatDateTime(tx.transactionDateMillis)} • Ketuk untuk lihat / print",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = Formatters.formatRupiah(tx.totalPrice),
+                                style = TabularNumericStyle.copy(fontSize = 13.sp),
+                                color = cs.onSurface
+                            )
+                            if (tx.unpaidAmount > 0.5) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = cs.errorContainer
+                                ) {
+                                    Text(
+                                        text = "Belum Lunas −${Formatters.formatRupiah(tx.unpaidAmount)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = cs.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = cs.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = if (tx.settledAmount > 0.5) "Lunas (Potong/Cicil)" else "Lunas",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (partySales.isNotEmpty()) {
+            Text(
+                text = "RIWAYAT NOTA PENJUALAN (${partySales.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.tertiary
+            )
+            partySales.forEach { synced ->
+                val sale = synced.sale
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = cs.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .border(1.dp, cs.outlineVariant, MaterialTheme.shapes.medium)
+                        .clickable { onOpenSaleDetail(synced) }
+                        .testTag("customer_history_sale_item")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${sale.commodityName} • ${Formatters.formatKg(sale.actualSoldKg)}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "${Formatters.formatDateTime(sale.saleDateMillis)} • Ketuk untuk lihat / print",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = Formatters.formatRupiah(sale.totalRevenue),
+                                style = TabularNumericStyle.copy(fontSize = 13.sp),
+                                color = cs.onSurface
+                            )
+                            if (sale.unpaidAmount > 0.5) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = cs.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "Belum Lunas +${Formatters.formatRupiah(sale.unpaidAmount)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = cs.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = cs.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = if (sale.settledAmount > 0.5) "Lunas (Potong/Cicil)" else "Lunas",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        if (partyDebtEntries.isEmpty()) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = cs.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Belum ada riwayat keuangan (Bayar / Terima) untuk ${party.name}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+            return
+        }
+
+        Text(
+            text = "RIWAYAT KEUANGAN — KETUK UNTUK BUKTI BAYAR / TERIMA",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.secondary
+        )
+        partyDebtEntries.forEach { entry ->
+            val type = entry.resolvedEntryType()
+            val method = entry.resolvedPaymentMethod()
+            val linkedCount = entry.parsedNoteAllocations().size
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = cs.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .border(1.dp, cs.outlineVariant.copy(alpha = 0.7f), MaterialTheme.shapes.medium)
+                    .clickable { onOpenDebtEntryDetail(entry) }
+                    .testTag("customer_history_finance_item_${entry.id}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MutationDirectionBadge(isBayar = type.isBayar)
+                            Text(
+                                text = method.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (linkedCount > 0) cs.secondaryContainer else cs.surfaceContainerHighest
+                            ) {
+                                Text(
+                                    text = if (linkedCount > 0) "Tertaut $linkedCount Nota" else "Tanda Kirim/Terima",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = if (linkedCount > 0) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = buildString {
+                                append(Formatters.formatDateTime(entry.entryDateMillis))
+                                if (entry.note.isNotBlank()) {
+                                    append(" • ")
+                                    append(entry.note)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = if (type.isBayar) {
+                            "+${Formatters.formatRupiah(entry.amount)}"
+                        } else {
+                            "−${Formatters.formatRupiah(entry.amount)}"
+                        },
+                        style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = if (type.isBayar) cs.onPrimaryContainer else cs.onErrorContainer
+                    )
+                    IconButton(
+                        onClick = { onDeleteDebtEntry(entry) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Hapus Mutasi",
+                            tint = cs.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -502,48 +882,39 @@ fun CustomerDetailDialog(
     onOpenDebtMovement: () -> Unit,
     onOpenPurchaseDetail: (SyncedTransaction) -> Unit,
     onOpenSaleDetail: (SyncedSale) -> Unit,
+    onOpenDebtEntryDetail: (DebtLedgerEntry) -> Unit = {},
     onDeleteDebtEntry: (DebtLedgerEntry) -> Unit
 ) {
+    val initialNet = party.initialReceivable - party.initialPayable
     var selectedTab by remember { mutableIntStateOf(0) }
     var name by remember(party.key, party.name) { mutableStateOf(party.name) }
     var address by remember(party.key, party.address) { mutableStateOf(party.address) }
     var phone by remember(party.key, party.phone) { mutableStateOf(party.phone) }
-    var initialReceivableInput by remember(party.key, party.initialReceivable) {
-        mutableStateOf(
-            if (party.initialReceivable > 0.0) party.initialReceivable.roundToLong().toString() else ""
-        )
-    }
-    var initialPayableInput by remember(party.key, party.initialPayable) {
-        mutableStateOf(
-            if (party.initialPayable > 0.0) party.initialPayable.roundToLong().toString() else ""
-        )
+    var isPositiveInitial by remember(party.key, initialNet) { mutableStateOf(initialNet >= 0.0) }
+    var initialAmountInput by remember(party.key, initialNet) {
+        mutableStateOf(Formatters.formatCurrencyForInput(abs(initialNet)))
     }
     var errorText by remember(party.key) { mutableStateOf<String?>(null) }
 
     val totalHistoryCount = partyPurchases.size + partySales.size + partyDebtEntries.size
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(
-                    text = party.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = party.contactType.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column {
+                    Text(
+                        text = party.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = party.contactType.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
                 PrimaryTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -561,353 +932,18 @@ fun CustomerDetailDialog(
                         modifier = Modifier.testTag("customer_detail_tab_history")
                     )
                 }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (selectedTab == 0) {
-                        // Balance Breakdown Summary Card
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "RINGKASAN SALDO SAAT INI",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                BalanceRow(
-                                    label = "Sisa Piutang (Orang Utang ke Kita)",
-                                    value = Formatters.formatRupiah(party.currentReceivable),
-                                    accent = MaterialTheme.colorScheme.secondary,
-                                    bold = true
-                                )
-                                if (party.initialReceivable > 0.5 || party.transactionReceivable > 0.5 ||
-                                    party.totalKasbonGiven > 0.5 || party.totalReceivablePaid > 0.5
-                                ) {
-                                    Text(
-                                        text = "Awal ${Formatters.formatRupiah(party.initialReceivable)} + Nota ${Formatters.formatRupiah(party.transactionReceivable)} + Kasbon ${Formatters.formatRupiah(party.totalKasbonGiven)} − Bayar ${Formatters.formatRupiah(party.totalReceivablePaid)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                                BalanceRow(
-                                    label = "Sisa Utang Kita (Kita Utang ke Orang)",
-                                    value = Formatters.formatRupiah(party.currentPayable),
-                                    accent = MaterialTheme.colorScheme.error,
-                                    bold = true
-                                )
-                                if (party.initialPayable > 0.5 || party.transactionPayable > 0.5 ||
-                                    party.totalLoanReceived > 0.5 || party.totalPayablePaid > 0.5
-                                ) {
-                                    Text(
-                                        text = "Awal ${Formatters.formatRupiah(party.initialPayable)} + Nota ${Formatters.formatRupiah(party.transactionPayable)} + Pinjaman ${Formatters.formatRupiah(party.totalLoanReceived)} − Bayar ${Formatters.formatRupiah(party.totalPayablePaid)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Button(
-                                    onClick = onOpenDebtMovement,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondary,
-                                        contentColor = MaterialTheme.colorScheme.onSecondary
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .testTag("detail_record_debt_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.SwapHoriz,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Catat Cicilan / Kasbon (Kas Tunai/Bank)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = "EDIT PROFIL & SALDO AWAL",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        if (errorText != null) {
-                            Text(
-                                text = errorText.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = {
-                                name = it.take(100)
-                                errorText = null
-                            },
-                            label = { Text("Nama Langganan") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_contact_name_input")
-                        )
-                        OutlinedTextField(
-                            value = address,
-                            onValueChange = { address = it.take(160) },
-                            label = { Text("Alamat / Desa") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_contact_address_input")
-                        )
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it.take(30) },
-                            label = { Text("Nomor Telepon / WA") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_contact_phone_input")
-                        )
-                        OutlinedTextField(
-                            value = initialReceivableInput,
-                            onValueChange = { initialReceivableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                            label = { Text("Saldo Piutang Awal (Rp)") },
-                            prefix = { Text("Rp ") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_contact_receivable_input")
-                        )
-                        OutlinedTextField(
-                            value = initialPayableInput,
-                            onValueChange = { initialPayableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                            label = { Text("Saldo Utang Awal (Rp)") },
-                            prefix = { Text("Rp ") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("edit_contact_payable_input")
-                        )
-                    } else {
-                        // Filtered Transaction & Debt History for ONLY this customer's name
-                        if (totalHistoryCount == 0) {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Belum ada riwayat nota maupun cicilan/kasbon untuk ${party.name}.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                        } else {
-                            if (partyPurchases.isNotEmpty()) {
-                                Text(
-                                    text = "RIWAYAT NOTA PEMBELIAN (${partyPurchases.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                partyPurchases.forEach { synced ->
-                                    val tx = synced.transaction
-                                    Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(MaterialTheme.shapes.medium)
-                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                                            .clickable { onOpenPurchaseDetail(synced) }
-                                            .testTag("customer_history_purchase_item")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${tx.commodityName} • Netto ${Formatters.formatKg(tx.netWeightKg)}",
-                                                    style = MaterialTheme.typography.titleSmall
-                                                )
-                                                Text(
-                                                    text = "${Formatters.formatDateTime(tx.transactionDateMillis)} • Ketuk untuk lihat / print",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = Formatters.formatRupiah(tx.totalPrice),
-                                                    style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                if (tx.unpaidAmount > 0.5) {
-                                                    Text(
-                                                        text = "Utang ${Formatters.formatRupiah(tx.unpaidAmount)}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.error
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (partySales.isNotEmpty()) {
-                                Text(
-                                    text = "RIWAYAT NOTA PENJUALAN (${partySales.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.tertiary
-                                )
-                                partySales.forEach { synced ->
-                                    val sale = synced.sale
-                                    Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(MaterialTheme.shapes.medium)
-                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                                            .clickable { onOpenSaleDetail(synced) }
-                                            .testTag("customer_history_sale_item")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${sale.commodityName} • ${Formatters.formatKg(sale.actualSoldKg)}",
-                                                    style = MaterialTheme.typography.titleSmall
-                                                )
-                                                Text(
-                                                    text = "${Formatters.formatDateTime(sale.saleDateMillis)} • Ketuk untuk lihat / print",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text(
-                                                    text = Formatters.formatRupiah(sale.totalRevenue),
-                                                    style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                if (sale.unpaidAmount > 0.5) {
-                                                    Text(
-                                                        text = "Piutang ${Formatters.formatRupiah(sale.unpaidAmount)}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.secondary
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (partyDebtEntries.isNotEmpty()) {
-                                Text(
-                                    text = "RIWAYAT CICILAN & KASBON (${partyDebtEntries.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                                partyDebtEntries.forEach { entry ->
-                                    val type = entry.resolvedEntryType()
-                                    val method = entry.resolvedPaymentMethod()
-                                    Surface(
-                                        shape = MaterialTheme.shapes.medium,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${type.shortLabel} (${method.label})",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = if (type.affectsReceivable) {
-                                                        MaterialTheme.colorScheme.secondary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.error
-                                                    }
-                                                )
-                                                Text(
-                                                    text = buildString {
-                                                        append(Formatters.formatDateShort(entry.entryDateMillis))
-                                                        if (entry.note.isNotBlank()) {
-                                                            append(" • ")
-                                                            append(entry.note)
-                                                        }
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Text(
-                                                text = Formatters.formatRupiah(entry.amount),
-                                                style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            IconButton(
-                                                onClick = { onDeleteDebtEntry(entry) },
-                                                modifier = Modifier.size(36.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.DeleteOutline,
-                                                    contentDescription = "Hapus Mutasi",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         },
-        confirmButton = {
+        buttons = {
+            if (selectedTab == 0 && party.savedContact != null) {
+                TextButton(
+                    onClick = { onDeleteProfile(party.savedContact) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Hapus")
+                }
+            }
+            TextButton(onClick = onDismiss) { Text(if (selectedTab == 0) "Batal" else "Tutup") }
             if (selectedTab == 0) {
                 Button(
                     onClick = {
@@ -916,14 +952,15 @@ fun CustomerDetailDialog(
                             errorText = "Nama langganan wajib diisi."
                             return@Button
                         }
+                        val parsedInitial = CommodityRules.parseDecimalInput(initialAmountInput)
                         val existing = party.savedContact
                         val updated = (existing ?: CustomerContact()).copy(
                             contactType = party.contactType.name,
                             name = trimmed,
                             address = address.trim(),
                             phone = phone.trim(),
-                            initialReceivable = CommodityRules.parseDecimalInput(initialReceivableInput),
-                            initialPayable = CommodityRules.parseDecimalInput(initialPayableInput)
+                            initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
+                            initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                         )
                         onSaveProfile(updated)
                     },
@@ -931,26 +968,89 @@ fun CustomerDetailDialog(
                 ) {
                     Text("Simpan Profil", fontWeight = FontWeight.Bold)
                 }
-            } else {
-                TextButton(onClick = onDismiss) { Text("Tutup") }
-            }
-        },
-        dismissButton = {
-            if (selectedTab == 0 && party.savedContact != null) {
-                Row {
-                    TextButton(
-                        onClick = { onDeleteProfile(party.savedContact) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Text("Hapus")
-                    }
-                    TextButton(onClick = onDismiss) { Text("Batal") }
-                }
-            } else if (selectedTab == 0) {
-                TextButton(onClick = onDismiss) { Text("Tutup") }
             }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (selectedTab == 0) {
+                PartyBalanceOverviewCard(
+                    party = party,
+                    onOpenDebtMovement = onOpenDebtMovement,
+                    buttonHeightDp = 44
+                )
+
+                Text(
+                    text = "EDIT PROFIL & SALDO AWAL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (errorText != null) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it.take(100)
+                        errorText = null
+                    },
+                    label = { Text("Nama Langganan") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                        .testTag("edit_contact_name_input")
+                )
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it.take(160) },
+                    label = { Text("Alamat / Desa") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                        .testTag("edit_contact_address_input")
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it.take(30) },
+                    label = { Text("Nomor Telepon / WA") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bringIntoViewOnFocus()
+                        .testTag("edit_contact_phone_input")
+                )
+                InitialSignedBalanceEditor(
+                    isPositiveInitial = isPositiveInitial,
+                    amountInput = initialAmountInput,
+                    onDirectionChange = { isPositiveInitial = it },
+                    onAmountChange = { initialAmountInput = it },
+                    testTagPrefix = "edit_contact"
+                )
+            } else {
+                PartyHistoryTabContent(
+                    party = party,
+                    partyPurchases = partyPurchases,
+                    partySales = partySales,
+                    partyDebtEntries = partyDebtEntries,
+                    onOpenPurchaseDetail = onOpenPurchaseDetail,
+                    onOpenSaleDetail = onOpenSaleDetail,
+                    onOpenDebtEntryDetail = onOpenDebtEntryDetail,
+                    onDeleteDebtEntry = onDeleteDebtEntry
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -965,22 +1065,18 @@ fun CustomerDetailPane(
     onOpenDebtMovement: () -> Unit,
     onOpenPurchaseDetail: (SyncedTransaction) -> Unit,
     onOpenSaleDetail: (SyncedSale) -> Unit,
+    onOpenDebtEntryDetail: (DebtLedgerEntry) -> Unit = {},
     onDeleteDebtEntry: (DebtLedgerEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val initialNet = party.initialReceivable - party.initialPayable
     var selectedTab by remember { mutableIntStateOf(0) }
     var name by remember(party.key, party.name) { mutableStateOf(party.name) }
     var address by remember(party.key, party.address) { mutableStateOf(party.address) }
     var phone by remember(party.key, party.phone) { mutableStateOf(party.phone) }
-    var initialReceivableInput by remember(party.key, party.initialReceivable) {
-        mutableStateOf(
-            if (party.initialReceivable > 0.0) party.initialReceivable.roundToLong().toString() else ""
-        )
-    }
-    var initialPayableInput by remember(party.key, party.initialPayable) {
-        mutableStateOf(
-            if (party.initialPayable > 0.0) party.initialPayable.roundToLong().toString() else ""
-        )
+    var isPositiveInitial by remember(party.key, initialNet) { mutableStateOf(initialNet >= 0.0) }
+    var initialAmountInput by remember(party.key, initialNet) {
+        mutableStateOf(Formatters.formatCurrencyForInput(abs(initialNet)))
     }
     var errorText by remember(party.key) { mutableStateOf<String?>(null) }
 
@@ -1058,78 +1154,11 @@ fun CustomerDetailPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (selectedTab == 0) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "RINGKASAN SALDO SAAT INI",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            BalanceRow(
-                                label = "Sisa Piutang (Orang Utang ke Kita)",
-                                value = Formatters.formatRupiah(party.currentReceivable),
-                                accent = MaterialTheme.colorScheme.secondary,
-                                bold = true
-                            )
-                            if (party.initialReceivable > 0.5 || party.transactionReceivable > 0.5 ||
-                                party.totalKasbonGiven > 0.5 || party.totalReceivablePaid > 0.5
-                            ) {
-                                Text(
-                                    text = "Awal ${Formatters.formatRupiah(party.initialReceivable)} + Nota ${Formatters.formatRupiah(party.transactionReceivable)} + Kasbon ${Formatters.formatRupiah(party.totalKasbonGiven)} − Bayar ${Formatters.formatRupiah(party.totalReceivablePaid)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                            BalanceRow(
-                                label = "Sisa Utang Kita (Kita Utang ke Orang)",
-                                value = Formatters.formatRupiah(party.currentPayable),
-                                accent = MaterialTheme.colorScheme.error,
-                                bold = true
-                            )
-                            if (party.initialPayable > 0.5 || party.transactionPayable > 0.5 ||
-                                party.totalLoanReceived > 0.5 || party.totalPayablePaid > 0.5
-                            ) {
-                                Text(
-                                    text = "Awal ${Formatters.formatRupiah(party.initialPayable)} + Nota ${Formatters.formatRupiah(party.transactionPayable)} + Pinjaman ${Formatters.formatRupiah(party.totalLoanReceived)} − Bayar ${Formatters.formatRupiah(party.totalPayablePaid)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Button(
-                                onClick = onOpenDebtMovement,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("detail_record_debt_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SwapHoriz,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Catat Cicilan / Kasbon (Kas Tunai/Bank)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        }
-                    }
+                    PartyBalanceOverviewCard(
+                        party = party,
+                        onOpenDebtMovement = onOpenDebtMovement,
+                        buttonHeightDp = 48
+                    )
 
                     Text(
                         text = "EDIT PROFIL & SALDO AWAL",
@@ -1155,6 +1184,7 @@ fun CustomerDetailPane(
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .bringIntoViewOnFocus()
                             .testTag("edit_contact_name_input")
                     )
 
@@ -1169,6 +1199,7 @@ fun CustomerDetailPane(
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
+                                .bringIntoViewOnFocus()
                                 .testTag("edit_contact_address_input")
                         )
                         OutlinedTextField(
@@ -1179,39 +1210,18 @@ fun CustomerDetailPane(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             modifier = Modifier
                                 .weight(1f)
+                                .bringIntoViewOnFocus()
                                 .testTag("edit_contact_phone_input")
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = initialReceivableInput,
-                            onValueChange = { initialReceivableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                            label = { Text("Saldo Piutang Awal (Rp)") },
-                            prefix = { Text("Rp ") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("edit_contact_receivable_input")
-                        )
-                        OutlinedTextField(
-                            value = initialPayableInput,
-                            onValueChange = { initialPayableInput = CommodityRules.sanitizeDecimalString(it, 15) },
-                            label = { Text("Saldo Utang Awal (Rp)") },
-                            prefix = { Text("Rp ") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("edit_contact_payable_input")
-                        )
-                    }
+                    InitialSignedBalanceEditor(
+                        isPositiveInitial = isPositiveInitial,
+                        amountInput = initialAmountInput,
+                        onDirectionChange = { isPositiveInitial = it },
+                        onAmountChange = { initialAmountInput = it },
+                        testTagPrefix = "edit_contact"
+                    )
 
                     Button(
                         onClick = {
@@ -1220,14 +1230,15 @@ fun CustomerDetailPane(
                                 errorText = "Nama langganan wajib diisi."
                                 return@Button
                             }
+                            val parsedInitial = CommodityRules.parseDecimalInput(initialAmountInput)
                             val existing = party.savedContact
                             val updated = (existing ?: CustomerContact()).copy(
                                 contactType = party.contactType.name,
                                 name = trimmed,
                                 address = address.trim(),
                                 phone = phone.trim(),
-                                initialReceivable = CommodityRules.parseDecimalInput(initialReceivableInput),
-                                initialPayable = CommodityRules.parseDecimalInput(initialPayableInput)
+                                initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
+                                initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                             )
                             onSaveProfile(updated)
                         },
@@ -1239,463 +1250,18 @@ fun CustomerDetailPane(
                         Text("Simpan Perubahan Profil", fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    if (totalHistoryCount == 0) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Belum ada riwayat nota maupun cicilan/kasbon untuk ${party.name}.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    } else {
-                        if (partyPurchases.isNotEmpty()) {
-                            Text(
-                                text = "RIWAYAT NOTA PEMBELIAN (${partyPurchases.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            partyPurchases.forEach { synced ->
-                                val tx = synced.transaction
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                                        .clickable { onOpenPurchaseDetail(synced) }
-                                        .testTag("customer_history_purchase_item")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${tx.commodityName} • Netto ${Formatters.formatKg(tx.netWeightKg)}",
-                                                style = MaterialTheme.typography.titleSmall
-                                            )
-                                            Text(
-                                                text = "${Formatters.formatDateTime(tx.transactionDateMillis)} • Ketuk untuk lihat / print",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = Formatters.formatRupiah(tx.totalPrice),
-                                                style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            if (tx.unpaidAmount > 0.5) {
-                                                Text(
-                                                    text = "Utang ${Formatters.formatRupiah(tx.unpaidAmount)}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (partySales.isNotEmpty()) {
-                            Text(
-                                text = "RIWAYAT NOTA PENJUALAN (${partySales.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                            partySales.forEach { synced ->
-                                val sale = synced.sale
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                                        .clickable { onOpenSaleDetail(synced) }
-                                        .testTag("customer_history_sale_item")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${sale.commodityName} • ${Formatters.formatKg(sale.actualSoldKg)}",
-                                                style = MaterialTheme.typography.titleSmall
-                                            )
-                                            Text(
-                                                text = "${Formatters.formatDateTime(sale.saleDateMillis)} • Ketuk untuk lihat / print",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = Formatters.formatRupiah(sale.totalRevenue),
-                                                style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            if (sale.unpaidAmount > 0.5) {
-                                                Text(
-                                                    text = "Piutang ${Formatters.formatRupiah(sale.unpaidAmount)}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.secondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (partyDebtEntries.isNotEmpty()) {
-                            Text(
-                                text = "RIWAYAT CICILAN & KASBON (${partyDebtEntries.size})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            partyDebtEntries.forEach { entry ->
-                                val type = entry.resolvedEntryType()
-                                val method = entry.resolvedPaymentMethod()
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${type.shortLabel} (${method.label})",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (type.affectsReceivable) {
-                                                    MaterialTheme.colorScheme.secondary
-                                                } else {
-                                                    MaterialTheme.colorScheme.error
-                                                }
-                                            )
-                                            Text(
-                                                text = buildString {
-                                                    append(Formatters.formatDateShort(entry.entryDateMillis))
-                                                    if (entry.note.isNotBlank()) {
-                                                        append(" • ")
-                                                        append(entry.note)
-                                                    }
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Text(
-                                            text = Formatters.formatRupiah(entry.amount),
-                                            style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        IconButton(
-                                            onClick = { onDeleteDebtEntry(entry) },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.DeleteOutline,
-                                                contentDescription = "Hapus Mutasi",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    PartyHistoryTabContent(
+                        party = party,
+                        partyPurchases = partyPurchases,
+                        partySales = partySales,
+                        partyDebtEntries = partyDebtEntries,
+                        onOpenPurchaseDetail = onOpenPurchaseDetail,
+                        onOpenSaleDetail = onOpenSaleDetail,
+                        onOpenDebtEntryDetail = onOpenDebtEntryDetail,
+                        onDeleteDebtEntry = onDeleteDebtEntry
+                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-fun DebtMovementDialog(
-    party: PartyLedgerSummary,
-    defaultEntryType: DebtEntryType,
-    onDismiss: () -> Unit,
-    onSave: (DebtLedgerEntry) -> Unit
-) {
-    var selectedType by remember(party.key, defaultEntryType) { mutableStateOf(defaultEntryType) }
-    var selectedMethod by remember { mutableStateOf(PaymentMethod.CASH) }
-    var amountInput by remember { mutableStateOf("") }
-    var noteInput by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
-
-    val quickFullAmount = when (selectedType) {
-        DebtEntryType.RECEIVE_RECEIVABLE -> party.currentReceivable
-        DebtEntryType.PAY_PAYABLE -> party.currentPayable
-        else -> 0.0
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.ReceiptLong,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(30.dp)
-            )
-        },
-        title = {
-            Column {
-                Text("Catat Cicilan / Kasbon", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = "${party.name} (${party.contactType.shortBadge})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "JENIS MUTASI",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedType == DebtEntryType.RECEIVE_RECEIVABLE,
-                            onClick = { selectedType = DebtEntryType.RECEIVE_RECEIVABLE },
-                            label = { Text("Bayar Piutang", fontSize = 11.sp) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("debt_type_receive_receivable")
-                        )
-                        FilterChip(
-                            selected = selectedType == DebtEntryType.GIVE_KASBON,
-                            onClick = { selectedType = DebtEntryType.GIVE_KASBON },
-                            label = { Text("Beri Kasbon", fontSize = 11.sp) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("debt_type_give_kasbon")
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedType == DebtEntryType.PAY_PAYABLE,
-                            onClick = { selectedType = DebtEntryType.PAY_PAYABLE },
-                            label = { Text("Bayar Utang", fontSize = 11.sp) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("debt_type_pay_payable")
-                        )
-                        FilterChip(
-                            selected = selectedType == DebtEntryType.RECEIVE_LOAN,
-                            onClick = { selectedType = DebtEntryType.RECEIVE_LOAN },
-                            label = { Text("Terima Pinjaman", fontSize = 11.sp) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("debt_type_receive_loan")
-                        )
-                    }
-                }
-
-                // Live explanation banner
-                val effectText = when (selectedType) {
-                    DebtEntryType.RECEIVE_RECEIVABLE -> "Piutang berkurang • ${selectedMethod.label} BERTAMBAH"
-                    DebtEntryType.GIVE_KASBON -> "Piutang bertambah • ${selectedMethod.label} BERKURANG"
-                    DebtEntryType.PAY_PAYABLE -> "Utang kita berkurang • ${selectedMethod.label} BERKURANG"
-                    DebtEntryType.RECEIVE_LOAN -> "Utang kita bertambah • ${selectedMethod.label} BERTAMBAH"
-                }
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = effectText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selectedType.isCashInflow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                    )
-                }
-
-                Text(
-                    text = "SUMBER / TUJUAN KAS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedMethod == PaymentMethod.CASH,
-                        onClick = { selectedMethod = PaymentMethod.CASH },
-                        label = { Text("Kas Tunai") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Payments,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("debt_method_cash")
-                    )
-                    FilterChip(
-                        selected = selectedMethod == PaymentMethod.BANK,
-                        onClick = { selectedMethod = PaymentMethod.BANK },
-                        label = { Text("Kas Bank") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.AccountBalance,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("debt_method_bank")
-                    )
-                }
-
-                if (errorText != null) {
-                    Text(
-                        text = errorText.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                OutlinedTextField(
-                    value = amountInput,
-                    onValueChange = {
-                        amountInput = CommodityRules.sanitizeDecimalString(it, 15)
-                        errorText = null
-                    },
-                    label = { Text("Nominal (Rp) *") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 16.sp),
-                    trailingIcon = if (quickFullAmount > 0.5) {
-                        {
-                            TextButton(
-                                onClick = {
-                                    amountInput = quickFullAmount.roundToLong().toString()
-                                    errorText = null
-                                }
-                            ) {
-                                Text("Lunas", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    } else null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("debt_amount_input")
-                )
-
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it.take(160) },
-                    label = { Text("Catatan Singkat (Opsional)") },
-                    placeholder = { Text("Misal: Cicilan tahap 1 / Panjar panen") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("debt_note_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val amount = CommodityRules.parseDecimalInput(amountInput)
-                    if (amount <= 0.0) {
-                        errorText = "Masukkan nominal lebih dari Rp 0."
-                        return@Button
-                    }
-                    onSave(
-                        DebtLedgerEntry(
-                            contactType = party.contactType.name,
-                            contactName = party.name,
-                            entryType = selectedType.name,
-                            paymentMethod = selectedMethod.name,
-                            amount = amount,
-                            entryDateMillis = System.currentTimeMillis(),
-                            note = noteInput.trim()
-                        )
-                    )
-                },
-                modifier = Modifier.testTag("save_debt_entry_button")
-            ) {
-                Text("Simpan Mutasi", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
-        }
-    )
-}
-
-@Composable
-private fun BalanceRow(
-    label: String,
-    value: String,
-    accent: Color,
-    bold: Boolean = false
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = value,
-            style = TabularNumericStyle.copy(
-                fontSize = if (bold) 14.sp else 12.sp,
-                fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = accent
-        )
     }
 }

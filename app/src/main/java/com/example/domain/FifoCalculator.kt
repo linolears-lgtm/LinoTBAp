@@ -23,8 +23,18 @@ data class FifoCalculationResult(
     val consumedLayers: List<FifoConsumption>,
     val breakdownSummary: String,
     val availableBeforeSaleKg: Double,
+    val availableBeforeSaleValueRp: Double = 0.0,
     val shortageKg: Double
-)
+) {
+    val consumedKg: Double
+        get() = consumedLayers.sumOf { it.usedKg }
+
+    val averageSelectedCostPerKg: Double
+        get() = if (consumedKg > 0.00001) totalCost / consumedKg else 0.0
+
+    val availableAverageCostPerKg: Double
+        get() = if (availableBeforeSaleKg > 0.00001) availableBeforeSaleValueRp / availableBeforeSaleKg else 0.0
+}
 
 data class CommodityStockSummary(
     val commodityName: String,
@@ -108,6 +118,7 @@ object FifoCalculator {
     ): FifoCalculationResult {
         val layers = computeRemainingLayers(commodityName, purchases, existingSales)
         val availableBefore = layers.sumOf { it.remainingKg }
+        val availableBeforeValue = layers.sumOf { it.remainingKg * it.pricePerKg }
 
         if (stockSoldKg <= EPSILON) {
             return FifoCalculationResult(
@@ -115,6 +126,7 @@ object FifoCalculator {
                 consumedLayers = emptyList(),
                 breakdownSummary = "",
                 availableBeforeSaleKg = availableBefore,
+                availableBeforeSaleValueRp = availableBeforeValue,
                 shortageKg = 0.0
             )
         }
@@ -166,6 +178,7 @@ object FifoCalculator {
             consumedLayers = mergedLines,
             breakdownSummary = summary,
             availableBeforeSaleKg = availableBefore,
+            availableBeforeSaleValueRp = availableBeforeValue,
             shortageKg = shortage
         )
     }

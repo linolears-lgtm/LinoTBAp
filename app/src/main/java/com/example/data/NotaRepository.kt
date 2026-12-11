@@ -14,6 +14,7 @@ import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.NoteAllocationRecord
 import com.example.data.model.SalesTransaction
 import com.example.data.model.SyncedCashJournalEntry
 import com.example.data.model.SyncedExpenseEntry
@@ -31,6 +32,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -532,6 +534,7 @@ class NotaRepository(
             val cleanSeller = transaction.sellerName.trim().take(100)
             val cleanCommodity = transaction.commodityName.trim().take(80)
             val capacity = when (transaction.gridCapacity) {
+                1L -> 1L
                 10L -> 10L
                 30L -> 30L
                 else -> 300L
@@ -570,6 +573,7 @@ class NotaRepository(
                 "cashPaid" to transaction.cashPaid.coerceAtLeast(0.0),
                 "bankPaid" to transaction.bankPaid.coerceAtLeast(0.0),
                 "unpaidAmount" to transaction.unpaidAmount.coerceAtLeast(0.0),
+                "settledAmount" to transaction.settledAmount.coerceAtLeast(0.0),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -696,6 +700,7 @@ class NotaRepository(
                 "cashReceived" to sale.cashReceived.coerceAtLeast(0.0),
                 "bankReceived" to sale.bankReceived.coerceAtLeast(0.0),
                 "unpaidAmount" to sale.unpaidAmount.coerceAtLeast(0.0),
+                "settledAmount" to sale.settledAmount.coerceAtLeast(0.0),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -943,6 +948,7 @@ class NotaRepository(
 
     suspend fun saveDebtEntry(
         entry: DebtLedgerEntry,
+        allocations: List<com.example.domain.PlannedNoteAllocation> = emptyList(),
         isOnline: Boolean
     ): Result<DebtLedgerEntry> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/debtEntries"
@@ -954,13 +960,19 @@ class NotaRepository(
             val entryType = entry.resolvedEntryType()
             val paymentMethod = entry.resolvedPaymentMethod()
             require(cleanName.isNotEmpty()) { "Nama nasabah/buyer wajib diisi." }
-            require(entry.amount > 0.0) { "Nominal pembayaran/kasbon harus lebih dari Rp 0." }
+            require(entry.amount > 0.0) { "Nominal pembayaran/penerimaan harus lebih dari Rp 0." }
 
-            val colRef = db.collection("users").document(uid).collection("debtEntries")
+            val userRef = db.collection("users").document(uid)
+            val colRef = userRef.collection("debtEntries")
             val docRef = colRef.document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val validAllocations = allocations.filter { it.note.noteId.isNotBlank() && it.allocatedAmount > 0.5 }
+            val encodedAllocations = validAllocations.map {
+                NoteAllocationRecord(it.note.noteId, it.allocatedAmount).encode()
+            }
+
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
                 "contactType" to contactType.name,
                 "contactName" to cleanName,
@@ -972,7 +984,29 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            val task = docRef.set(payload)
+            if (encodedAllocations.isNotEmpty()) {
+                payload["noteAllocations"] = encodedAllocations
+            }
+
+            val batch = db.batch()
+            batch.set(docRef, payload)
+
+            validAllocations.forEach { alloc ->
+                val noteCol = if (alloc.note.isPurchase) "transactions" else "sales"
+                val noteRef = userRef.collection(noteCol).document(alloc.note.noteId)
+                val nextUnpaid = alloc.remainingAfter.coerceAtLeast(0.0)
+                val nextSettled = (alloc.note.currentSettled + alloc.allocatedAmount).coerceAtLeast(0.0)
+                batch.update(
+                    noteRef,
+                    mapOf(
+                        "unpaidAmount" to nextUnpaid,
+                        "settledAmount" to nextSettled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val task = batch.commit()
             if (isOnline) {
                 task.await()
             } else {
@@ -988,7 +1022,8 @@ class NotaRepository(
                     contactName = cleanName,
                     entryType = entryType.name,
                     paymentMethod = paymentMethod.name,
-                    note = cleanNote
+                    note = cleanNote,
+                    noteAllocations = encodedAllocations
                 )
             )
         } catch (e: CancellationException) {
@@ -999,15 +1034,72 @@ class NotaRepository(
         }
     }
 
-    suspend fun deleteDebtEntry(entryId: String, isOnline: Boolean): Result<Unit> {
+    suspend fun deleteDebtEntry(
+        entry: DebtLedgerEntry,
+        purchases: List<WeighingTransaction>,
+        sales: List<SalesTransaction>,
+        isOnline: Boolean
+    ): Result<Unit> {
+        val entryId = entry.id
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/debtEntries/$entryId"
         return try {
             val uid = requireUserId()
-            require(entryId.isNotBlank()) { "ID catatan utang/piutang tidak valid." }
-            val docRef = db.collection("users").document(uid)
-                .collection("debtEntries").document(entryId)
+            require(entryId.isNotBlank()) { "ID mutasi tidak valid." }
+            val userRef = db.collection("users").document(uid)
+            val docRef = userRef.collection("debtEntries").document(entryId)
             docPath = docRef.path
-            val task = docRef.delete()
+
+            val parsedAllocations = entry.parsedNoteAllocations()
+            val batch = db.batch()
+            batch.delete(docRef)
+
+            if (parsedAllocations.isNotEmpty()) {
+                val purchaseById = purchases.associateBy { it.id }
+                val saleById = sales.associateBy { it.id }
+                val isSupplier = entry.resolvedContactType() == ContactType.SUPPLIER
+
+                parsedAllocations.forEach { alloc ->
+                    if (isSupplier) {
+                        val tx = purchaseById[alloc.noteId]
+                        if (tx != null) {
+                            val maxObligation = (tx.totalPrice - tx.cashPaid - tx.bankPaid).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, tx.settledAmount.coerceAtLeast(0.0))
+                            if (revert > 0.005) {
+                                val nextSettled = (tx.settledAmount - revert).coerceAtLeast(0.0)
+                                val nextUnpaid = (tx.unpaidAmount + revert).coerceIn(0.0, maxObligation)
+                                batch.update(
+                                    userRef.collection("transactions").document(tx.id),
+                                    mapOf(
+                                        "unpaidAmount" to nextUnpaid,
+                                        "settledAmount" to nextSettled,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        val sale = saleById[alloc.noteId]
+                        if (sale != null) {
+                            val maxObligation = (sale.totalRevenue - sale.cashReceived - sale.bankReceived).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, sale.settledAmount.coerceAtLeast(0.0))
+                            if (revert > 0.005) {
+                                val nextSettled = (sale.settledAmount - revert).coerceAtLeast(0.0)
+                                val nextUnpaid = (sale.unpaidAmount + revert).coerceIn(0.0, maxObligation)
+                                batch.update(
+                                    userRef.collection("sales").document(sale.id),
+                                    mapOf(
+                                        "unpaidAmount" to nextUnpaid,
+                                        "settledAmount" to nextSettled,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val task = batch.commit()
             if (isOnline) {
                 task.await()
             } else {
@@ -1185,6 +1277,8 @@ class NotaRepository(
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts"
         return try {
             val uid = requireUserId()
+            val kind = draft.resolvedDraftKind()
+            val capacity = kind.defaultGridCapacity
             val cleanParty = draft.partyName.trim().take(100)
             val cleanCommodity = draft.commodityName.trim().take(80)
             val cleanNote = draft.note.trim().take(160)
@@ -1192,8 +1286,13 @@ class NotaRepository(
             val cleanDeviceName = draft.createdByDeviceName.trim().take(80)
             require(cleanParty.isNotEmpty()) { "Nama orang / pihak wajib diisi." }
             require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
-            require(draft.weights.isNotEmpty() && draft.weights.size <= 300) {
-                "Minimal 1 kotak timbangan (maksimal 300) harus diisi."
+            val maxWeights = when (kind) {
+                com.example.data.model.StaffDraftKind.ECERAN -> 1
+                com.example.data.model.StaffDraftKind.NOTA_30 -> 30
+                com.example.data.model.StaffDraftKind.NOTA_300 -> 300
+            }
+            require(draft.weights.isNotEmpty() && draft.weights.size <= maxWeights) {
+                "Minimal 1 kotak timbangan (maksimal $maxWeights) harus diisi."
             }
             require(draft.weightCellIndices.size == draft.weights.size) {
                 "Data indeks kotak tidak cocok."
@@ -1203,8 +1302,10 @@ class NotaRepository(
             val docRef = colRef.document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
+                "draftKind" to kind.name,
+                "gridCapacity" to capacity,
                 "weighingDateMillis" to draft.weighingDateMillis.coerceAtLeast(0L),
                 "partyName" to cleanParty,
                 "commodityName" to cleanCommodity,
@@ -1218,9 +1319,24 @@ class NotaRepository(
                 "netAfterSackKg" to draft.netAfterSackKg.coerceAtLeast(0.0),
                 "createdByDeviceId" to cleanDeviceId,
                 "createdByDeviceName" to cleanDeviceName,
+                "staffEditCount" to 0L,
+                "editedAtMillis" to 0L,
+                "editedByDeviceName" to "",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (kind == com.example.data.model.StaffDraftKind.ECERAN) {
+                payload["deductionType"] = draft.resolvedDeductionType().name
+                payload["deductionValue"] = draft.deductionValue.coerceAtLeast(0.0)
+                payload["deductionKg"] = draft.deductionKg.coerceAtLeast(0.0)
+                payload["netWeightKg"] = draft.effectiveNetWeightKg().coerceAtLeast(0.0)
+                payload["pricePerKg"] = draft.pricePerKg.coerceAtLeast(0.0)
+                payload["totalPrice"] = draft.totalPrice.coerceAtLeast(0.0)
+                payload["cashPaid"] = draft.cashPaid.coerceAtLeast(0.0)
+                payload["bankPaid"] = draft.bankPaid.coerceAtLeast(0.0)
+                payload["unpaidAmount"] = draft.unpaidAmount.coerceAtLeast(0.0)
+                payload["settledAmount"] = draft.settledAmount.coerceAtLeast(0.0)
+            }
 
             val task = docRef.set(payload)
             if (isOnline) {
@@ -1235,17 +1351,127 @@ class NotaRepository(
                 draft.copy(
                     id = docRef.id,
                     userId = uid,
+                    draftKind = kind.name,
+                    gridCapacity = capacity,
                     partyName = cleanParty,
                     commodityName = cleanCommodity,
                     note = cleanNote,
                     createdByDeviceId = cleanDeviceId,
-                    createdByDeviceName = cleanDeviceName
+                    createdByDeviceName = cleanDeviceName,
+                    staffEditCount = 0L,
+                    editedAtMillis = 0L,
+                    editedByDeviceName = "",
+                    originalSnapshot = null
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWeighingDraftWithStaffEdit(
+        originalDraft: WeighingDraft,
+        editedDraft: WeighingDraft,
+        editedByDeviceName: String,
+        isOnline: Boolean
+    ): Result<WeighingDraft> {
+        val draftId = originalDraft.id
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts/$draftId"
+        return try {
+            val uid = requireUserId()
+            require(draftId.isNotBlank()) { "ID draf tidak valid." }
+            require(originalDraft.canBeEditedByStaff()) {
+                "Nota ini sudah tidak dapat diubah."
+            }
+            val kind = originalDraft.resolvedDraftKind()
+            val cleanParty = editedDraft.partyName.trim().take(100)
+            val cleanCommodity = editedDraft.commodityName.trim().take(80)
+            val cleanNote = editedDraft.note.trim().take(160)
+            val cleanEditorName = editedByDeviceName.trim().take(80)
+            require(cleanParty.isNotEmpty()) { "Nama orang / pihak wajib diisi." }
+            require(cleanCommodity.isNotEmpty()) { "Jenis barang wajib diisi." }
+            val maxWeights = when (kind) {
+                com.example.data.model.StaffDraftKind.ECERAN -> 1
+                com.example.data.model.StaffDraftKind.NOTA_30 -> 30
+                com.example.data.model.StaffDraftKind.NOTA_300 -> 300
+            }
+            require(editedDraft.weights.isNotEmpty() && editedDraft.weights.size <= maxWeights) {
+                "Minimal 1 kotak timbangan (maksimal $maxWeights) harus diisi."
+            }
+            require(editedDraft.weightCellIndices.size == editedDraft.weights.size) {
+                "Data indeks kotak tidak cocok."
+            }
+
+            val snapshot = originalDraft.captureOriginalSnapshot()
+            val nowMillis = System.currentTimeMillis()
+            val docRef = db.collection("users").document(uid)
+                .collection("weighingDrafts").document(draftId)
+            docPath = docRef.path
+
+            val updates = linkedMapOf<String, Any>(
+                "weighingDateMillis" to editedDraft.weighingDateMillis.coerceAtLeast(0L),
+                "partyName" to cleanParty,
+                "commodityName" to cleanCommodity,
+                "note" to cleanNote,
+                "weights" to editedDraft.weights,
+                "weightCellIndices" to editedDraft.weightCellIndices,
+                "grossWeightKg" to editedDraft.grossWeightKg.coerceAtLeast(0.0),
+                "sackCount" to editedDraft.sackCount.coerceIn(0L, 600L),
+                "sackTarePerSackKg" to editedDraft.sackTarePerSackKg.coerceIn(0.0, 50.0),
+                "autoSackDeductionKg" to editedDraft.autoSackDeductionKg.coerceAtLeast(0.0),
+                "netAfterSackKg" to editedDraft.netAfterSackKg.coerceAtLeast(0.0),
+                "staffEditCount" to 1L,
+                "editedAtMillis" to nowMillis,
+                "editedByDeviceName" to cleanEditorName,
+                "originalSnapshot" to snapshot.toFirestoreMap(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (kind == com.example.data.model.StaffDraftKind.ECERAN) {
+                updates["deductionType"] = editedDraft.resolvedDeductionType().name
+                updates["deductionValue"] = editedDraft.deductionValue.coerceAtLeast(0.0)
+                updates["deductionKg"] = editedDraft.deductionKg.coerceAtLeast(0.0)
+                updates["netWeightKg"] = editedDraft.effectiveNetWeightKg().coerceAtLeast(0.0)
+                updates["pricePerKg"] = editedDraft.pricePerKg.coerceAtLeast(0.0)
+                updates["totalPrice"] = editedDraft.totalPrice.coerceAtLeast(0.0)
+                updates["cashPaid"] = editedDraft.cashPaid.coerceAtLeast(0.0)
+                updates["bankPaid"] = editedDraft.bankPaid.coerceAtLeast(0.0)
+                updates["unpaidAmount"] = editedDraft.unpaidAmount.coerceAtLeast(0.0)
+                updates["settledAmount"] = editedDraft.settledAmount.coerceAtLeast(0.0)
+            }
+
+            val task = docRef.update(updates)
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.UPDATE, docPath)
+                }
+            }
+
+            Result.success(
+                editedDraft.copy(
+                    id = draftId,
+                    userId = uid,
+                    draftKind = kind.name,
+                    gridCapacity = kind.defaultGridCapacity,
+                    partyName = cleanParty,
+                    commodityName = cleanCommodity,
+                    note = cleanNote,
+                    createdByDeviceId = originalDraft.createdByDeviceId,
+                    createdByDeviceName = originalDraft.createdByDeviceName,
+                    staffEditCount = 1L,
+                    editedAtMillis = nowMillis,
+                    editedByDeviceName = cleanEditorName,
+                    originalSnapshot = snapshot
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

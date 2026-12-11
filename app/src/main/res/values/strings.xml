@@ -14,4 +14,10 @@
     <string name="menu_riwayat_desc">Lihat detail nota tersimpan, kirim ulang WA &amp; status sinkron</string>
     <string name="settings_business_title">Pengaturan Usaha &amp; Struk</string>
     <string name="default_business_name">UD. Nota Timbang Hasil Bumi</string>
+    <string name="auth_diagnostics_link">Kendala login? Cek Diagnostik &amp; SHA-1</string>
+    <string name="auth_diagnostics_title">Diagnostik Login &amp; SHA-1 APK</string>
+    <string name="auth_diagnostics_open_button">Cek Diagnostik &amp; SHA-1</string>
+    <string name="auth_diagnostics_copy_sha1">Salin SHA-1</string>
+    <string name="auth_diagnostics_copy_sha256">Salin SHA-256</string>
+    <string name="auth_diagnostics_close">Tutup</string>
 </resources>

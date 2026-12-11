@@ -50,14 +50,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.ImeAction
 import com.example.data.model.CashJournalAccount
 import com.example.data.model.CashJournalEntry
 import com.example.data.model.CashJournalType
 import com.example.data.model.PaymentMethod
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.TabularNumericStyle
-import kotlin.math.roundToLong
+import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,7 +88,7 @@ fun CashJournalEntryDialog(
     var amountInput by remember(existing) {
         mutableStateOf(
             if (existing != null && existing.amount > 0.0) {
-                existing.amount.roundToLong().toString()
+                Formatters.formatCurrencyForInput(existing.amount)
             } else {
                 ""
             }
@@ -127,31 +131,32 @@ fun CashJournalEntryDialog(
     val projectedCash = baseCash + newCashDelta
     val projectedBank = baseBank + newBankDelta
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        title = if (existing != null) "Edit Jurnal Kas" else "Catat Jurnal Kas",
+        headerLeading = {
+            Icon(
+                imageVector = Icons.Filled.SwapHoriz,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        actions = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+            Button(
+                onClick = { onSave(previewEntry) },
+                enabled = parsedAmount > 0.0,
+                modifier = Modifier.testTag("cash_journal_save_button")
             ) {
-                Icon(
-                    imageVector = Icons.Filled.SwapHoriz,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
                 Text(
-                    text = if (existing != null) "Edit Jurnal Kas" else "Catat Jurnal Kas",
-                    style = MaterialTheme.typography.titleLarge
+                    text = if (existing != null) "Perbarui" else "Simpan Jurnal",
+                    fontWeight = FontWeight.Bold
                 )
             }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+        }
+    ) {
                 // Section 1: Pindah Saldo Kas <-> Bank
                 Text(
                     text = "PINDAH SALDO (NETRAL LABA & ASET)",
@@ -279,17 +284,22 @@ fun CashJournalEntryDialog(
 
                 OutlinedTextField(
                     value = amountInput,
-                    onValueChange = { amountInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15) },
+                    onValueChange = { amountInput = CommodityRules.sanitizeCurrencyInput(it, maxLength = 15) },
                     label = { Text("Nominal (Rp)") },
                     prefix = { Text("Rp ") },
                     supportingText = if (parsedAmount > 0.0) {
                         { Text(Formatters.formatRupiah(parsedAmount)) }
                     } else null,
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    visualTransformation = CurrencyVisualTransformation,
                     textStyle = TabularNumericStyle.copy(fontSize = 16.sp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                         .testTag("cash_journal_amount_input")
                 )
 
@@ -306,7 +316,7 @@ fun CashJournalEntryDialog(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Tanggal: ${Formatters.formatDateShort(entryDateMillis)}")
+                    Text("Waktu: ${Formatters.formatDateTime(entryDateMillis)}")
                 }
 
                 OutlinedTextField(
@@ -326,8 +336,10 @@ fun CashJournalEntryDialog(
                         )
                     },
                     maxLines = 2,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewOnFocus()
                         .testTag("cash_journal_note_input")
                 )
 
@@ -361,26 +373,7 @@ fun CashJournalEntryDialog(
                         )
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(previewEntry) },
-                enabled = parsedAmount > 0.0,
-                modifier = Modifier.testTag("cash_journal_save_button")
-            ) {
-                Text(
-                    text = if (existing != null) "Perbarui" else "Simpan Jurnal",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal")
-            }
-        }
-    )
+    }
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = entryDateMillis)
@@ -389,7 +382,14 @@ fun CashJournalEntryDialog(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        datePickerState.selectedDateMillis?.let { entryDateMillis = it }
+                        datePickerState.selectedDateMillis?.let { pickedDate ->
+                            val currentCal = Calendar.getInstance().apply { timeInMillis = entryDateMillis }
+                            val pickedCal = Calendar.getInstance().apply { timeInMillis = pickedDate }
+                            pickedCal.set(Calendar.HOUR_OF_DAY, currentCal.get(Calendar.HOUR_OF_DAY))
+                            pickedCal.set(Calendar.MINUTE, currentCal.get(Calendar.MINUTE))
+                            pickedCal.set(Calendar.SECOND, currentCal.get(Calendar.SECOND))
+                            entryDateMillis = pickedCal.timeInMillis
+                        }
                         showDatePicker = false
                     }
                 ) { Text("Pilih", fontWeight = FontWeight.Bold) }

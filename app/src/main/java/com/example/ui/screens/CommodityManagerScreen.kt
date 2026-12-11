@@ -56,9 +56,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.input.ImeAction
 import com.example.data.model.CommodityConfig
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
@@ -85,7 +90,7 @@ fun CommodityManagerScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -142,7 +147,7 @@ fun CommodityManagerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
@@ -385,7 +390,7 @@ private fun CommodityEditDialog(
     var nameInput by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
     var thresholdInput by remember(initial) {
         mutableStateOf(
-            if (initial != null) Formatters.formatWeightPlain(initial.sackThresholdKg).replace(',', '.')
+            if (initial != null) Formatters.formatInputDecimal(initial.sackThresholdKg)
             else "80"
         )
     }
@@ -400,75 +405,13 @@ private fun CommodityEditDialog(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (initial == null) "Tambah Jenis Barang" else "Ubah Jenis Barang",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = nameInput,
-                    onValueChange = {
-                        nameInput = it.take(80)
-                        validationError = null
-                    },
-                    label = { Text("Nama Barang") },
-                    placeholder = { Text("Contoh: Cengkeh, Kopra, Pala") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("commodity_name_input")
-                )
-
-                OutlinedTextField(
-                    value = thresholdInput,
-                    onValueChange = {
-                        thresholdInput = CommodityRules.sanitizeDecimalString(it)
-                        validationError = null
-                    },
-                    label = { Text("Batas Berat 1 Karung (Kg)") },
-                    supportingText = { Text("Berat > batas ini otomatis dihitung 2 karung") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("commodity_threshold_input")
-                )
-
-                OutlinedTextField(
-                    value = tareInput,
-                    onValueChange = {
-                        tareInput = CommodityRules.sanitizeDecimalString(it)
-                        validationError = null
-                    },
-                    label = { Text("Potongan Karung Otomatis (Kg/krg)") },
-                    placeholder = { Text("Opsional, misal 0.2 (kosongkan jika tidak perlu)") },
-                    supportingText = {
-                        Text("Jika diisi, otomatis memotong bruto per karung sebelum potongan % / kg")
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("commodity_tare_input")
-                )
-
-                if (validationError != null) {
-                    Text(
-                        text = validationError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+        title = if (initial == null) "Tambah Jenis Barang" else "Ubah Jenis Barang",
+        actions = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
             }
-        },
-        confirmButton = {
             Button(
                 onClick = {
                     val cleanName = nameInput.trim()
@@ -497,13 +440,75 @@ private fun CommodityEditDialog(
                 },
                 modifier = Modifier.testTag("save_commodity_button")
             ) {
-                Text("Simpan")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text("Simpan", fontWeight = FontWeight.Bold)
             }
         }
-    )
+    ) {
+        OutlinedTextField(
+            value = nameInput,
+            onValueChange = {
+                nameInput = it.take(80)
+                validationError = null
+            },
+            label = { Text("Nama Barang") },
+            placeholder = { Text("Contoh: Cengkeh, Kopra, Pala") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("commodity_name_input")
+        )
+
+        OutlinedTextField(
+            value = thresholdInput,
+            onValueChange = {
+                thresholdInput = CommodityRules.sanitizeDecimalString(it)
+                validationError = null
+            },
+            label = { Text("Batas Berat 1 Karung (Kg)") },
+            supportingText = { Text("Berat > batas ini otomatis dihitung 2 karung") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next
+            ),
+            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("commodity_threshold_input")
+        )
+
+        OutlinedTextField(
+            value = tareInput,
+            onValueChange = {
+                tareInput = CommodityRules.sanitizeDecimalString(it)
+                validationError = null
+            },
+            label = { Text("Potongan Karung Otomatis (Kg/krg)") },
+            placeholder = { Text("Opsional, misal 0.2 (kosongkan jika tidak perlu)") },
+            supportingText = {
+                Text("Jika diisi, otomatis memotong bruto per karung sebelum potongan % / kg")
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done
+            ),
+            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("commodity_tare_input")
+        )
+
+        if (validationError != null) {
+            Text(
+                text = validationError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
 }

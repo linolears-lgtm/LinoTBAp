@@ -156,18 +156,24 @@ object CashMutationCalculator {
             }
         }
 
-        // 4. Debt / Kasbon / Receivable / Loan movements
+        // 4. Debt / Bayar / Terima movements
         debtEntries.forEach { debt ->
             if (debt.resolvedPaymentMethod() == account && debt.amount > 0.0001) {
                 val entryType = debt.resolvedEntryType()
+                val allocCount = debt.parsedNoteAllocations().size
+                val defaultSub = if (allocCount > 0) {
+                    "${entryType.simplifiedDetailLabel} • $allocCount nota"
+                } else {
+                    entryType.simplifiedDetailLabel
+                }
                 movements.add(
                     RawMovement(
                         id = "debt_${debt.id}",
                         dateMillis = debt.entryDateMillis,
                         tieBreakOrder = 4,
                         category = CashMutationCategory.DEBT,
-                        title = "${entryType.shortLabel} • ${debt.contactName}",
-                        subtitle = debt.note.ifBlank { entryType.title },
+                        title = "${entryType.simplifiedActionLabel} • ${debt.contactName}",
+                        subtitle = debt.note.ifBlank { defaultSub },
                         amountIn = if (entryType.isCashInflow) debt.amount else 0.0,
                         amountOut = if (entryType.isCashInflow) 0.0 else debt.amount
                     )

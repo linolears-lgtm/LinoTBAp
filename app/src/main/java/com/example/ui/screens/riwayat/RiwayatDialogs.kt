@@ -45,7 +45,10 @@ import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
+import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.ReceiptDataBuilder
+import com.example.domain.ReceiptPaymentHistoryItem
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
 
@@ -56,9 +59,10 @@ fun TransactionDetailDialog(
     onDismiss: () -> Unit,
     onPrintNota: () -> Unit = {},
     onSharePng: () -> Unit,
-    onShareText: () -> Unit,
     onDeleteClick: () -> Unit = {},
-    canDelete: Boolean = true
+    canDelete: Boolean = true,
+    paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
+    partyNetBalance: Double? = null
 ) {
     val tx = item.transaction
 
@@ -88,9 +92,10 @@ fun TransactionDetailDialog(
                 TransactionDetailBody(
                     item = item,
                     profile = profile,
+                    paymentHistory = paymentHistory,
+                    partyNetBalance = partyNetBalance,
                     onPrintNota = onPrintNota,
-                    onSharePng = onSharePng,
-                    onShareText = onShareText
+                    onSharePng = onSharePng
                 )
             }
         },
@@ -114,9 +119,10 @@ fun TransactionDetailPane(
     profile: BusinessProfile,
     onPrintNota: () -> Unit = {},
     onSharePng: () -> Unit,
-    onShareText: () -> Unit,
     onDeleteClick: () -> Unit = {},
     canDelete: Boolean = true,
+    paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
+    partyNetBalance: Double? = null,
     modifier: Modifier = Modifier
 ) {
     val tx = item.transaction
@@ -177,9 +183,10 @@ fun TransactionDetailPane(
                 TransactionDetailBody(
                     item = item,
                     profile = profile,
+                    paymentHistory = paymentHistory,
+                    partyNetBalance = partyNetBalance,
                     onPrintNota = onPrintNota,
-                    onSharePng = onSharePng,
-                    onShareText = onShareText
+                    onSharePng = onSharePng
                 )
             }
         }
@@ -190,9 +197,10 @@ fun TransactionDetailPane(
 private fun TransactionDetailBody(
     item: SyncedTransaction,
     profile: BusinessProfile,
+    paymentHistory: List<ReceiptPaymentHistoryItem>,
+    partyNetBalance: Double?,
     onPrintNota: () -> Unit,
-    onSharePng: () -> Unit,
-    onShareText: () -> Unit
+    onSharePng: () -> Unit
 ) {
     val tx = item.transaction
 
@@ -225,31 +233,114 @@ private fun TransactionDetailBody(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
+            val txRounding = CommodityRules.resolveRoundingBreakdown(
+                rawSubtotal = tx.netWeightKg * tx.pricePerKg,
+                finalTotal = tx.totalPrice
+            )
+            if (txRounding.hasRounding) {
+                RiwayatDetailRow("Subtotal", Formatters.formatRupiah(txRounding.rawSubtotal))
+                RiwayatDetailRow(
+                    "Pembulatan",
+                    Formatters.formatSignedRupiah(txRounding.roundingAdjustment),
+                    valueColor = if (txRounding.roundingAdjustment < 0.0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                )
+            }
             RiwayatDetailRow(
                 "TOTAL HARGA",
                 Formatters.formatRupiah(tx.totalPrice),
                 highlight = true,
                 valueColor = MaterialTheme.colorScheme.primary
             )
-            if (tx.cashPaid > 0.0 || tx.bankPaid > 0.0 || tx.unpaidAmount > 0.0) {
+            if (paymentHistory.isNotEmpty()) {
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant,
                     modifier = Modifier.padding(vertical = 4.dp)
                 )
+                Text(
+                    text = "RIWAYAT PEMBAYARAN NOTA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                paymentHistory.forEach { ph ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ph.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = Formatters.formatDateTime(ph.dateMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = Formatters.formatRupiah(ph.amount),
+                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (tx.unpaidAmount > 0.5) {
+                    RiwayatDetailRow(
+                        "Sisa Belum Bayar",
+                        "−${Formatters.formatRupiah(tx.unpaidAmount)}",
+                        highlight = true,
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+            } else if (tx.settledAmount > 0.5 || tx.cashPaid > 0.0 || tx.bankPaid > 0.0 || tx.unpaidAmount > 0.0) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                if (tx.settledAmount > 0.5) {
+                    RiwayatDetailRow(
+                        "Potong Saldo / Pelunasan",
+                        Formatters.formatRupiah(tx.settledAmount),
+                        valueColor = MaterialTheme.colorScheme.secondary
+                    )
+                }
                 if (tx.cashPaid > 0.0) {
                     RiwayatDetailRow("Bayar Kas Tunai", Formatters.formatRupiah(tx.cashPaid))
                 }
                 if (tx.bankPaid > 0.0) {
                     RiwayatDetailRow("Bayar Kas Bank", Formatters.formatRupiah(tx.bankPaid))
                 }
-                if (tx.unpaidAmount > 0.0) {
+                if (tx.unpaidAmount > 0.5) {
                     RiwayatDetailRow(
-                        "Sisa Hutang",
-                        Formatters.formatRupiah(tx.unpaidAmount),
+                        "Sisa Belum Bayar",
+                        "−${Formatters.formatRupiah(tx.unpaidAmount)}",
                         highlight = true,
                         valueColor = MaterialTheme.colorScheme.error
                     )
                 }
+            }
+            val balanceFooter = ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance)
+            if (balanceFooter != null) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                RiwayatDetailRow(
+                    label = "${balanceFooter.label} (Total Nasabah)",
+                    value = Formatters.formatRupiah(balanceFooter.amount),
+                    highlight = true,
+                    valueColor = if (balanceFooter.isCustomerDebt) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
             }
         }
     }
@@ -329,22 +420,6 @@ private fun TransactionDetailBody(
         Text("Bagikan Gambar Nota ke WA", fontWeight = FontWeight.Bold)
     }
 
-    OutlinedButton(
-        onClick = onShareText,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .testTag("detail_share_text_button")
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Share,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text("Kirim Ringkasan Teks ke WA")
-    }
-
     if (profile.businessName.isNotBlank()) {
         Text(
             text = "Header struk: ${profile.businessName}",
@@ -359,7 +434,9 @@ fun SaleDetailDialog(
     item: SyncedSale,
     onDismiss: () -> Unit,
     onPrintNota: () -> Unit = {},
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
+    partyNetBalance: Double? = null
 ) {
     val sale = item.sale
 
@@ -388,6 +465,8 @@ fun SaleDetailDialog(
             ) {
                 SaleDetailBody(
                     item = item,
+                    paymentHistory = paymentHistory,
+                    partyNetBalance = partyNetBalance,
                     onPrintNota = onPrintNota
                 )
             }
@@ -409,6 +488,8 @@ fun SaleDetailPane(
     item: SyncedSale,
     onPrintNota: () -> Unit = {},
     onDeleteClick: () -> Unit,
+    paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
+    partyNetBalance: Double? = null,
     modifier: Modifier = Modifier
 ) {
     val sale = item.sale
@@ -466,6 +547,8 @@ fun SaleDetailPane(
             ) {
                 SaleDetailBody(
                     item = item,
+                    paymentHistory = paymentHistory,
+                    partyNetBalance = partyNetBalance,
                     onPrintNota = onPrintNota
                 )
             }
@@ -476,6 +559,8 @@ fun SaleDetailPane(
 @Composable
 private fun SaleDetailBody(
     item: SyncedSale,
+    paymentHistory: List<ReceiptPaymentHistoryItem>,
+    partyNetBalance: Double?,
     onPrintNota: () -> Unit
 ) {
     val sale = item.sale
@@ -489,7 +574,7 @@ private fun SaleDetailBody(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            RiwayatDetailRow("Jual Stok (FIFO)", Formatters.formatKg(sale.stockSoldKg))
+            RiwayatDetailRow("Jual Stok", Formatters.formatKg(sale.stockSoldKg))
             RiwayatDetailRow("Berat Jual Asli", Formatters.formatKg(sale.actualSoldKg))
             RiwayatDetailRow(
                 "Selisih Berat",
@@ -506,8 +591,24 @@ private fun SaleDetailBody(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
+            val saleRounding = CommodityRules.resolveRoundingBreakdown(
+                rawSubtotal = sale.actualSoldKg * sale.sellPricePerKg,
+                finalTotal = sale.totalRevenue
+            )
+            if (saleRounding.hasRounding) {
+                RiwayatDetailRow("Subtotal", Formatters.formatRupiah(saleRounding.rawSubtotal))
+                RiwayatDetailRow(
+                    "Pembulatan",
+                    Formatters.formatSignedRupiah(saleRounding.roundingAdjustment),
+                    valueColor = if (saleRounding.roundingAdjustment < 0.0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                )
+            }
             RiwayatDetailRow("Total Omzet", Formatters.formatRupiah(sale.totalRevenue), highlight = true)
-            RiwayatDetailRow("Total Modal FIFO", Formatters.formatRupiah(sale.fifoCostTotal))
+            RiwayatDetailRow("Total Modal Pokok", Formatters.formatRupiah(sale.fifoCostTotal))
             RiwayatDetailRow(
                 "Keuntungan",
                 Formatters.formatRupiah(sale.profitAmount),
@@ -522,14 +623,79 @@ private fun SaleDetailBody(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.padding(vertical = 4.dp)
             )
-            RiwayatDetailRow("Masuk Kas Tunai", Formatters.formatRupiah(sale.cashReceived))
-            RiwayatDetailRow("Masuk Kas Bank", Formatters.formatRupiah(sale.bankReceived))
-            if (sale.unpaidAmount > 0.0) {
+            if (paymentHistory.isNotEmpty()) {
+                Text(
+                    text = "RIWAYAT PEMBAYARAN NOTA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                paymentHistory.forEach { ph ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = ph.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = Formatters.formatDateTime(ph.dateMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = Formatters.formatRupiah(ph.amount),
+                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (sale.unpaidAmount > 0.5) {
+                    RiwayatDetailRow(
+                        "Sisa Belum Bayar",
+                        "+${Formatters.formatRupiah(sale.unpaidAmount)}",
+                        highlight = true,
+                        valueColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
+                if (sale.settledAmount > 0.5) {
+                    RiwayatDetailRow(
+                        "Potong Saldo / Pelunasan",
+                        Formatters.formatRupiah(sale.settledAmount),
+                        valueColor = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                RiwayatDetailRow("Masuk Kas Tunai", Formatters.formatRupiah(sale.cashReceived))
+                RiwayatDetailRow("Masuk Kas Bank", Formatters.formatRupiah(sale.bankReceived))
+                if (sale.unpaidAmount > 0.5) {
+                    RiwayatDetailRow(
+                        "Sisa Belum Bayar",
+                        "+${Formatters.formatRupiah(sale.unpaidAmount)}",
+                        highlight = true,
+                        valueColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            val saleBalanceFooter = ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance)
+            if (saleBalanceFooter != null) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
                 RiwayatDetailRow(
-                    "Sisa Piutang",
-                    Formatters.formatRupiah(sale.unpaidAmount),
+                    label = "${saleBalanceFooter.label} (Total Buyer)",
+                    value = Formatters.formatRupiah(saleBalanceFooter.amount),
                     highlight = true,
-                    valueColor = MaterialTheme.colorScheme.secondary
+                    valueColor = if (saleBalanceFooter.isCustomerDebt) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                 )
             }
         }
@@ -628,7 +794,7 @@ private fun SaleDetailBody(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "RINCIAN MODAL FIFO",
+                    text = "RINCIAN MODAL STOK",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )

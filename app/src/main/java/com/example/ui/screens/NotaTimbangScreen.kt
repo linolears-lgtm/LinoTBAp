@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -72,10 +75,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ContactType
 import com.example.data.model.WeighingSaleDraft
 import com.example.domain.Formatters
+import com.example.domain.PartyBalanceCalculator
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.PartyBalanceNotaBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.rememberIsKeyboardVisible
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.nota.CollapsibleSummaryDock
 import com.example.ui.screens.nota.FocusRequesterPool
 import com.example.ui.screens.nota.SaveDraftSuccessDialog
@@ -85,6 +94,8 @@ import com.example.ui.screens.nota.VoiceReadyBlue
 import com.example.ui.screens.nota.VoiceStopRed
 import com.example.ui.screens.nota.WeighingBlockCard
 import com.example.ui.theme.LocalAdaptiveLayout
+import com.example.domain.ReceiptDataBuilder
+import com.example.util.AppPreferencesStore
 import com.example.util.IndonesianVoiceParser
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
@@ -95,6 +106,7 @@ import com.example.viewmodel.NotaUiState
 import com.example.viewmodel.NotaViewModel
 import kotlinx.coroutines.delay
 import java.util.Calendar
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,7 +117,7 @@ fun NotaTimbangScreen(
     onOpenCommodityManager: () -> Unit = {},
     onSendToSales: ((WeighingSaleDraft) -> Unit)? = null,
     isStaffLockedMode: Boolean = false,
-    isStaffDraft300Mode: Boolean = false,
+    isStaffDraftMode: Boolean = false,
     staffModeSwitcher: (@Composable () -> Unit)? = null,
     onOpenStaffTodayHistory: (() -> Unit)? = null,
     onRequestAdminUnlock: (() -> Unit)? = null
@@ -117,6 +129,26 @@ fun NotaTimbangScreen(
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
+    val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+
+    val matchedSellerSummary = remember(partySummaries, state.sellerName, isStaffLockedMode, isStaffDraftMode) {
+        if (isStaffLockedMode || isStaffDraftMode || state.sellerName.isBlank()) {
+            null
+        } else {
+            val targetKey = PartyBalanceCalculator.partyKey(ContactType.SUPPLIER, state.sellerName)
+            partySummaries.firstOrNull { it.key == targetKey }
+        }
+    }
+    val sellerAvailableOffset = (matchedSellerSummary?.netBalance ?: 0.0).coerceAtLeast(0.0)
+
+    val appPrefs = remember(context) { AppPreferencesStore(context) }
+    val isKeyboardVisible = rememberIsKeyboardVisible()
+    var isDockInputFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        notaViewModel.syncPreferredRoundingMode(appPrefs.getPreferredRoundingMode())
+    }
 
     LaunchedEffect(commodityConfigs) {
         notaViewModel.syncCommodityConfigs(commodityConfigs)
@@ -227,11 +259,23 @@ fun NotaTimbangScreen(
     }
 
     val adaptive = LocalAdaptiveLayout.current
-    val blocksPerRow = if (adaptive.useTwoBlocksPerRow) 2 else 1
+    val useSideSummaryPane = adaptive.useSplitPane
+    val blocksPerRow = when {
+        useSideSummaryPane -> if (adaptive.contentWidthDp >= 930.dp) 2 else 1
+        adaptive.useTwoBlocksPerRow -> 2
+        else -> 1
+    }
+    val useHeaderTwoCols = if (useSideSummaryPane) {
+        adaptive.contentWidthDp >= 860.dp
+    } else {
+        adaptive.useTwoColumnCards
+    }
     val blockRowCount = (state.visibleBlocks + blocksPerRow - 1) / blocksPerRow
-    val hasActiveDraftBanner = !isStaffDraft300Mode && state.activeSourceDraftId != null
+    val hasActiveDraftBanner = !isStaffDraftMode && state.activeSourceDraftId != null
+    val hasStaffEditBanner = isStaffDraftMode && state.editingStaffDraft != null
     val blockListOffset = 3 +
         (if (hasActiveDraftBanner) 1 else 0) +
+        (if (hasStaffEditBanner) 1 else 0) +
         (if (state.errorMessage != null) 1 else 0)
 
     LaunchedEffect(state.activeVoiceIndex, state.isVoiceActive, state.visibleBlocks, blocksPerRow) {
@@ -264,18 +308,21 @@ fun NotaTimbangScreen(
     }
 
     val screenTitle = when {
-        isStaffDraft300Mode -> "Timbang 300 (Draf)"
+        hasStaffEditBanner && state.isCompactThirtyMode -> "Edit Nota 30"
+        hasStaffEditBanner -> "Edit Nota 300"
+        isStaffDraftMode && state.isCompactThirtyMode -> "Nota 30 (Draf)"
+        isStaffDraftMode -> "Nota 300 (Draf)"
         state.isCompactThirtyMode -> "Nota Timbang 30"
         else -> "Nota Timbang 300"
     }
     val screenSubtitle = when {
-        isStaffDraft300Mode -> "Mode Karyawan (Timbangan Saja) • ${state.filledCount} / ${state.gridCapacity} kotak"
+        isStaffDraftMode -> "Mode Karyawan (Timbangan Saja) • ${state.filledCount} / ${state.gridCapacity} kotak"
         isStaffLockedMode -> "Mode Karyawan • ${state.filledCount} / ${state.gridCapacity} kotak"
         else -> "${state.filledCount} / ${state.gridCapacity} kotak terisi"
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
@@ -293,19 +340,7 @@ fun NotaTimbangScreen(
                     }
                 },
                 navigationIcon = {
-                    if (isStaffLockedMode) {
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lock,
-                                contentDescription = "Mode Karyawan Terkunci",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    } else if (!adaptive.isNavigationRailVisible) {
+                    if (!adaptive.isNavigationRailVisible) {
                         IconButton(
                             onClick = {
                                 if (state.isVoiceActive) {
@@ -348,7 +383,7 @@ fun NotaTimbangScreen(
                         }
                     }
 
-                    if (isStaffLockedMode && onOpenStaffTodayHistory != null) {
+                    if (isStaffLockedMode && !adaptive.isNavigationRailVisible && onOpenStaffTodayHistory != null) {
                         IconButton(
                             onClick = {
                                 if (state.isVoiceActive) {
@@ -369,7 +404,7 @@ fun NotaTimbangScreen(
                         }
                     }
 
-                    if (isStaffLockedMode && onRequestAdminUnlock != null) {
+                    if (isStaffLockedMode && !adaptive.isNavigationRailVisible && onRequestAdminUnlock != null) {
                         IconButton(
                             onClick = {
                                 if (state.isVoiceActive) {
@@ -409,54 +444,89 @@ fun NotaTimbangScreen(
             )
         },
         bottomBar = {
-            CollapsibleSummaryDock(
-                state = state,
-                onToggleExpanded = { notaViewModel.toggleSummaryExpanded() },
-                onDeductionTypeChange = { notaViewModel.updateDeductionType(it) },
-                onDeductionInputChange = { notaViewModel.updateDeductionInput(it) },
-                onPriceInputChange = { notaViewModel.updatePricePerKgInput(it) },
-                onCashPaidChange = { notaViewModel.updateCashPaidInput(it) },
-                onBankPaidChange = { notaViewModel.updateBankPaidInput(it) },
-                onPayFullCash = { notaViewModel.payFullCash() },
-                onPayFullBank = { notaViewModel.payFullBank() },
-                onClearPayments = { notaViewModel.clearPayments() },
-                onSaveClick = {
-                    if (state.isVoiceActive) {
-                        voiceController.stopSession()
-                        notaViewModel.stopVoiceSession("Mode Siap")
-                    }
-                    if (isStaffDraft300Mode) {
-                        notaViewModel.saveAsWeighingDraft { draft ->
-                            appViewModel.saveWeighingDraft(draft)
+            if (!useSideSummaryPane) {
+                val compactKeyboardBar = isKeyboardVisible &&
+                    !isDockInputFocused &&
+                    !state.summaryExpanded &&
+                    !state.highlightPaymentSelection &&
+                    !state.highlightPriceInput
+                CollapsibleSummaryDock(
+                    state = state,
+                    onToggleExpanded = {
+                        if (compactKeyboardBar) {
+                            notaViewModel.setSummaryExpanded(true)
+                        } else {
+                            notaViewModel.toggleSummaryExpanded()
                         }
-                    } else {
-                        notaViewModel.saveTransaction { tx, sourceDraftId ->
-                            appViewModel.saveWeighingTransaction(tx, sourceDraftId)
-                        }
-                    }
-                },
-                onSendToSalesClick = if (!isStaffDraft300Mode && !state.isCompactThirtyMode && onSendToSales != null) {
-                    {
+                    },
+                    onDeductionTypeChange = { notaViewModel.updateDeductionType(it) },
+                    onDeductionInputChange = { notaViewModel.updateDeductionInput(it) },
+                    onPriceInputChange = { notaViewModel.updatePricePerKgInput(it) },
+                    onRoundingModeChange = { mode ->
+                        notaViewModel.updateRoundingMode(mode)
+                        appPrefs.savePreferredRoundingMode(mode)
+                    },
+                    onCashPaidChange = { notaViewModel.updateCashPaidInput(it) },
+                    onBankPaidChange = { notaViewModel.updateBankPaidInput(it) },
+                    onPayFullCash = { notaViewModel.payFullCash() },
+                    onPayFullBank = { notaViewModel.payFullBank() },
+                    onClearPayments = { notaViewModel.selectNotFullyPaid() },
+                    onSaveClick = {
                         if (state.isVoiceActive) {
                             voiceController.stopSession()
                             notaViewModel.stopVoiceSession("Mode Siap")
                         }
-                        val draft = notaViewModel.buildSaleDraft()
-                        if (draft != null) {
-                            onSendToSales(draft)
+                        if (isStaffDraftMode) {
+                            notaViewModel.saveAsWeighingDraft(
+                                onSave = { draft -> appViewModel.saveWeighingDraft(draft) },
+                                onUpdateEdit = { original, edited ->
+                                    appViewModel.updateWeighingDraftByStaff(original, edited)
+                                }
+                            )
+                        } else {
+                            notaViewModel.saveTransaction { tx, sourceDraftId ->
+                                appViewModel.saveWeighingTransaction(tx, sourceDraftId)
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-                isDraftOnlyMode = isStaffDraft300Mode
-            )
+                    },
+                    onSendToSalesClick = if (!isStaffDraftMode && !state.isCompactThirtyMode && onSendToSales != null) {
+                        {
+                            if (state.isVoiceActive) {
+                                voiceController.stopSession()
+                                notaViewModel.stopVoiceSession("Mode Siap")
+                            }
+                            val draft = notaViewModel.buildSaleDraft()
+                            if (draft != null) {
+                                onSendToSales(draft)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    isDraftOnlyMode = isStaffDraftMode,
+                    availableBalanceOffset = sellerAvailableOffset,
+                    onBalanceOffsetChange = { notaViewModel.updateBalanceOffsetInput(it, sellerAvailableOffset) },
+                    onApplyMaxBalanceOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                    onClearBalanceOffset = { notaViewModel.clearBalanceOffset() },
+                    isCompactKeyboardMode = compactKeyboardBar,
+                    onDockFocusChanged = { isDockInputFocused = it }
+                )
+            }
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .then(
+                    if (useSideSummaryPane) {
+                        Modifier
+                            .imePadding()
+                            .navigationBarsPadding()
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             staffModeSwitcher?.invoke()
             Box(
@@ -465,14 +535,73 @@ fun NotaTimbangScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                LazyColumn(
-                    state = listState,
+                Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = adaptive.maxContentWidth),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        .widthIn(max = adaptive.maxContentWidth)
+                        .then(
+                            if (useSideSummaryPane) {
+                                Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    horizontalArrangement = if (useSideSummaryPane) Arrangement.spacedBy(14.dp) else Arrangement.Start
+                ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = if (useSideSummaryPane) {
+                        Modifier
+                            .weight(0.58f)
+                            .fillMaxHeight()
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
+                    contentPadding = if (useSideSummaryPane) {
+                        PaddingValues(bottom = 16.dp)
+                    } else {
+                        PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                    },
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (hasStaffEditBanner) {
+                        item(key = "staff_edit_mode_banner") {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                                        MaterialTheme.shapes.medium
+                                    )
+                                    .testTag("nota_staff_edit_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Sedang mengedit draf tersimpan",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { notaViewModel.cancelStaffEdit() },
+                                        modifier = Modifier.testTag("nota_cancel_staff_edit_button")
+                                    ) {
+                                        Text("Batal Edit")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (hasActiveDraftBanner) {
                         item(key = "active_draft_source_banner") {
                             Surface(
@@ -602,20 +731,20 @@ fun NotaTimbangScreen(
                             val commoditySupporting =
                                 "Batas 1 krg: <= ${Formatters.formatWeightPlain(state.sackThresholdKg)} kg$tareHint"
 
-                            val partyLabel = if (isStaffDraft300Mode) {
+                            val partyLabel = if (isStaffDraftMode) {
                                 "Nama Orang / Pihak (Wajib)"
                             } else {
                                 "Nama Penjual / Pelanggan"
                             }
-                            val partyPlaceholder = if (isStaffDraft300Mode) {
+                            val partyPlaceholder = if (isStaffDraftMode) {
                                 "Ketik atau pilih nama penjual / pembeli..."
                             } else {
                                 "Ketik atau pilih nama penjual..."
                             }
-                            val partySuggestions = if (isStaffDraft300Mode) allPartyNames else savedSellers
-                            val commodityLabel = if (isStaffDraft300Mode) "Jenis Barang (Wajib)" else "Jenis Barang"
+                            val partySuggestions = if (isStaffDraftMode) allPartyNames else savedSellers
+                            val commodityLabel = if (isStaffDraftMode) "Jenis Barang (Wajib)" else "Jenis Barang"
 
-                            if (adaptive.useTwoColumnCards) {
+                            if (useHeaderTwoCols) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -664,7 +793,29 @@ fun NotaTimbangScreen(
                                 )
                             }
 
-                            if (isStaffDraft300Mode) {
+                            if (matchedSellerSummary != null && abs(matchedSellerSummary.netBalance) > 0.5) {
+                                val canOffset = matchedSellerSummary.netBalance > 0.5
+                                val maxApply = if (state.totalPrice > 0.5) {
+                                    minOf(sellerAvailableOffset, state.totalPrice)
+                                } else {
+                                    sellerAvailableOffset
+                                }
+                                PartyBalanceNotaBanner(
+                                    partyName = matchedSellerSummary.name,
+                                    netBalance = matchedSellerSummary.netBalance,
+                                    unpaidNoteCount = matchedSellerSummary.unpaidNoteCount,
+                                    canOffsetCurrentNote = canOffset,
+                                    appliedOffsetAmount = state.balanceOffset,
+                                    maxApplicableOffset = maxApply,
+                                    onApplyFullOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                                    onClearOffset = { notaViewModel.clearBalanceOffset() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("nota_party_balance_banner")
+                                )
+                            }
+
+                            if (isStaffDraftMode) {
                                 OutlinedTextField(
                                     value = state.noteInput,
                                     onValueChange = { notaViewModel.updateNoteInput(it) },
@@ -673,6 +824,7 @@ fun NotaTimbangScreen(
                                     singleLine = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .bringIntoViewOnFocus()
                                         .testTag("draft_note_input")
                                 )
                             }
@@ -830,7 +982,71 @@ fun NotaTimbangScreen(
                 }
 
                 item(key = "grid_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
-            }
+                }
+
+                if (useSideSummaryPane) {
+                    CollapsibleSummaryDock(
+                        state = state,
+                        onToggleExpanded = {},
+                        onDeductionTypeChange = { notaViewModel.updateDeductionType(it) },
+                        onDeductionInputChange = { notaViewModel.updateDeductionInput(it) },
+                        onPriceInputChange = { notaViewModel.updatePricePerKgInput(it) },
+                        onRoundingModeChange = { mode ->
+                            notaViewModel.updateRoundingMode(mode)
+                            appPrefs.savePreferredRoundingMode(mode)
+                        },
+                        onCashPaidChange = { notaViewModel.updateCashPaidInput(it) },
+                        onBankPaidChange = { notaViewModel.updateBankPaidInput(it) },
+                        onPayFullCash = { notaViewModel.payFullCash() },
+                        onPayFullBank = { notaViewModel.payFullBank() },
+                        onClearPayments = { notaViewModel.selectNotFullyPaid() },
+                        onSaveClick = {
+                            if (state.isVoiceActive) {
+                                voiceController.stopSession()
+                                notaViewModel.stopVoiceSession("Mode Siap")
+                            }
+                            if (isStaffDraftMode) {
+                                notaViewModel.saveAsWeighingDraft(
+                                    onSave = { draft -> appViewModel.saveWeighingDraft(draft) },
+                                    onUpdateEdit = { original, edited ->
+                                        appViewModel.updateWeighingDraftByStaff(original, edited)
+                                    }
+                                )
+                            } else {
+                                notaViewModel.saveTransaction { tx, sourceDraftId ->
+                                    appViewModel.saveWeighingTransaction(tx, sourceDraftId)
+                                }
+                            }
+                        },
+                        onSendToSalesClick = if (!isStaffDraftMode && !state.isCompactThirtyMode && onSendToSales != null) {
+                            {
+                                if (state.isVoiceActive) {
+                                    voiceController.stopSession()
+                                    notaViewModel.stopVoiceSession("Mode Siap")
+                                }
+                                val draft = notaViewModel.buildSaleDraft()
+                                if (draft != null) {
+                                    onSendToSales(draft)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        isDraftOnlyMode = isStaffDraftMode,
+                        availableBalanceOffset = sellerAvailableOffset,
+                        onBalanceOffsetChange = { notaViewModel.updateBalanceOffsetInput(it, sellerAvailableOffset) },
+                        onApplyMaxBalanceOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                        onClearBalanceOffset = { notaViewModel.clearBalanceOffset() },
+                        isCompactKeyboardMode = false,
+                        onDockFocusChanged = { isDockInputFocused = it },
+                        isSidePanel = true,
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .widthIn(min = 310.dp, max = 440.dp)
+                            .fillMaxHeight()
+                    )
+                }
+                }
             }
         }
     }
@@ -916,15 +1132,28 @@ fun NotaTimbangScreen(
 
     val savedTx = state.savedTransaction
     if (savedTx != null) {
+        val savedPaymentHistory = remember(savedTx, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(savedTx, debtEntries)
+        }
+        val savedPartyNetBalance = remember(savedTx.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                savedTx.sellerName,
+                partySummaries
+            )
+        }
         SaveSuccessDialog(
             transaction = savedTx,
             profile = businessProfile,
             onPrintNota = { showPrintOptionsForSaved = true },
             onSharePng = {
-                ReceiptExporter.shareReceiptPngToWhatsApp(context, savedTx, businessProfile)
-            },
-            onShareText = {
-                ReceiptExporter.shareTextToWhatsApp(context, savedTx, businessProfile)
+                ReceiptExporter.shareReceiptPngToWhatsApp(
+                    context = context,
+                    transaction = savedTx,
+                    profile = businessProfile,
+                    paymentHistory = savedPaymentHistory,
+                    partyNetBalance = savedPartyNetBalance
+                )
             },
             onFinishAndClear = {
                 showPrintOptionsForSaved = false
@@ -940,10 +1169,22 @@ fun NotaTimbangScreen(
             PrintReceiptOptionsDialog(
                 title = "Print Nota Timbang",
                 onExportToRawBtApp = {
-                    ThermalReceiptPrinter.exportPurchaseImageToSystem(context, savedTx, businessProfile)
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                        context = context,
+                        transaction = savedTx,
+                        profile = businessProfile,
+                        paymentHistory = savedPaymentHistory,
+                        partyNetBalance = savedPartyNetBalance
+                    )
                 },
                 onPrintViaSystemService = {
-                    ThermalReceiptPrinter.printPurchaseViaAndroidService(context, savedTx, businessProfile)
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                        context = context,
+                        transaction = savedTx,
+                        profile = businessProfile,
+                        paymentHistory = savedPaymentHistory,
+                        partyNetBalance = savedPartyNetBalance
+                    )
                 },
                 onDismiss = { showPrintOptionsForSaved = false }
             )
@@ -955,12 +1196,18 @@ fun NotaTimbangScreen(
         SaveDraftSuccessDialog(
             draft = savedDraft,
             profile = businessProfile,
+            wasEdit = state.savedDraftWasEdit,
             onPrintSlip = { showPrintOptionsForSavedDraft = true },
             onSharePng = {
                 ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, savedDraft, businessProfile)
             },
-            onShareText = {
-                ReceiptExporter.shareDraftTextToWhatsApp(context, savedDraft, businessProfile)
+            onEditSavedDraft = if (savedDraft.canBeEditedByStaff()) {
+                {
+                    showPrintOptionsForSavedDraft = false
+                    notaViewModel.loadDraftForStaffEdit(savedDraft)
+                }
+            } else {
+                null
             },
             onFinishAndClear = {
                 showPrintOptionsForSavedDraft = false
@@ -973,8 +1220,13 @@ fun NotaTimbangScreen(
         )
 
         if (showPrintOptionsForSavedDraft) {
+            val slipTitle = if (savedDraft.effectiveGridCapacity() == NotaUiState.CAPACITY_30.toLong()) {
+                "Print Slip Timbang 30"
+            } else {
+                "Print Slip Timbang 300"
+            }
             PrintReceiptOptionsDialog(
-                title = "Print Slip Timbang 300",
+                title = slipTitle,
                 onExportToRawBtApp = {
                     ThermalReceiptPrinter.exportDraftImageToSystem(context, savedDraft, businessProfile)
                 },

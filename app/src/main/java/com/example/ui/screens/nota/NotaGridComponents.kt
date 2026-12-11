@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.Formatters
+import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.NotaUiState
 import com.example.viewmodel.WeighingBlockSnapshot
@@ -332,6 +333,7 @@ private fun WeighingCellInput(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
+            .bringIntoViewOnFocus(breathingRoom = 84.dp)
             .clip(MaterialTheme.shapes.small)
             .background(bgColor)
             .border(borderWidth, borderColor, MaterialTheme.shapes.small)

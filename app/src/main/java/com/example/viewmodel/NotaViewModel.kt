@@ -10,12 +10,14 @@ import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.PaymentFlowSelection
+import com.example.domain.ThousandRoundingMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.roundToLong
+import kotlin.math.abs
 
 data class VoiceWriteOutcome(
     val writtenValue: String,
@@ -46,12 +48,18 @@ data class NotaUiState(
     val parsedWeights: List<Double> = List(CAPACITY_300) { 0.0 },
     val blocks: List<WeighingBlockSnapshot> = buildInitialBlocks(CAPACITY_300),
     val visibleBlocks: Int = DEFAULT_VISIBLE_BLOCKS_300,
+    val manualPackagingInput: String = "",
     val deductionType: DeductionType = DeductionType.PERCENT,
     val deductionInput: String = "",
     val pricePerKgInput: String = "",
+    val roundingMode: ThousandRoundingMode = ThousandRoundingMode.NONE,
+    val balanceOffsetInput: String = "",
     val cashPaidInput: String = "",
     val bankPaidInput: String = "",
-    val summaryExpanded: Boolean = true,
+    val paymentSelection: PaymentFlowSelection = PaymentFlowSelection.UNSELECTED,
+    val highlightPaymentSelection: Boolean = false,
+    val highlightPriceInput: Boolean = false,
+    val summaryExpanded: Boolean = false,
     val isVoiceActive: Boolean = false,
     val isSystemSpeaking: Boolean = false,
     val activeVoiceIndex: Int? = null,
@@ -59,10 +67,12 @@ data class NotaUiState(
     val pendingFocusCellIndex: Int? = null,
     val activeSourceDraftId: String? = null,
     val activeSourceDraftInfo: String? = null,
+    val editingStaffDraft: WeighingDraft? = null,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedTransaction: WeighingTransaction? = null,
     val savedDraft: WeighingDraft? = null,
+    val savedDraftWasEdit: Boolean = false,
     // Pre-computed aggregates (eliminates O(300 x 10) reparsing per keystroke on Main Thread)
     val filledCount: Int = 0,
     val grossWeightKg: Double = 0.0,
@@ -75,18 +85,29 @@ data class NotaUiState(
     val deductionKg: Double = 0.0,
     val netWeightKg: Double = 0.0,
     val pricePerKg: Double = 0.0,
+    val subtotalBeforeRounding: Double = 0.0,
+    val roundingAdjustment: Double = 0.0,
     val totalPrice: Double = 0.0,
+    val balanceOffset: Double = 0.0,
+    val remainingAfterOffset: Double = 0.0,
     val cashPaid: Double = 0.0,
     val bankPaid: Double = 0.0,
     val totalPaid: Double = 0.0,
     val unpaidAmount: Double = 0.0,
     val overpaidAmount: Double = 0.0
 ) {
+    val isRetailSingleMode: Boolean
+        get() = gridCapacity == CAPACITY_ECERAN
+
     val isCompactThirtyMode: Boolean
         get() = gridCapacity == CAPACITY_30
 
     val totalBlocks: Int
-        get() = if (isCompactThirtyMode) TOTAL_BLOCKS_30 else TOTAL_BLOCKS_300
+        get() = when (gridCapacity) {
+            CAPACITY_ECERAN -> 1
+            CAPACITY_30 -> TOTAL_BLOCKS_30
+            else -> TOTAL_BLOCKS_300
+        }
 
     val colsPerBlock: Int
         get() = COLS_PER_BLOCK
@@ -100,7 +121,18 @@ data class NotaUiState(
     val isAllExpanded: Boolean
         get() = visibleBlocks >= totalBlocks
 
+    val needsRoundingWarning: Boolean
+        get() = CommodityRules.needsThousandRounding(subtotalBeforeRounding) &&
+            roundingMode == ThousandRoundingMode.NONE
+
+    val isPaymentFlowResolved: Boolean
+        get() = totalPrice <= 0.5 ||
+            remainingAfterOffset <= 0.5 ||
+            paymentSelection != PaymentFlowSelection.UNSELECTED ||
+            totalPaid > 0.5
+
     companion object {
+        const val CAPACITY_ECERAN = 1
         const val CAPACITY_30 = 30
         const val CAPACITY_300 = 300
         const val ROWS_PER_BLOCK = 5
@@ -152,7 +184,11 @@ data class NotaUiState(
             cells: List<String>,
             parsedWeights: List<Double>
         ): List<WeighingBlockSnapshot> {
-            val totalBlocks = if (gridCapacity == CAPACITY_30) TOTAL_BLOCKS_30 else TOTAL_BLOCKS_300
+            val totalBlocks = when (gridCapacity) {
+                CAPACITY_ECERAN -> 1
+                CAPACITY_30 -> TOTAL_BLOCKS_30
+                else -> TOTAL_BLOCKS_300
+            }
             return List(totalBlocks) { blockIdx ->
                 buildBlockSnapshot(blockIdx, gridCapacity, cells, parsedWeights)
             }
@@ -167,22 +203,42 @@ data class NotaUiState(
 }
 
 class NotaViewModel(
-    val gridCapacity: Int = NotaUiState.CAPACITY_300
+    val gridCapacity: Int = NotaUiState.CAPACITY_300,
+    initialRoundingMode: ThousandRoundingMode = ThousandRoundingMode.NONE
 ) : ViewModel() {
 
-    private val initialVisibleBlocks =
-        if (gridCapacity == NotaUiState.CAPACITY_30) NotaUiState.TOTAL_BLOCKS_30 else NotaUiState.DEFAULT_VISIBLE_BLOCKS_300
+    private var savedDefaultRoundingMode: ThousandRoundingMode = initialRoundingMode
+
+    private val initialVisibleBlocks = when (gridCapacity) {
+        NotaUiState.CAPACITY_ECERAN -> 1
+        NotaUiState.CAPACITY_30 -> NotaUiState.TOTAL_BLOCKS_30
+        else -> NotaUiState.DEFAULT_VISIBLE_BLOCKS_300
+    }
 
     private val _uiState = MutableStateFlow(
         NotaUiState(
             gridCapacity = gridCapacity,
+            roundingMode = initialRoundingMode,
             cells = List(gridCapacity) { "" },
             parsedWeights = List(gridCapacity) { 0.0 },
             blocks = NotaUiState.buildInitialBlocks(gridCapacity),
-            visibleBlocks = initialVisibleBlocks
+            visibleBlocks = initialVisibleBlocks,
+            summaryExpanded = gridCapacity == NotaUiState.CAPACITY_ECERAN
         ).recomputeAll()
     )
     val uiState: StateFlow<NotaUiState> = _uiState.asStateFlow()
+
+    fun syncPreferredRoundingMode(preferred: ThousandRoundingMode?) {
+        if (preferred == null || preferred == ThousandRoundingMode.NONE) return
+        savedDefaultRoundingMode = preferred
+        _uiState.update { state ->
+            if (state.roundingMode == ThousandRoundingMode.NONE) {
+                state.copy(roundingMode = preferred).recomputeFinancials()
+            } else {
+                state
+            }
+        }
+    }
 
     private fun NotaUiState.recomputeFinancials(
         nextGrossWeightKg: Double = grossWeightKg,
@@ -190,10 +246,27 @@ class NotaViewModel(
         nextThresholdKg: Double = sackThresholdKg,
         nextTarePerSackKg: Double = sackTarePerSackKg
     ): NotaUiState {
-        val autoSack = if (nextTarePerSackKg <= 0.0 || nextSackCount <= 0 || nextGrossWeightKg <= 0.0) {
-            0.0
+        val effectiveSackCount: Int
+        val effectiveTarePerSack: Double
+        val autoSack: Double
+        if (isRetailSingleMode) {
+            val manualPackaging = if (nextGrossWeightKg <= 0.0) {
+                0.0
+            } else {
+                CommodityRules.parseDecimalInput(manualPackagingInput)
+                    .coerceIn(0.0, nextGrossWeightKg)
+            }
+            autoSack = manualPackaging
+            effectiveSackCount = if (manualPackaging > 0.0) 1 else 0
+            effectiveTarePerSack = if (manualPackaging in 0.0001..50.0) manualPackaging else 0.0
         } else {
-            (nextSackCount * nextTarePerSackKg).coerceIn(0.0, nextGrossWeightKg)
+            effectiveSackCount = nextSackCount
+            effectiveTarePerSack = nextTarePerSackKg
+            autoSack = if (nextTarePerSackKg <= 0.0 || nextSackCount <= 0 || nextGrossWeightKg <= 0.0) {
+                0.0
+            } else {
+                (nextSackCount * nextTarePerSackKg).coerceIn(0.0, nextGrossWeightKg)
+            }
         }
         val afterSack = (nextGrossWeightKg - autoSack).coerceAtLeast(0.0)
         val dedVal = CommodityRules.parseDecimalInput(deductionInput)
@@ -207,24 +280,46 @@ class NotaViewModel(
         }
         val netKg = (afterSack - dedKg).coerceAtLeast(0.0)
         val price = CommodityRules.parseDecimalInput(pricePerKgInput)
-        val total = netKg * price
-        val cash = CommodityRules.parseDecimalInput(cashPaidInput)
-        val bank = CommodityRules.parseDecimalInput(bankPaidInput)
+        val rawSubtotal = netKg * price
+        val total = CommodityRules.applyThousandRounding(rawSubtotal, roundingMode)
+        val roundingAdj = total - rawSubtotal
+        val rawOffset = CommodityRules.parseDecimalInput(balanceOffsetInput).coerceAtLeast(0.0)
+        val offset = if (total > 0.0) rawOffset.coerceAtMost(total) else rawOffset
+        val remAfterOffset = (total - offset).coerceAtLeast(0.0)
+        val effectiveCashInput = if (paymentSelection == PaymentFlowSelection.FULL_CASH) {
+            Formatters.formatCurrencyForInput(remAfterOffset)
+        } else {
+            cashPaidInput
+        }
+        val effectiveBankInput = if (paymentSelection == PaymentFlowSelection.FULL_BANK) {
+            Formatters.formatCurrencyForInput(remAfterOffset)
+        } else {
+            bankPaidInput
+        }
+        val cash = CommodityRules.parseDecimalInput(effectiveCashInput)
+        val bank = CommodityRules.parseDecimalInput(effectiveBankInput)
         val paid = cash + bank
-        val unpaid = (total - paid).coerceAtLeast(0.0)
-        val overpaid = (paid - total).coerceAtLeast(0.0)
+        val covered = paid + offset
+        val unpaid = (total - covered).coerceAtLeast(0.0)
+        val overpaid = (covered - total).coerceAtLeast(0.0)
         return copy(
+            cashPaidInput = effectiveCashInput,
+            bankPaidInput = effectiveBankInput,
             grossWeightKg = nextGrossWeightKg,
             sackThresholdKg = nextThresholdKg,
-            sackTarePerSackKg = nextTarePerSackKg,
-            sackCount = nextSackCount,
+            sackTarePerSackKg = effectiveTarePerSack,
+            sackCount = effectiveSackCount,
             autoSackDeductionKg = autoSack,
             weightAfterSackKg = afterSack,
             deductionValue = dedVal,
             deductionKg = dedKg,
             netWeightKg = netKg,
             pricePerKg = price,
+            subtotalBeforeRounding = rawSubtotal,
+            roundingAdjustment = roundingAdj,
             totalPrice = total,
+            balanceOffset = offset,
+            remainingAfterOffset = remAfterOffset,
             cashPaid = cash,
             bankPaid = bank,
             totalPaid = paid,
@@ -347,7 +442,15 @@ class NotaViewModel(
     }
 
     fun updateSellerName(name: String) {
-        _uiState.update { it.copy(sellerName = name.take(100), errorMessage = null) }
+        _uiState.update { state ->
+            val trimmedNew = name.take(100)
+            val changedParty = !trimmedNew.trim().equals(state.sellerName.trim(), ignoreCase = true)
+            state.copy(
+                sellerName = trimmedNew,
+                balanceOffsetInput = if (changedParty) "" else state.balanceOffsetInput,
+                errorMessage = null
+            ).recomputeFinancials()
+        }
     }
 
     fun updateCommodityName(name: String) {
@@ -365,12 +468,26 @@ class NotaViewModel(
         _uiState.update {
             it.copy(
                 activeSourceDraftId = null,
-                activeSourceDraftInfo = null
+                activeSourceDraftInfo = null,
+                editingStaffDraft = null
             )
         }
     }
 
+    fun cancelStaffEdit() {
+        resetForm()
+    }
+
+    fun loadDraftForStaffEdit(draft: WeighingDraft) {
+        if (!draft.canBeEditedByStaff()) return
+        populateFromDraft(draft = draft, isStaffEditMode = true)
+    }
+
     fun loadFromWeighingDraft(draft: WeighingDraft) {
+        populateFromDraft(draft = draft, isStaffEditMode = false)
+    }
+
+    private fun populateFromDraft(draft: WeighingDraft, isStaffEditMode: Boolean) {
         val prev = _uiState.value
         val updatedCells = MutableList(prev.gridCapacity) { "" }
         var maxFilledIndex = -1
@@ -379,25 +496,71 @@ class NotaViewModel(
                 val cellIndex = (draft.weightCellIndices.getOrElse(idx) { (idx + 1).toLong() } - 1L)
                     .toInt()
                     .coerceIn(0, prev.gridCapacity - 1)
-                val formatted = Formatters.formatWeightPlain(weight).replace(",", ".")
+                val formatted = Formatters.formatInputDecimal(weight)
                 updatedCells[cellIndex] = formatted
                 if (cellIndex > maxFilledIndex) maxFilledIndex = cellIndex
             }
         }
-        val neededBlocks = if (prev.isCompactThirtyMode) {
+        val neededBlocks = if (prev.isCompactThirtyMode || prev.isRetailSingleMode) {
             prev.totalBlocks
         } else {
             val blockForMax = if (maxFilledIndex >= 0) (maxFilledIndex / prev.cellsPerBlock) + 1 else initialVisibleBlocks
             blockForMax.coerceIn(initialVisibleBlocks, prev.totalBlocks)
         }
-        val infoLabel = buildString {
-            append(draft.partyName.ifBlank { "Tanpa Nama" })
-            append(" • ")
-            append(draft.commodityName)
-            if (draft.createdByDeviceName.isNotBlank()) {
-                append(" (")
-                append(draft.createdByDeviceName)
-                append(")")
+        val isEceranDraft = draft.resolvedDraftKind() == com.example.data.model.StaffDraftKind.ECERAN || prev.isRetailSingleMode
+        val packagingText = if (isEceranDraft && draft.autoSackDeductionKg > 0.0) {
+            Formatters.formatInputDecimal(draft.autoSackDeductionKg)
+        } else {
+            ""
+        }
+        val deductionText = if (isEceranDraft && draft.deductionValue > 0.0) {
+            Formatters.formatInputDecimal(draft.deductionValue)
+        } else {
+            ""
+        }
+        val priceText = if (isEceranDraft && draft.pricePerKg > 0.0) {
+            Formatters.formatCurrencyForInput(draft.pricePerKg)
+        } else {
+            ""
+        }
+        val offsetText = if (isEceranDraft && draft.settledAmount > 0.5) {
+            Formatters.formatCurrencyForInput(draft.settledAmount)
+        } else {
+            ""
+        }
+        val cashText = if (isEceranDraft && draft.cashPaid > 0.5) {
+            Formatters.formatCurrencyForInput(draft.cashPaid)
+        } else {
+            ""
+        }
+        val bankText = if (isEceranDraft && draft.bankPaid > 0.5) {
+            Formatters.formatCurrencyForInput(draft.bankPaid)
+        } else {
+            ""
+        }
+        val resolvedPaymentSelection = if (isEceranDraft) {
+            when {
+                draft.unpaidAmount <= 0.5 && draft.cashPaid > 0.5 && draft.bankPaid <= 0.5 -> PaymentFlowSelection.FULL_CASH
+                draft.unpaidAmount <= 0.5 && draft.bankPaid > 0.5 && draft.cashPaid <= 0.5 -> PaymentFlowSelection.FULL_BANK
+                draft.totalPrice > 0.5 -> PaymentFlowSelection.NOT_FULLY_PAID
+                else -> PaymentFlowSelection.UNSELECTED
+            }
+        } else {
+            PaymentFlowSelection.UNSELECTED
+        }
+
+        val infoLabel = if (isStaffEditMode) {
+            null
+        } else {
+            buildString {
+                append(draft.partyName.ifBlank { "Tanpa Nama" })
+                append(" • ")
+                append(draft.commodityName)
+                if (draft.createdByDeviceName.isNotBlank()) {
+                    append(" (")
+                    append(draft.createdByDeviceName)
+                    append(")")
+                }
             }
         }
         _uiState.value = NotaUiState(
@@ -407,10 +570,21 @@ class NotaViewModel(
             commodityName = draft.commodityName.ifBlank { prev.commodityName }.take(80),
             noteInput = draft.note.take(160),
             commodityConfigs = prev.commodityConfigs,
+            roundingMode = savedDefaultRoundingMode,
             cells = updatedCells,
             visibleBlocks = neededBlocks,
-            activeSourceDraftId = draft.id.ifBlank { null },
-            activeSourceDraftInfo = infoLabel
+            manualPackagingInput = packagingText,
+            deductionType = if (isEceranDraft) draft.resolvedDeductionType() else DeductionType.PERCENT,
+            deductionInput = deductionText,
+            pricePerKgInput = priceText,
+            balanceOffsetInput = offsetText,
+            cashPaidInput = cashText,
+            bankPaidInput = bankText,
+            paymentSelection = resolvedPaymentSelection,
+            summaryExpanded = isEceranDraft,
+            activeSourceDraftId = if (isStaffEditMode) null else draft.id.ifBlank { null },
+            activeSourceDraftInfo = infoLabel,
+            editingStaffDraft = if (isStaffEditMode) draft else null
         ).recomputeAll()
     }
 
@@ -478,6 +652,16 @@ class NotaViewModel(
         }
     }
 
+    fun updateManualPackagingInput(rawValue: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
+        _uiState.update {
+            it.copy(
+                manualPackagingInput = sanitized,
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
     fun updateDeductionType(type: DeductionType) {
         _uiState.update { it.copy(deductionType = type).recomputeFinancials() }
     }
@@ -488,26 +672,150 @@ class NotaViewModel(
     }
 
     fun updatePricePerKgInput(rawValue: String) {
-        val sanitized = CommodityRules.sanitizeDecimalString(rawValue)
-        _uiState.update { it.copy(pricePerKgInput = sanitized, errorMessage = null).recomputeFinancials() }
+        val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
+        _uiState.update {
+            it.copy(
+                pricePerKgInput = sanitized,
+                highlightPriceInput = false,
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateRoundingMode(mode: ThousandRoundingMode) {
+        if (mode == ThousandRoundingMode.DOWN || mode == ThousandRoundingMode.UP) {
+            savedDefaultRoundingMode = mode
+        }
+        _uiState.update { state ->
+            state.copy(roundingMode = mode, errorMessage = null).recomputeFinancials()
+        }
+    }
+
+    fun updateBalanceOffsetInput(rawValue: String, maxAvailableBalance: Double) {
+        val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
+        val parsed = CommodityRules.parseDecimalInput(sanitized)
+        val capped = if (maxAvailableBalance > 0.0 && parsed > maxAvailableBalance) {
+            Formatters.formatCurrencyForInput(maxAvailableBalance)
+        } else {
+            sanitized
+        }
+        _uiState.update { state ->
+            val updated = state.copy(balanceOffsetInput = capped, errorMessage = null).recomputeFinancials()
+            val resolved = if (updated.remainingAfterOffset <= 0.5 && updated.balanceOffset > 0.5) {
+                updated.copy(highlightPaymentSelection = false)
+            } else {
+                updated
+            }
+            if (resolved.overpaidAmount > 1.0 && resolved.bankPaid == 0.0 && resolved.cashPaid > 0.0) {
+                resolved.copy(
+                    cashPaidInput = Formatters.formatCurrencyForInput(resolved.remainingAfterOffset)
+                ).recomputeFinancials()
+            } else if (resolved.overpaidAmount > 1.0 && resolved.cashPaid == 0.0 && resolved.bankPaid > 0.0) {
+                resolved.copy(
+                    bankPaidInput = Formatters.formatCurrencyForInput(resolved.remainingAfterOffset)
+                ).recomputeFinancials()
+            } else {
+                resolved
+            }
+        }
+    }
+
+    fun applyBalanceOffset(availablePositiveBalance: Double) {
+        val cleanAvail = availablePositiveBalance.coerceAtLeast(0.0)
+        _uiState.update { state ->
+            val target = if (state.totalPrice > 0.0) {
+                minOf(cleanAvail, state.totalPrice)
+            } else {
+                cleanAvail
+            }
+            val recomputed = state.copy(
+                balanceOffsetInput = Formatters.formatCurrencyForInput(target),
+                errorMessage = null
+            ).recomputeFinancials()
+            val clearedHighlight = if (recomputed.remainingAfterOffset <= 0.5 && recomputed.balanceOffset > 0.5) {
+                recomputed.copy(highlightPaymentSelection = false)
+            } else {
+                recomputed
+            }
+            when {
+                clearedHighlight.overpaidAmount > 1.0 && clearedHighlight.bankPaid == 0.0 -> clearedHighlight.copy(
+                    cashPaidInput = Formatters.formatCurrencyForInput(clearedHighlight.remainingAfterOffset),
+                    bankPaidInput = ""
+                ).recomputeFinancials()
+                clearedHighlight.overpaidAmount > 1.0 && clearedHighlight.cashPaid == 0.0 -> clearedHighlight.copy(
+                    cashPaidInput = "",
+                    bankPaidInput = Formatters.formatCurrencyForInput(clearedHighlight.remainingAfterOffset)
+                ).recomputeFinancials()
+                else -> clearedHighlight
+            }
+        }
+    }
+
+    fun clearBalanceOffset() {
+        _uiState.update {
+            it.copy(balanceOffsetInput = "", errorMessage = null).recomputeFinancials()
+        }
     }
 
     fun updateCashPaidInput(rawValue: String) {
-        val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
-        _uiState.update { it.copy(cashPaidInput = sanitized, errorMessage = null).recomputeFinancials() }
+        val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
+        _uiState.update { state ->
+            val provisional = state.copy(
+                cashPaidInput = sanitized,
+                paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
+                    PaymentFlowSelection.NOT_FULLY_PAID
+                } else {
+                    state.paymentSelection
+                },
+                errorMessage = null
+            ).recomputeFinancials()
+            val nextSelection = when {
+                provisional.totalPaid > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.bankPaid <= 0.5 -> PaymentFlowSelection.FULL_CASH
+                provisional.totalPaid > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.cashPaid <= 0.5 -> PaymentFlowSelection.FULL_BANK
+                provisional.totalPaid > 0.5 -> PaymentFlowSelection.NOT_FULLY_PAID
+                state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID -> PaymentFlowSelection.NOT_FULLY_PAID
+                else -> PaymentFlowSelection.UNSELECTED
+            }
+            provisional.copy(
+                paymentSelection = nextSelection,
+                highlightPaymentSelection = if (nextSelection != PaymentFlowSelection.UNSELECTED) false else provisional.highlightPaymentSelection
+            )
+        }
     }
 
     fun updateBankPaidInput(rawValue: String) {
-        val sanitized = CommodityRules.sanitizeDecimalString(rawValue, maxLength = 15)
-        _uiState.update { it.copy(bankPaidInput = sanitized, errorMessage = null).recomputeFinancials() }
+        val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
+        _uiState.update { state ->
+            val provisional = state.copy(
+                bankPaidInput = sanitized,
+                paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
+                    PaymentFlowSelection.NOT_FULLY_PAID
+                } else {
+                    state.paymentSelection
+                },
+                errorMessage = null
+            ).recomputeFinancials()
+            val nextSelection = when {
+                provisional.totalPaid > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.cashPaid <= 0.5 -> PaymentFlowSelection.FULL_BANK
+                provisional.totalPaid > 0.5 && provisional.unpaidAmount <= 0.5 && provisional.bankPaid <= 0.5 -> PaymentFlowSelection.FULL_CASH
+                provisional.totalPaid > 0.5 -> PaymentFlowSelection.NOT_FULLY_PAID
+                state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID -> PaymentFlowSelection.NOT_FULLY_PAID
+                else -> PaymentFlowSelection.UNSELECTED
+            }
+            provisional.copy(
+                paymentSelection = nextSelection,
+                highlightPaymentSelection = if (nextSelection != PaymentFlowSelection.UNSELECTED) false else provisional.highlightPaymentSelection
+            )
+        }
     }
 
     fun payFullCash() {
         _uiState.update { state ->
-            val amount = state.totalPrice.roundToLong().coerceAtLeast(0L)
             state.copy(
-                cashPaidInput = if (amount > 0L) amount.toString() else "",
+                paymentSelection = PaymentFlowSelection.FULL_CASH,
+                cashPaidInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 bankPaidInput = "",
+                highlightPaymentSelection = false,
                 errorMessage = null
             ).recomputeFinancials()
         }
@@ -515,23 +823,37 @@ class NotaViewModel(
 
     fun payFullBank() {
         _uiState.update { state ->
-            val amount = state.totalPrice.roundToLong().coerceAtLeast(0L)
             state.copy(
+                paymentSelection = PaymentFlowSelection.FULL_BANK,
                 cashPaidInput = "",
-                bankPaidInput = if (amount > 0L) amount.toString() else "",
+                bankPaidInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
+                highlightPaymentSelection = false,
                 errorMessage = null
             ).recomputeFinancials()
         }
     }
 
-    fun clearPayments() {
-        _uiState.update {
-            it.copy(cashPaidInput = "", bankPaidInput = "", errorMessage = null).recomputeFinancials()
+    fun selectNotFullyPaid() {
+        _uiState.update { state ->
+            val clearFullPaid = state.unpaidAmount <= 0.5 && state.totalPaid > 0.5
+            state.copy(
+                paymentSelection = PaymentFlowSelection.NOT_FULLY_PAID,
+                cashPaidInput = if (clearFullPaid) "" else state.cashPaidInput,
+                bankPaidInput = if (clearFullPaid) "" else state.bankPaidInput,
+                highlightPaymentSelection = false,
+                errorMessage = null
+            ).recomputeFinancials()
         }
     }
 
+    fun clearPayments() = selectNotFullyPaid()
+
     fun toggleSummaryExpanded() {
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
+    }
+
+    fun setSummaryExpanded(expanded: Boolean) {
+        _uiState.update { it.copy(summaryExpanded = expanded) }
     }
 
     // ==================== ASISTEN SUARA DUA ARAH (30 / 300 KOLOM) ====================
@@ -693,7 +1015,7 @@ class NotaViewModel(
         if (resetAfter) {
             resetForm()
         } else {
-            _uiState.update { it.copy(savedDraft = null) }
+            _uiState.update { it.copy(savedDraft = null, savedDraftWasEdit = false) }
         }
     }
 
@@ -704,10 +1026,13 @@ class NotaViewModel(
             transactionDateMillis = System.currentTimeMillis(),
             commodityName = prev.commodityName.ifBlank { prev.commodityConfigs.firstOrNull()?.name ?: "Cengkeh" },
             commodityConfigs = prev.commodityConfigs,
+            roundingMode = savedDefaultRoundingMode,
             cells = List(prev.gridCapacity) { "" },
             parsedWeights = List(prev.gridCapacity) { 0.0 },
             blocks = NotaUiState.buildInitialBlocks(prev.gridCapacity),
-            visibleBlocks = initialVisibleBlocks
+            visibleBlocks = initialVisibleBlocks,
+            manualPackagingInput = "",
+            summaryExpanded = prev.isRetailSingleMode
         ).recomputeCommodityRulesOnly()
     }
 
@@ -757,7 +1082,8 @@ class NotaViewModel(
     }
 
     fun saveAsWeighingDraft(
-        onSave: suspend (WeighingDraft) -> Result<WeighingDraft>
+        onSave: suspend (WeighingDraft) -> Result<WeighingDraft>,
+        onUpdateEdit: (suspend (WeighingDraft, WeighingDraft) -> Result<WeighingDraft>)? = null
     ) {
         val current = _uiState.value
         val party = current.sellerName.trim()
@@ -785,7 +1111,16 @@ class NotaViewModel(
             return
         }
 
+        val kind = if (current.isCompactThirtyMode) {
+            com.example.data.model.StaffDraftKind.NOTA_30
+        } else {
+            com.example.data.model.StaffDraftKind.NOTA_300
+        }
+        val editingOriginal = current.editingStaffDraft
         val draft = WeighingDraft(
+            id = editingOriginal?.id.orEmpty(),
+            draftKind = kind.name,
+            gridCapacity = kind.defaultGridCapacity,
             weighingDateMillis = current.transactionDateMillis,
             partyName = party,
             commodityName = commodity,
@@ -801,12 +1136,18 @@ class NotaViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
-            val result = onSave(draft)
+            val result = if (editingOriginal != null && onUpdateEdit != null) {
+                onUpdateEdit(editingOriginal, draft)
+            } else {
+                onSave(draft)
+            }
             result.onSuccess { saved ->
                 _uiState.update {
                     it.copy(
                         isSaving = false,
-                        savedDraft = saved
+                        editingStaffDraft = null,
+                        savedDraft = saved,
+                        savedDraftWasEdit = editingOriginal != null
                     )
                 }
             }.onFailure { err ->
@@ -814,6 +1155,126 @@ class NotaViewModel(
                     it.copy(
                         isSaving = false,
                         errorMessage = err.localizedMessage ?: "Gagal menyimpan draf timbangan."
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveEceranAsStaffDraft(
+        onSave: suspend (WeighingDraft) -> Result<WeighingDraft>,
+        onUpdateEdit: suspend (WeighingDraft, WeighingDraft) -> Result<WeighingDraft>
+    ) {
+        val current = _uiState.value
+        val seller = current.sellerName.trim()
+        val commodity = current.commodityName.trim()
+
+        if (seller.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Nama penjual / pelanggan wajib diisi.") }
+            return
+        }
+        if (commodity.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Jenis barang wajib diisi.") }
+            return
+        }
+
+        val nonZeroWeights = mutableListOf<Double>()
+        val nonZeroIndices = mutableListOf<Long>()
+        current.parsedWeights.forEachIndexed { idx, value ->
+            if (value > 0.0) {
+                nonZeroWeights.add(value)
+                nonZeroIndices.add((idx + 1).toLong())
+            }
+        }
+        if (nonZeroWeights.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Isi berat timbangan lebih dari 0 kg.") }
+            return
+        }
+        if (current.netWeightKg <= 0.0) {
+            _uiState.update {
+                it.copy(errorMessage = "Berat Netto harus lebih dari 0 kg. Periksa potongan kemasan atau potongan tambahan.")
+            }
+            return
+        }
+        if (current.pricePerKg <= 0.0 || current.totalPrice <= 0.0) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    highlightPriceInput = true,
+                    errorMessage = "Isi Harga / Kilo dan rincian potongan terlebih dahulu sebelum menyimpan."
+                )
+            }
+            return
+        }
+        if (!current.isPaymentFlowResolved) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    highlightPaymentSelection = true,
+                    errorMessage = "Pilih alur pembayaran (Lunas Tunai, Lunas Bank, atau Belum Bayar Penuh) terlebih dahulu."
+                )
+            }
+            return
+        }
+        if (current.totalPrice > 0.0 && (current.totalPaid + current.balanceOffset) > current.totalPrice + 1.0) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    errorMessage = "Total pembayaran (Tunai + Bank + Potong Saldo) melebihi Total Harga."
+                )
+            }
+            return
+        }
+
+        val editingOriginal = current.editingStaffDraft
+        val draft = WeighingDraft(
+            id = editingOriginal?.id.orEmpty(),
+            draftKind = com.example.data.model.StaffDraftKind.ECERAN.name,
+            gridCapacity = com.example.data.model.StaffDraftKind.ECERAN.defaultGridCapacity,
+            weighingDateMillis = current.transactionDateMillis,
+            partyName = seller,
+            commodityName = commodity,
+            note = current.noteInput.trim(),
+            weights = nonZeroWeights.take(1),
+            weightCellIndices = nonZeroIndices.take(1),
+            grossWeightKg = current.grossWeightKg,
+            sackCount = current.sackCount.toLong(),
+            sackTarePerSackKg = current.sackTarePerSackKg,
+            autoSackDeductionKg = current.autoSackDeductionKg,
+            netAfterSackKg = current.weightAfterSackKg,
+            deductionType = current.deductionType.name,
+            deductionValue = current.deductionValue,
+            deductionKg = current.deductionKg,
+            netWeightKg = current.netWeightKg,
+            pricePerKg = current.pricePerKg,
+            totalPrice = current.totalPrice,
+            cashPaid = current.cashPaid,
+            bankPaid = current.bankPaid,
+            unpaidAmount = current.unpaidAmount,
+            settledAmount = current.balanceOffset
+        )
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = if (editingOriginal != null) {
+                onUpdateEdit(editingOriginal, draft)
+            } else {
+                onSave(draft)
+            }
+            result.onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        editingStaffDraft = null,
+                        savedDraft = saved,
+                        savedDraftWasEdit = editingOriginal != null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = err.localizedMessage ?: "Gagal menyimpan Nota Eceran."
                     )
                 }
             }
@@ -846,13 +1307,54 @@ class NotaViewModel(
         }
 
         if (nonZeroWeights.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Isi minimal satu kotak timbangan lebih dari 0 kg.") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = if (current.isRetailSingleMode) {
+                        "Isi berat timbangan lebih dari 0 kg."
+                    } else {
+                        "Isi minimal satu kotak timbangan lebih dari 0 kg."
+                    }
+                )
+            }
             return
         }
 
-        if (current.totalPrice > 0.0 && current.totalPaid > current.totalPrice + 1.0) {
+        if (current.netWeightKg <= 0.0) {
             _uiState.update {
-                it.copy(errorMessage = "Nominal pembayaran (Tunai + Bank) melebihi Total Harga.")
+                it.copy(errorMessage = "Berat Netto harus lebih dari 0 kg. Periksa potongan kemasan atau potongan tambahan.")
+            }
+            return
+        }
+
+        // Auto push-open bottom panel when price or payment flow is still missing
+        if (current.pricePerKg <= 0.0 || current.totalPrice <= 0.0) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    highlightPriceInput = true,
+                    errorMessage = "Isi Harga / Kilo dan rincian potongan terlebih dahulu sebelum menyimpan."
+                )
+            }
+            return
+        }
+
+        if (!current.isPaymentFlowResolved) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    highlightPaymentSelection = true,
+                    errorMessage = "Pilih alur pembayaran (Lunas Tunai, Lunas Bank, atau Belum Bayar Penuh) terlebih dahulu."
+                )
+            }
+            return
+        }
+
+        if (current.totalPrice > 0.0 && (current.totalPaid + current.balanceOffset) > current.totalPrice + 1.0) {
+            _uiState.update {
+                it.copy(
+                    summaryExpanded = true,
+                    errorMessage = "Total pembayaran (Tunai + Bank + Potong Saldo) melebihi Total Harga."
+                )
             }
             return
         }
@@ -876,7 +1378,8 @@ class NotaViewModel(
             totalPrice = current.totalPrice,
             cashPaid = current.cashPaid,
             bankPaid = current.bankPaid,
-            unpaidAmount = current.unpaidAmount
+            unpaidAmount = current.unpaidAmount,
+            settledAmount = current.balanceOffset
         )
         val draftIdToDelete = current.activeSourceDraftId
 

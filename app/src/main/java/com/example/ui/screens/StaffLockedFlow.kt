@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,127 +18,276 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.SyncedTransaction
+import com.example.BuildConfig
+import com.example.R
+import com.example.data.model.BusinessProfile
+import com.example.data.model.DeductionType
+import com.example.data.model.StaffDraftKind
 import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
 import com.example.data.model.WeighingDraft
 import com.example.domain.Formatters
 import com.example.ui.components.AdminPinUnlockDialog
+import com.example.ui.components.PlayUpdateCheckDialog
+import com.example.ui.components.PlayUpdateStatusBanner
+import com.example.ui.components.PlayUpdateUiState
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.SIDEBAR_COLLAPSED_WIDTH
+import com.example.ui.components.SIDEBAR_EXPANDED_WIDTH
+import com.example.ui.components.StaffNavigationRail
+import com.example.ui.components.StaffSection
+import com.example.ui.components.rememberPlayInAppUpdateController
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
-import com.example.ui.screens.riwayat.TransactionDetailDialog
-import com.example.ui.screens.riwayat.TransactionDetailPane
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
+import com.example.ui.theme.WhatsAppGreen
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.NotaViewModel
 import java.util.Calendar
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class StaffHistoryFilter(val label: String) {
+    ALL("Semua"),
+    ECERAN("Eceran"),
+    NOTA_30("Nota 30"),
+    NOTA_300("Nota 300")
+}
+
 @Composable
 fun StaffLockedFlow(
     appViewModel: AppViewModel,
     nota30ViewModel: NotaViewModel,
-    nota300ViewModel: NotaViewModel?,
-    allowTimbang300: Boolean
+    notaEceranViewModel: NotaViewModel,
+    nota300ViewModel: NotaViewModel
 ) {
-    var showTodayHistory by remember { mutableStateOf(false) }
-    var showPinUnlockDialog by remember { mutableStateOf(false) }
-    var activeStaffTab by remember(allowTimbang300) { mutableIntStateOf(0) }
+    val playUpdateController = rememberPlayInAppUpdateController()
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val draftsState by appViewModel.weighingDraftsState.collectAsStateWithLifecycle()
+    val rootAdaptive = LocalAdaptiveLayout.current
 
-    BackHandler(enabled = showTodayHistory) {
-        showTodayHistory = false
+    var activeSection by rememberSaveable { mutableStateOf(StaffSection.HOME) }
+    var showPinUnlockDialog by remember { mutableStateOf(false) }
+    var showUpdateCheckDialog by remember { mutableStateOf(false) }
+
+    val showRail = rootAdaptive.isMediumOrLarger
+    var isSidebarExpanded by rememberSaveable(rootAdaptive.isExpanded) {
+        mutableStateOf(rootAdaptive.isExpanded)
     }
 
-    val isDraft300Active = allowTimbang300 && activeStaffTab == 1 && nota300ViewModel != null
+    val (startOfTodayMillis, endOfTodayMillis) = remember {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val start = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        val end = cal.timeInMillis
+        start to end
+    }
 
-    val modeSwitcher: (@Composable () -> Unit)? = if (allowTimbang300 && nota300ViewModel != null) {
-        {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                PrimaryTabRow(
-                    selectedTabIndex = activeStaffTab,
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    Tab(
-                        selected = activeStaffTab == 0,
-                        onClick = { activeStaffTab = 0 },
-                        text = { Text("Nota 30", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("staff_tab_nota30")
-                    )
-                    Tab(
-                        selected = activeStaffTab == 1,
-                        onClick = { activeStaffTab = 1 },
-                        text = { Text("Timbang 300 (Draf)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("staff_tab_timbang300")
-                    )
+    val todayDrafts = remember(draftsState, startOfTodayMillis, endOfTodayMillis) {
+        val all = (draftsState as? UiState.Success)?.data.orEmpty()
+        all.filter { synced ->
+            synced.draft.weighingDateMillis in startOfTodayMillis until endOfTodayMillis
+        }
+    }
+
+    BackHandler(enabled = activeSection != StaffSection.HOME) {
+        activeSection = StaffSection.HOME
+    }
+
+    val activeSidebarWidth = if (!showRail) {
+        0.dp
+    } else if (isSidebarExpanded) {
+        SIDEBAR_EXPANDED_WIDTH
+    } else {
+        SIDEBAR_COLLAPSED_WIDTH
+    }
+
+    val staffPaneAdaptive = remember(rootAdaptive, showRail, activeSidebarWidth) {
+        rootAdaptive.copy(
+            isNavigationRailVisible = showRail,
+            sidebarWidthDp = activeSidebarWidth
+        )
+    }
+
+    val hasUpdateHighlight = playUpdateController.state is PlayUpdateUiState.Downloaded ||
+        playUpdateController.state is PlayUpdateUiState.UpdateAvailable
+
+    val openUpdateCheck: () -> Unit = {
+        showUpdateCheckDialog = true
+        playUpdateController.checkForUpdateAndPrompt()
+    }
+
+    val openDraftForStaffEdit: (WeighingDraft) -> Unit = { draft ->
+        if (draft.canBeEditedByStaff()) {
+            when (draft.resolvedDraftKind()) {
+                StaffDraftKind.ECERAN -> {
+                    notaEceranViewModel.loadDraftForStaffEdit(draft)
+                    activeSection = StaffSection.ECERAN
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                StaffDraftKind.NOTA_30 -> {
+                    nota30ViewModel.loadDraftForStaffEdit(draft)
+                    activeSection = StaffSection.NOTA_30
+                }
+                StaffDraftKind.NOTA_300 -> {
+                    nota300ViewModel.loadDraftForStaffEdit(draft)
+                    activeSection = StaffSection.NOTA_300
+                }
             }
         }
-    } else {
-        null
     }
 
-    if (showTodayHistory) {
-        StaffTodayHistoryScreen(
-            appViewModel = appViewModel,
-            allowTimbang300 = allowTimbang300,
-            onNavigateBack = { showTodayHistory = false },
-            onRequestAdminUnlock = { showPinUnlockDialog = true }
-        )
-    } else {
-        NotaTimbangScreen(
-            appViewModel = appViewModel,
-            notaViewModel = if (isDraft300Active) nota300ViewModel!! else nota30ViewModel,
-            onNavigateBack = { /* Locked to staff mode */ },
-            isStaffLockedMode = true,
-            isStaffDraft300Mode = isDraft300Active,
-            staffModeSwitcher = modeSwitcher,
-            onOpenStaffTodayHistory = { showTodayHistory = true },
-            onRequestAdminUnlock = { showPinUnlockDialog = true }
-        )
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (showRail) {
+            StaffNavigationRail(
+                currentSection = activeSection,
+                todayCount = todayDrafts.size,
+                onSelectSection = { activeSection = it },
+                isExpanded = isSidebarExpanded,
+                onToggleExpanded = { isSidebarExpanded = !isSidebarExpanded },
+                businessTitle = businessProfile.businessName,
+                hasUpdateHighlight = hasUpdateHighlight,
+                onRequestUpdateCheck = openUpdateCheck,
+                onRequestAdminUnlock = { showPinUnlockDialog = true }
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            CompositionLocalProvider(LocalAdaptiveLayout provides staffPaneAdaptive) {
+                when (activeSection) {
+                    StaffSection.HOME -> {
+                        StaffBerandaScreen(
+                            appViewModel = appViewModel,
+                            todayDrafts = todayDrafts,
+                            playUpdateState = playUpdateController.state,
+                            onCompleteUpdate = { playUpdateController.completeFlexibleUpdate() },
+                            onOpenEceran = { activeSection = StaffSection.ECERAN },
+                            onOpenNota30 = { activeSection = StaffSection.NOTA_30 },
+                            onOpenNota300 = { activeSection = StaffSection.NOTA_300 },
+                            onOpenTodayHistory = { activeSection = StaffSection.TODAY_HISTORY },
+                            onRequestUpdateCheck = openUpdateCheck,
+                            onRequestAdminUnlock = { showPinUnlockDialog = true }
+                        )
+                    }
+
+                    StaffSection.ECERAN -> {
+                        NotaEceranScreen(
+                            appViewModel = appViewModel,
+                            notaViewModel = notaEceranViewModel,
+                            onNavigateBack = { activeSection = StaffSection.HOME },
+                            isStaffLockedMode = true,
+                            onOpenStaffTodayHistory = { activeSection = StaffSection.TODAY_HISTORY },
+                            onRequestAdminUnlock = { showPinUnlockDialog = true }
+                        )
+                    }
+
+                    StaffSection.NOTA_30 -> {
+                        NotaTimbangScreen(
+                            appViewModel = appViewModel,
+                            notaViewModel = nota30ViewModel,
+                            onNavigateBack = { activeSection = StaffSection.HOME },
+                            isStaffLockedMode = true,
+                            isStaffDraftMode = true,
+                            onOpenStaffTodayHistory = { activeSection = StaffSection.TODAY_HISTORY },
+                            onRequestAdminUnlock = { showPinUnlockDialog = true }
+                        )
+                    }
+
+                    StaffSection.NOTA_300 -> {
+                        NotaTimbangScreen(
+                            appViewModel = appViewModel,
+                            notaViewModel = nota300ViewModel,
+                            onNavigateBack = { activeSection = StaffSection.HOME },
+                            isStaffLockedMode = true,
+                            isStaffDraftMode = true,
+                            onOpenStaffTodayHistory = { activeSection = StaffSection.TODAY_HISTORY },
+                            onRequestAdminUnlock = { showPinUnlockDialog = true }
+                        )
+                    }
+
+                    StaffSection.TODAY_HISTORY -> {
+                        StaffTodayHistoryScreen(
+                            appViewModel = appViewModel,
+                            todayDrafts = todayDrafts,
+                            draftsState = draftsState,
+                            playUpdateState = playUpdateController.state,
+                            onNavigateBack = { activeSection = StaffSection.HOME },
+                            onEditDraft = openDraftForStaffEdit,
+                            onRequestAdminUnlock = { showPinUnlockDialog = true },
+                            onRequestUpdateCheck = openUpdateCheck
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showPinUnlockDialog) {
@@ -152,58 +302,584 @@ fun StaffLockedFlow(
             }
         )
     }
+
+    if (showUpdateCheckDialog) {
+        PlayUpdateCheckDialog(
+            state = playUpdateController.state,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            onCheckNow = { playUpdateController.checkForUpdateAndPrompt() },
+            onCompleteUpdate = { playUpdateController.completeFlexibleUpdate() },
+            onOpenPlayStore = { playUpdateController.openPlayStore() },
+            onDismiss = {
+                showUpdateCheckDialog = false
+                playUpdateController.resetStatus()
+            }
+        )
+    }
+}
+
+@Composable
+private fun StaffBerandaScreen(
+    appViewModel: AppViewModel,
+    todayDrafts: List<SyncedWeighingDraft>,
+    playUpdateState: PlayUpdateUiState,
+    onCompleteUpdate: () -> Unit,
+    onOpenEceran: () -> Unit,
+    onOpenNota30: () -> Unit,
+    onOpenNota300: () -> Unit,
+    onOpenTodayHistory: () -> Unit,
+    onRequestUpdateCheck: () -> Unit,
+    onRequestAdminUnlock: () -> Unit
+) {
+    val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
+    val pendingSyncCount by appViewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val adaptive = LocalAdaptiveLayout.current
+
+    val eceranTodayCount = remember(todayDrafts) {
+        todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.ECERAN }
+    }
+    val nota30TodayCount = remember(todayDrafts) {
+        todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_30 }
+    }
+    val nota300TodayCount = remember(todayDrafts) {
+        todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_300 }
+    }
+
+    val hasUpdateHighlight = playUpdateState is PlayUpdateUiState.Downloaded ||
+        playUpdateState is PlayUpdateUiState.UpdateAvailable
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = adaptive.maxContentWidth),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Header mirroring Admin DashboardScreen
+                item(key = "staff_beranda_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = businessProfile.businessName.ifBlank {
+                                    stringResource(id = R.string.default_business_name)
+                                },
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Beranda Karyawan • Input Eceran, Nota 30 & Nota 300",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!adaptive.isNavigationRailVisible) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                IconButton(
+                                    onClick = onRequestUpdateCheck,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("staff_home_update_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SystemUpdate,
+                                        contentDescription = "Cek Pembaruan Play Store",
+                                        tint = if (hasUpdateHighlight) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRequestAdminUnlock,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("staff_home_unlock_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LockOpen,
+                                        contentDescription = "Buka Akses Admin (PIN)",
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Connectivity & Cloud Sync Strip
+                item(key = "staff_connectivity_strip") {
+                    StaffConnectivityStrip(
+                        isOnline = isOnline,
+                        pendingSyncCount = pendingSyncCount
+                    )
+                }
+
+                // Play Store In-App Update Banner (if available/downloaded)
+                if (playUpdateState is PlayUpdateUiState.UpdateAvailable ||
+                    playUpdateState is PlayUpdateUiState.Downloading ||
+                    playUpdateState is PlayUpdateUiState.Downloaded
+                ) {
+                    item(key = "staff_play_update_banner") {
+                        PlayUpdateStatusBanner(
+                            state = playUpdateState,
+                            onCompleteUpdate = onCompleteUpdate
+                        )
+                    }
+                }
+
+                // Section Title: 3 Main Staff Operational Cards
+                item(key = "staff_menu_section_label") {
+                    Text(
+                        text = "MENU INPUT KARYAWAN",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+
+                // 3 Hero Cards: 3-column grid on tablet/medium+, clean stacked cards on phone
+                if (adaptive.useTwoColumnCards || adaptive.useThreeColumnCards) {
+                    item(key = "staff_hero_cards_row") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StaffHeroActionCard(
+                                title = "Nota Eceran",
+                                subtitle = "Timbang tunggal, kemasan, harga, bayar, print & WA",
+                                badge = "ECERAN",
+                                countText = "$eceranTodayCount hari ini",
+                                icon = Icons.Filled.ShoppingBag,
+                                accentColor = MaterialTheme.colorScheme.tertiary,
+                                testTag = "staff_home_card_eceran",
+                                onClick = onOpenEceran,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StaffHeroActionCard(
+                                title = "Nota 30",
+                                subtitle = "Draf timbangan 30 kotak ringkas + input suara",
+                                badge = "DRAF 30",
+                                countText = "$nota30TodayCount hari ini",
+                                icon = Icons.Filled.Speed,
+                                accentColor = MaterialTheme.colorScheme.secondary,
+                                testTag = "staff_home_card_nota30",
+                                onClick = onOpenNota30,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StaffHeroActionCard(
+                                title = "Nota 300",
+                                subtitle = "Draf timbangan 300 kotak kapasitas besar + suara",
+                                badge = "DRAF 300",
+                                countText = "$nota300TodayCount hari ini",
+                                icon = Icons.Filled.Scale,
+                                accentColor = MaterialTheme.colorScheme.primary,
+                                testTag = "staff_home_card_nota300",
+                                onClick = onOpenNota300,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "staff_hero_card_eceran") {
+                        StaffHeroActionCard(
+                            title = "Nota Eceran",
+                            subtitle = "Timbang tunggal, kemasan, harga, bayar, cetak struk & kirim WA",
+                            badge = "ECERAN",
+                            countText = "$eceranTodayCount hari ini",
+                            icon = Icons.Filled.ShoppingBag,
+                            accentColor = MaterialTheme.colorScheme.tertiary,
+                            testTag = "staff_home_card_eceran",
+                            onClick = onOpenEceran
+                        )
+                    }
+                    item(key = "staff_hero_card_nota30") {
+                        StaffHeroActionCard(
+                            title = "Nota 30 (Draf)",
+                            subtitle = "Catat timbangan 30 kotak & karung + input suara untuk diproses Admin",
+                            badge = "DRAF 30",
+                            countText = "$nota30TodayCount hari ini",
+                            icon = Icons.Filled.Speed,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            testTag = "staff_home_card_nota30",
+                            onClick = onOpenNota30
+                        )
+                    }
+                    item(key = "staff_hero_card_nota300") {
+                        StaffHeroActionCard(
+                            title = "Nota 300 (Draf)",
+                            subtitle = "Catat timbangan 300 kotak & karung + input suara untuk diproses Admin",
+                            badge = "DRAF 300",
+                            countText = "$nota300TodayCount hari ini",
+                            icon = Icons.Filled.Scale,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            testTag = "staff_home_card_nota300",
+                            onClick = onOpenNota300
+                        )
+                    }
+                }
+
+                // Today's Activity Summary & Quick Access to Riwayat Hari Ini
+                item(key = "staff_today_history_section_label") {
+                    Text(
+                        text = "RIWAYAT & CETAK ULANG",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                item(key = "staff_today_history_card") {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+                            .clickable(onClick = onOpenTodayHistory)
+                            .testTag("staff_home_history_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.History,
+                                        contentDescription = "Riwayat Hari Ini",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Riwayat Input Hari Ini",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Lihat rincian, cetak ulang struk, kirim WA, atau ubah nota hari ini",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "${todayDrafts.size} nota",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Buka Riwayat Hari Ini",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StaffTodayMetricPill(
+                                    label = "Eceran",
+                                    count = eceranTodayCount,
+                                    accent = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StaffTodayMetricPill(
+                                    label = "Nota 30",
+                                    count = nota30TodayCount,
+                                    accent = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StaffTodayMetricPill(
+                                    label = "Nota 300",
+                                    count = nota300TodayCount,
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffConnectivityStrip(
+    isOnline: Boolean,
+    pendingSyncCount: Int
+) {
+    val accent = when {
+        !isOnline -> MaterialTheme.colorScheme.error
+        pendingSyncCount > 0 -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = accent.copy(alpha = 0.11f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.35f), MaterialTheme.shapes.large)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (isOnline) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+                contentDescription = if (isOnline) "Online" else "Offline",
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = when {
+                    !isOnline -> "Offline • Input disimpan lokal & otomatis sinkron saat internet aktif"
+                    pendingSyncCount > 0 -> "Online • $pendingSyncCount data sedang disinkronkan ke cloud"
+                    else -> "Online & Tersinkron • Semua input langsung terkirim ke Admin"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = when {
+                    !isOnline -> Icons.Filled.CloudOff
+                    pendingSyncCount > 0 -> Icons.Filled.CloudSync
+                    else -> Icons.Filled.CloudDone
+                },
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaffHeroActionCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    countText: String,
+    icon: ImageVector,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.16f),
+                        MaterialTheme.colorScheme.surfaceContainer
+                    )
+                )
+            )
+            .border(1.2.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(accentColor.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accentColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Buka $title",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffTodayMetricPill(
+    label: String,
+    count: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = accent.copy(alpha = 0.11f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "$count",
+                style = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StaffTodayHistoryScreen(
     appViewModel: AppViewModel,
-    allowTimbang300: Boolean,
+    todayDrafts: List<SyncedWeighingDraft>,
+    draftsState: UiState<List<SyncedWeighingDraft>>,
+    playUpdateState: PlayUpdateUiState,
     onNavigateBack: () -> Unit,
-    onRequestAdminUnlock: () -> Unit
+    onEditDraft: (WeighingDraft) -> Unit,
+    onRequestAdminUnlock: () -> Unit,
+    onRequestUpdateCheck: () -> Unit
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
-    val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
-    val draftsState by appViewModel.weighingDraftsState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
 
-    var historyTab by remember(allowTimbang300) { mutableIntStateOf(0) }
-    var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
-    var dialogPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
-    var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
-
+    var activeFilter by remember { mutableStateOf(StaffHistoryFilter.ALL) }
     var selectedDraftKey by remember { mutableStateOf<String?>(null) }
     var dialogDraft by remember { mutableStateOf<SyncedWeighingDraft?>(null) }
     var pendingPrintDraft by remember { mutableStateOf<WeighingDraft?>(null) }
 
-    val (startOfTodayMillis, endOfTodayMillis) = remember {
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        val start = cal.timeInMillis
-        cal.add(Calendar.DAY_OF_YEAR, 1)
-        val end = cal.timeInMillis
-        start to end
-    }
-
-    val todayTransactions = remember(transactionsState, startOfTodayMillis, endOfTodayMillis) {
-        val all = (transactionsState as? UiState.Success)?.data.orEmpty()
-        all.filter { synced ->
-            val ts = synced.transaction.transactionDateMillis
-            ts in startOfTodayMillis until endOfTodayMillis
+    val filteredDrafts = remember(todayDrafts, activeFilter) {
+        when (activeFilter) {
+            StaffHistoryFilter.ALL -> todayDrafts
+            StaffHistoryFilter.ECERAN -> todayDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.ECERAN }
+            StaffHistoryFilter.NOTA_30 -> todayDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_30 }
+            StaffHistoryFilter.NOTA_300 -> todayDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_300 }
         }
     }
 
-    val todayDrafts = remember(draftsState, startOfTodayMillis, endOfTodayMillis) {
-        val all = (draftsState as? UiState.Success)?.data.orEmpty()
-        all.filter { synced ->
-            val ts = synced.draft.weighingDateMillis
-            ts in startOfTodayMillis until endOfTodayMillis
-        }
-    }
+    val eceranCount = remember(todayDrafts) { todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.ECERAN } }
+    val nota30Count = remember(todayDrafts) { todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_30 } }
+    val nota300Count = remember(todayDrafts) { todayDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_300 } }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -217,41 +893,61 @@ private fun StaffTodayHistoryScreen(
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = if (allowTimbang300) {
-                                "${todayTransactions.size} nota • ${todayDrafts.size} draf 300 hari ini (Cetak Ulang)"
-                            } else {
-                                "${todayTransactions.size} nota hari ini • Mode Karyawan (Cetak Ulang)"
-                            },
+                            text = "${todayDrafts.size} input hari ini • Cetak ulang, kirim WA, atau ubah nota",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("staff_history_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Kembali ke Nota"
-                        )
+                    if (!adaptive.isNavigationRailVisible) {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("staff_history_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Kembali ke Beranda"
+                            )
+                        }
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = onRequestAdminUnlock,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("staff_history_unlock_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LockOpen,
-                            contentDescription = "Buka Akses Admin (PIN)",
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
+                    if (!adaptive.isNavigationRailVisible) {
+                        IconButton(
+                            onClick = onRequestUpdateCheck,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("staff_history_update_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SystemUpdate,
+                                contentDescription = "Cek Pembaruan Play Store",
+                                tint = if (playUpdateState is PlayUpdateUiState.Downloaded ||
+                                    playUpdateState is PlayUpdateUiState.UpdateAvailable
+                                ) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(
+                            onClick = onRequestAdminUnlock,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("staff_history_unlock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "Buka Akses Admin (PIN)",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -265,38 +961,48 @@ private fun StaffTodayHistoryScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (allowTimbang300) {
-                PrimaryTabRow(
-                    selectedTabIndex = historyTab,
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    Tab(
-                        selected = historyTab == 0,
-                        onClick = { historyTab = 0 },
-                        text = {
-                            Text(
-                                text = "Nota 30 (${todayTransactions.size})",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        modifier = Modifier.testTag("staff_history_tab_nota30")
-                    )
-                    Tab(
-                        selected = historyTab == 1,
-                        onClick = { historyTab = 1 },
-                        text = {
-                            Text(
-                                text = "Draf 300 (${todayDrafts.size})",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        modifier = Modifier.testTag("staff_history_tab_draft300")
+            // Filter Chips Row
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = activeFilter == StaffHistoryFilter.ALL,
+                        onClick = { activeFilter = StaffHistoryFilter.ALL },
+                        label = { Text("Semua (${todayDrafts.size})") },
+                        modifier = Modifier.testTag("staff_history_filter_all")
                     )
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                item {
+                    FilterChip(
+                        selected = activeFilter == StaffHistoryFilter.ECERAN,
+                        onClick = { activeFilter = StaffHistoryFilter.ECERAN },
+                        label = { Text("Eceran ($eceranCount)") },
+                        modifier = Modifier.testTag("staff_history_filter_eceran")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeFilter == StaffHistoryFilter.NOTA_30,
+                        onClick = { activeFilter = StaffHistoryFilter.NOTA_30 },
+                        label = { Text("Nota 30 ($nota30Count)") },
+                        modifier = Modifier.testTag("staff_history_filter_nota30")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeFilter == StaffHistoryFilter.NOTA_300,
+                        onClick = { activeFilter = StaffHistoryFilter.NOTA_300 },
+                        label = { Text("Nota 300 ($nota300Count)") },
+                        modifier = Modifier.testTag("staff_history_filter_nota300")
+                    )
+                }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Box(
                 modifier = Modifier
@@ -304,290 +1010,139 @@ private fun StaffTodayHistoryScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                if (allowTimbang300 && historyTab == 1) {
-                    when (val state = draftsState) {
-                        UiState.Loading -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
+                when (draftsState) {
+                    UiState.Loading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
                         }
+                    }
 
-                        is UiState.Error -> {
-                            Box(
+                    is UiState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = draftsState.message,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+
+                    is UiState.Success -> {
+                        if (filteredDrafts.isEmpty()) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Inbox,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = state.message,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.error
+                                    text = "Belum Ada Input Hari Ini",
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Nota Eceran, Draf Nota 30, dan Draf Nota 300 yang Anda simpan hari ini tampil di sini untuk dicetak ulang atau dibagikan ke WhatsApp.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
+                        } else if (adaptive.useListDetail) {
+                            val activeDraft = filteredDrafts.firstOrNull { draftKey(it) == selectedDraftKey }
+                                ?: filteredDrafts.firstOrNull()
+                            val activeKey = activeDraft?.let { draftKey(it) }
 
-                        is UiState.Success -> {
-                            if (todayDrafts.isEmpty()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(32.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Inbox,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(48.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Text(
-                                        text = "Belum Ada Draf 300 Hari Ini",
-                                        style = MaterialTheme.typography.titleLarge
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = "Draf timbangan 300 yang Anda simpan hari ini tampil di sini (baca saja) untuk dicetak atau dikirim ulang ke WhatsApp.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            } else if (adaptive.useListDetail) {
-                                val activeDraft = todayDrafts.firstOrNull { draftKey(it) == selectedDraftKey }
-                                    ?: todayDrafts.firstOrNull()
-                                val activeKey = activeDraft?.let { draftKey(it) }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    LazyColumn(
-                                        modifier = Modifier
-                                            .weight(0.45f)
-                                            .fillMaxHeight(),
-                                        contentPadding = PaddingValues(bottom = 16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        items(
-                                            items = todayDrafts,
-                                            key = { draftKey(it) },
-                                            contentType = { "draft_card" }
-                                        ) { syncedDraft ->
-                                            val key = draftKey(syncedDraft)
-                                            WeighingDraftCard(
-                                                item = syncedDraft,
-                                                isSelected = key == activeKey,
-                                                onClick = { selectedDraftKey = key },
-                                                onPrintClick = { pendingPrintDraft = syncedDraft.draft }
-                                            )
-                                        }
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(0.55f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        if (activeDraft != null) {
-                                            DraftDetailPane(
-                                                item = activeDraft,
-                                                profile = businessProfile,
-                                                isAdminActionsVisible = false,
-                                                onPrintSlip = { pendingPrintDraft = activeDraft.draft },
-                                                onSharePng = {
-                                                    ReceiptExporter.shareDraftReceiptPngToWhatsApp(
-                                                        context,
-                                                        activeDraft.draft,
-                                                        businessProfile
-                                                    )
-                                                },
-                                                onShareText = {
-                                                    ReceiptExporter.shareDraftTextToWhatsApp(
-                                                        context,
-                                                        activeDraft.draft,
-                                                        businessProfile
-                                                    )
-                                                }
-                                            )
-                                        } else {
-                                            EmptyDetailPanePlaceholder(
-                                                title = "Pilih Draf Hari Ini",
-                                                subtitle = "Ketuk salah satu draf di sebelah kiri untuk melihat rincian dan cetak ulang."
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .widthIn(max = adaptive.maxContentWidth),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        .weight(0.44f)
+                                        .fillMaxHeight(),
+                                    contentPadding = PaddingValues(bottom = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(
-                                        items = todayDrafts,
+                                        items = filteredDrafts,
                                         key = { draftKey(it) },
-                                        contentType = { "draft_card" }
+                                        contentType = { "staff_draft_card" }
                                     ) { syncedDraft ->
-                                        WeighingDraftCard(
+                                        val key = draftKey(syncedDraft)
+                                        StaffTodayDraftCard(
                                             item = syncedDraft,
-                                            isSelected = false,
-                                            onClick = {
-                                                selectedDraftKey = draftKey(syncedDraft)
-                                                dialogDraft = syncedDraft
-                                            },
+                                            isSelected = key == activeKey,
+                                            onClick = { selectedDraftKey = key },
                                             onPrintClick = { pendingPrintDraft = syncedDraft.draft }
                                         )
                                     }
                                 }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(0.56f)
+                                        .fillMaxHeight()
+                                ) {
+                                    if (activeDraft != null) {
+                                        StaffDraftDetailPane(
+                                            item = activeDraft,
+                                            profile = businessProfile,
+                                            onEditClick = if (activeDraft.draft.canBeEditedByStaff()) {
+                                                { onEditDraft(activeDraft.draft) }
+                                            } else {
+                                                null
+                                            },
+                                            onPrintClick = { pendingPrintDraft = activeDraft.draft },
+                                            onSharePng = {
+                                                shareStaffDraftPng(context, activeDraft.draft, businessProfile)
+                                            }
+                                        )
+                                    } else {
+                                        EmptyDetailPanePlaceholder(
+                                            title = "Pilih Nota Hari Ini",
+                                            subtitle = "Ketuk salah satu nota di sebelah kiri untuk melihat rincian dan mencetak ulang."
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-                } else {
-                    when (val state = transactionsState) {
-                        UiState.Loading -> {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                        }
-
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-
-                is UiState.Success -> {
-                    if (todayTransactions.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Belum Ada Nota Hari Ini",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Nota timbang yang Anda simpan hari ini akan tampil di sini untuk dicetak ulang.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else if (adaptive.useListDetail) {
-                        val activePurchase = todayTransactions.firstOrNull { staffTxKey(it) == selectedPurchaseKey }
-                            ?: todayTransactions.firstOrNull()
-                        val activeKey = activePurchase?.let { staffTxKey(it) }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
+                        } else {
                             LazyColumn(
                                 modifier = Modifier
-                                    .weight(0.45f)
-                                    .fillMaxHeight(),
-                                contentPadding = PaddingValues(bottom = 16.dp),
+                                    .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
-                                    items = todayTransactions,
-                                    key = { staffTxKey(it) },
-                                    contentType = { "staff_tx_card" }
-                                ) { syncedItem ->
-                                    val key = staffTxKey(syncedItem)
-                                    StaffTodayHistoryCard(
-                                        item = syncedItem,
-                                        isSelected = key == activeKey,
-                                        onClick = { selectedPurchaseKey = key },
-                                        onReprintClick = { pendingPrintPurchase = syncedItem }
+                                    items = filteredDrafts,
+                                    key = { draftKey(it) },
+                                    contentType = { "staff_draft_card" }
+                                ) { syncedDraft ->
+                                    StaffTodayDraftCard(
+                                        item = syncedDraft,
+                                        isSelected = false,
+                                        onClick = {
+                                            selectedDraftKey = draftKey(syncedDraft)
+                                            dialogDraft = syncedDraft
+                                        },
+                                        onPrintClick = { pendingPrintDraft = syncedDraft.draft }
                                     )
                                 }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(0.55f)
-                                    .fillMaxHeight()
-                            ) {
-                                if (activePurchase != null) {
-                                    TransactionDetailPane(
-                                        item = activePurchase,
-                                        profile = businessProfile,
-                                        onPrintNota = { pendingPrintPurchase = activePurchase },
-                                        onSharePng = {
-                                            ReceiptExporter.shareReceiptPngToWhatsApp(
-                                                context,
-                                                activePurchase.transaction,
-                                                businessProfile
-                                            )
-                                        },
-                                        onShareText = {
-                                            ReceiptExporter.shareTextToWhatsApp(
-                                                context,
-                                                activePurchase.transaction,
-                                                businessProfile
-                                            )
-                                        },
-                                        onDeleteClick = {},
-                                        canDelete = false
-                                    )
-                                } else {
-                                    EmptyDetailPanePlaceholder(
-                                        title = "Pilih Nota Hari Ini",
-                                        subtitle = "Ketuk salah satu nota di sebelah kiri untuk melihat rincian dan cetak ulang."
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .widthIn(max = adaptive.maxContentWidth),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = todayTransactions,
-                                key = { staffTxKey(it) },
-                                contentType = { "staff_tx_card" }
-                            ) { syncedItem ->
-                                StaffTodayHistoryCard(
-                                    item = syncedItem,
-                                    isSelected = false,
-                                    onClick = {
-                                        selectedPurchaseKey = staffTxKey(syncedItem)
-                                        dialogPurchase = syncedItem
-                                    },
-                                    onReprintClick = { pendingPrintPurchase = syncedItem }
-                                )
                             }
                         }
                     }
@@ -595,84 +1150,122 @@ private fun StaffTodayHistoryScreen(
             }
         }
     }
-    }
-    }
-
-    val detailPurchase = if (!adaptive.useListDetail) dialogPurchase else null
-    if (detailPurchase != null) {
-        TransactionDetailDialog(
-            item = detailPurchase,
-            profile = businessProfile,
-            onDismiss = { dialogPurchase = null },
-            onPrintNota = { pendingPrintPurchase = detailPurchase },
-            onSharePng = {
-                ReceiptExporter.shareReceiptPngToWhatsApp(context, detailPurchase.transaction, businessProfile)
-            },
-            onShareText = {
-                ReceiptExporter.shareTextToWhatsApp(context, detailPurchase.transaction, businessProfile)
-            },
-            onDeleteClick = {},
-            canDelete = false
-        )
-    }
 
     val detailDraft = if (!adaptive.useListDetail) dialogDraft else null
     if (detailDraft != null) {
-        DraftDetailDialog(
-            item = detailDraft,
-            profile = businessProfile,
-            isAdminActionsVisible = false,
-            onDismiss = { dialogDraft = null },
-            onPrintSlip = { pendingPrintDraft = detailDraft.draft },
-            onSharePng = {
-                ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, detailDraft.draft, businessProfile)
+        AlertDialog(
+            onDismissRequest = { dialogDraft = null },
+            title = {
+                Column {
+                    Text(
+                        text = detailDraft.draft.partyName,
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(
+                        text = "${detailDraft.draft.commodityName} • ${Formatters.formatDateTime(detailDraft.draft.weighingDateMillis)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
             },
-            onShareText = {
-                ReceiptExporter.shareDraftTextToWhatsApp(context, detailDraft.draft, businessProfile)
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StaffDraftDetailContent(
+                        item = detailDraft,
+                        profile = businessProfile,
+                        onEditClick = if (detailDraft.draft.canBeEditedByStaff()) {
+                            {
+                                dialogDraft = null
+                                onEditDraft(detailDraft.draft)
+                            }
+                        } else {
+                            null
+                        },
+                        onPrintClick = { pendingPrintDraft = detailDraft.draft },
+                        onSharePng = { shareStaffDraftPng(context, detailDraft.draft, businessProfile) }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { dialogDraft = null }) {
+                    Text("Tutup")
+                }
             }
-        )
-    }
-
-    val printPurchase = pendingPrintPurchase
-    if (printPurchase != null) {
-        PrintReceiptOptionsDialog(
-            title = "Print Ulang Nota Timbang",
-            onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportPurchaseImageToSystem(context, printPurchase.transaction, businessProfile)
-            },
-            onPrintViaSystemService = {
-                ThermalReceiptPrinter.printPurchaseViaAndroidService(context, printPurchase.transaction, businessProfile)
-            },
-            onDismiss = { pendingPrintPurchase = null }
         )
     }
 
     val printDraft = pendingPrintDraft
     if (printDraft != null) {
+        val kind = printDraft.resolvedDraftKind()
+        val printTitle = when (kind) {
+            StaffDraftKind.ECERAN -> "Print Nota Eceran"
+            StaffDraftKind.NOTA_30 -> "Print Slip Timbang 30"
+            StaffDraftKind.NOTA_300 -> "Print Slip Timbang 300"
+        }
         PrintReceiptOptionsDialog(
-            title = "Print Ulang Slip Timbang 300",
+            title = printTitle,
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportDraftImageToSystem(context, printDraft, businessProfile)
+                if (kind == StaffDraftKind.ECERAN) {
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                        context = context,
+                        transaction = printDraft.toPreviewPurchaseTransaction(),
+                        profile = businessProfile
+                    )
+                } else {
+                    ThermalReceiptPrinter.exportDraftImageToSystem(context, printDraft, businessProfile)
+                }
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printDraftViaAndroidService(context, printDraft, businessProfile)
+                if (kind == StaffDraftKind.ECERAN) {
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                        context = context,
+                        transaction = printDraft.toPreviewPurchaseTransaction(),
+                        profile = businessProfile
+                    )
+                } else {
+                    ThermalReceiptPrinter.printDraftViaAndroidService(context, printDraft, businessProfile)
+                }
             },
             onDismiss = { pendingPrintDraft = null }
         )
     }
 }
 
-private fun staffTxKey(item: SyncedTransaction): String =
-    item.transaction.id.ifBlank { "${item.transaction.transactionDateMillis}_${item.transaction.sellerName}" }
+private fun shareStaffDraftPng(
+    context: android.content.Context,
+    draft: WeighingDraft,
+    profile: BusinessProfile
+) {
+    if (draft.resolvedDraftKind() == StaffDraftKind.ECERAN) {
+        ReceiptExporter.shareReceiptPngToWhatsApp(
+            context = context,
+            transaction = draft.toPreviewPurchaseTransaction(),
+            profile = profile
+        )
+    } else {
+        ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, draft, profile)
+    }
+}
 
 @Composable
-private fun StaffTodayHistoryCard(
-    item: SyncedTransaction,
+private fun StaffTodayDraftCard(
+    item: SyncedWeighingDraft,
     isSelected: Boolean,
     onClick: () -> Unit,
-    onReprintClick: () -> Unit
+    onPrintClick: () -> Unit
 ) {
-    val tx = item.transaction
+    val draft = item.draft
+    val kind = draft.resolvedDraftKind()
+    val kindColor = when (kind) {
+        StaffDraftKind.ECERAN -> MaterialTheme.colorScheme.tertiary
+        StaffDraftKind.NOTA_30 -> MaterialTheme.colorScheme.secondary
+        StaffDraftKind.NOTA_300 -> MaterialTheme.colorScheme.primary
+    }
     val syncColor = if (item.pendingSync) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
     val containerColor = if (isSelected) {
@@ -705,19 +1298,20 @@ private fun StaffTodayHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = Formatters.formatDateTime(tx.transactionDateMillis),
+                        text = Formatters.formatDateTime(draft.weighingDateMillis),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        color = kindColor.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = "Nota ${tx.gridCapacity}",
+                            text = kind.shortLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            fontWeight = FontWeight.Bold,
+                            color = kindColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -749,14 +1343,14 @@ private fun StaffTodayHistoryCard(
                         }
                     }
                     IconButton(
-                        onClick = onReprintClick,
+                        onClick = onPrintClick,
                         modifier = Modifier
                             .size(44.dp)
                             .testTag("staff_reprint_item_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Print,
-                            contentDescription = "Cetak Ulang Nota",
+                            contentDescription = "Cetak Ulang",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -771,29 +1365,52 @@ private fun StaffTodayHistoryCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = tx.sellerName,
+                        text = draft.partyName,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${tx.commodityName} • ${tx.weights.size} kotak • ${tx.sackCount} krg",
+                        text = if (kind == StaffDraftKind.ECERAN) {
+                            "${draft.commodityName} • Netto ${Formatters.formatKg(draft.effectiveNetWeightKg())}"
+                        } else {
+                            "${draft.commodityName} • ${draft.weights.size} kotak • ${draft.sackCount} krg"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = Formatters.formatRupiah(tx.totalPrice),
-                        style = TabularNumericStyle.copy(fontSize = 16.sp),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (tx.unpaidAmount > 0.5) {
+                    if (kind == StaffDraftKind.ECERAN) {
                         Text(
-                            text = "Hutang ${Formatters.formatRupiah(tx.unpaidAmount)}",
+                            text = Formatters.formatRupiah(draft.totalPrice),
+                            style = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (draft.unpaidAmount > 0.5) {
+                            Text(
+                                text = "Belum Lunas ${Formatters.formatRupiah(draft.unpaidAmount)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else {
+                            Text(
+                                text = "Lunas",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = Formatters.formatKg(draft.netAfterSackKg),
+                            style = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (draft.autoSackDeductionKg > 0.0) "Pasca Karung" else "Bruto",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -806,21 +1423,338 @@ private fun StaffTodayHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Bruto: ${Formatters.formatKg(tx.grossWeightKg)}",
+                    text = "Bruto: ${Formatters.formatKg(draft.grossWeightKg)}",
                     style = TabularNumericStyle.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (kind == StaffDraftKind.ECERAN) {
+                    Text(
+                        text = "@ ${Formatters.formatRupiah(draft.pricePerKg)}/kg",
+                        style = TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (draft.autoSackDeductionKg > 0.0) {
+                    Text(
+                        text = "Pot. Karung: -${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                        style = TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text(
+                        text = "Tanpa pot. karung",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffDraftDetailPane(
+    item: SyncedWeighingDraft,
+    profile: BusinessProfile,
+    onEditClick: (() -> Unit)?,
+    onPrintClick: () -> Unit,
+    onSharePng: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxSize()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StaffDraftDetailContent(
+                item = item,
+                profile = profile,
+                onEditClick = onEditClick,
+                onPrintClick = onPrintClick,
+                onSharePng = onSharePng
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaffDraftDetailContent(
+    item: SyncedWeighingDraft,
+    profile: BusinessProfile,
+    onEditClick: (() -> Unit)?,
+    onPrintClick: () -> Unit,
+    onSharePng: () -> Unit
+) {
+    val draft = item.draft
+    val kind = draft.resolvedDraftKind()
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "${profile.businessName.ifBlank { "Nota Timbang" }} • ${kind.label.uppercase()}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            Text(
+                text = "${draft.partyName} — ${draft.commodityName}",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = Formatters.formatDateTime(draft.weighingDateMillis),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (draft.note.isNotBlank()) {
                 Text(
-                    text = "Netto: ${Formatters.formatKg(tx.netWeightKg)}",
-                    style = TabularNumericStyle.copy(fontSize = 12.sp),
+                    text = "Catatan: ${draft.note}",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "@ ${Formatters.formatRupiah(tx.pricePerKg)}",
-                    style = TabularNumericStyle.copy(fontSize = 12.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
+    }
+
+    if (kind == StaffDraftKind.ECERAN) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StaffDetailLine("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
+                if (draft.autoSackDeductionKg > 0.0) {
+                    StaffDetailLine(
+                        "Pot. Kemasan",
+                        "- ${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (draft.deductionKg > 0.0) {
+                    val dedLabel = if (draft.resolvedDeductionType() == DeductionType.PERCENT) {
+                        "Potongan (${Formatters.formatWeightPlain(draft.deductionValue)}%)"
+                    } else {
+                        "Potongan (Kg)"
+                    }
+                    StaffDetailLine(
+                        dedLabel,
+                        "- ${Formatters.formatKg(draft.deductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                StaffDetailLine("Berat Netto", Formatters.formatKg(draft.effectiveNetWeightKg()), bold = true)
+                StaffDetailLine("Harga / Kg", Formatters.formatRupiah(draft.pricePerKg))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                StaffDetailLine(
+                    label = "Total Harga",
+                    value = Formatters.formatRupiah(draft.totalPrice),
+                    bold = true,
+                    valueColor = MaterialTheme.colorScheme.primary
+                )
+                if (draft.cashPaid > 0.5) {
+                    StaffDetailLine("Kas Tunai", Formatters.formatRupiah(draft.cashPaid))
+                }
+                if (draft.bankPaid > 0.5) {
+                    StaffDetailLine("Kas Bank", Formatters.formatRupiah(draft.bankPaid))
+                }
+                if (draft.unpaidAmount > 0.5) {
+                    StaffDetailLine(
+                        "Sisa Belum Bayar",
+                        Formatters.formatRupiah(draft.unpaidAmount),
+                        bold = true,
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StaffDetailLine("Jumlah Kotak", "${draft.weights.size} kotak")
+                StaffDetailLine("Jumlah Karung", "${draft.sackCount} karung")
+                StaffDetailLine("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
+                if (draft.autoSackDeductionKg > 0.0) {
+                    val perSack = Formatters.formatWeightPlain(draft.sackTarePerSackKg)
+                    StaffDetailLine(
+                        "Pot. Karung ($perSack kg/krg)",
+                        "- ${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                StaffDetailLine(
+                    label = if (draft.autoSackDeductionKg > 0.0) "Netto Pasca Karung" else "Total Timbangan",
+                    value = Formatters.formatKg(draft.netAfterSackKg),
+                    bold = true,
+                    valueColor = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        Text(
+            text = "RINCIAN KOTAK TIMBANGAN (${draft.weights.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val entries = draft.weights.indices.map { i ->
+                val boxNo = draft.weightCellIndices.getOrElse(i) { (i + 1).toLong() }
+                "#${boxNo}: ${Formatters.formatWeightPlain(draft.weights[i])}"
+            }
+            entries.chunked(3).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    row.forEach { cellText ->
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = cellText,
+                                style = TabularNumericStyle.copy(fontSize = 11.sp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    repeat(3 - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+    // Ordinary Edit button (rendered ONLY while editable; zero audit hints or badges)
+    if (onEditClick != null) {
+        OutlinedButton(
+            onClick = onEditClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("staff_history_edit_button")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Edit Nota", fontWeight = FontWeight.SemiBold)
+        }
+    }
+
+    Button(
+        onClick = onPrintClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondary,
+            contentColor = MaterialTheme.colorScheme.onSecondary
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("staff_detail_print_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Print,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (kind == StaffDraftKind.ECERAN) {
+                "Print Nota (RawBT / Sistem)"
+            } else {
+                "Print Slip Timbang (RawBT / Sistem)"
+            },
+            fontWeight = FontWeight.Bold
+        )
+    }
+
+    Button(
+        onClick = onSharePng,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = WhatsAppGreen,
+            contentColor = Color(0xFF042612)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("staff_detail_share_png_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Image,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (kind == StaffDraftKind.ECERAN) {
+                "Bagikan Gambar Nota ke WhatsApp"
+            } else {
+                "Bagikan Gambar Slip ke WhatsApp"
+            },
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun StaffDetailLine(
+    label: String,
+    value: String,
+    bold: Boolean = false,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodySmall,
+            color = if (bold) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = TabularNumericStyle.copy(
+                fontSize = if (bold) 15.sp else 13.sp,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = valueColor
+        )
     }
 }

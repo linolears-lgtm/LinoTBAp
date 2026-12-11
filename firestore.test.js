@@ -153,6 +153,44 @@ test("BusinessProfile: owner can create and update profile & initial cash/bank b
     })
   );
 
+  // Valid Admin-controlled sideload app release fields (https:// URL)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      latestAppVersionCode: 6,
+      latestAppVersionName: "1.0.5",
+      appUpdateUrl: "https://drive.google.com/file/d/abc123/view",
+      appUpdateNotes: "Perbaikan struk & riwayat pembayaran",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Clearing update link (empty string) is allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      latestAppVersionCode: 0,
+      latestAppVersionName: "",
+      appUpdateUrl: "",
+      appUpdateNotes: "",
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // Reject insecure http:// appUpdateUrl
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      appUpdateUrl: "http://example.com/update.apk",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // Reject negative latestAppVersionCode
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      latestAppVersionCode: -1,
+      updatedAt: new Date(Date.now() - 550),
+    })
+  );
+
   // Reject negative initial cash balance
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
@@ -244,10 +282,64 @@ test("CommodityConfig: owner CRUD with sackThresholdKg & autoSackTareKg; invalid
   await assertSucceeds(cmdRef.delete());
 });
 
-test("WeighingTransaction: supports Nota 10 & Nota 300, auto sack tare, cash/bank/unpaid; invalid payloads denied", async () => {
+test("WeighingTransaction: supports Nota Eceran (1), 10, 30 & 300, sack/packaging tare, cash/bank/unpaid; invalid payloads denied", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_nota_eceran")
+      .set(
+        validTransactionPayload(ALICE_UID, created, {
+          gridCapacity: 1,
+          weights: [12.5],
+          weightCellIndices: [1],
+          grossWeightKg: 12.5,
+          sackCount: 1,
+          sackTarePerSackKg: 0.5,
+          autoSackDeductionKg: 0.5,
+          deductionType: "KG",
+          deductionValue: 0.0,
+          deductionKg: 0.0,
+          netWeightKg: 12.0,
+          pricePerKg: 100000.0,
+          totalPrice: 1200000.0,
+          cashPaid: 1200000.0,
+          bankPaid: 0.0,
+          unpaidAmount: 0.0,
+        })
+      )
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_nota_eceran_zero_pack")
+      .set(
+        validTransactionPayload(ALICE_UID, created, {
+          gridCapacity: 1,
+          weights: [5.0],
+          weightCellIndices: [1],
+          grossWeightKg: 5.0,
+          sackCount: 0,
+          sackTarePerSackKg: 0.0,
+          autoSackDeductionKg: 0.0,
+          deductionKg: 0.0,
+          netWeightKg: 5.0,
+          pricePerKg: 100000.0,
+          totalPrice: 500000.0,
+          cashPaid: 500000.0,
+          bankPaid: 0.0,
+          unpaidAmount: 0.0,
+        })
+      )
+  );
 
   await assertSucceeds(
     aliceDb
@@ -285,7 +377,7 @@ test("WeighingTransaction: supports Nota 10 & Nota 300, auto sack tare, cash/ban
       .get()
   );
 
-  // Reject invalid gridCapacity (must be 10 or 300)
+  // Reject invalid gridCapacity (must be 1, 10, 30, or 300)
   await assertFails(
     aliceDb
       .collection("users")
@@ -691,6 +783,88 @@ test("DebtLedgerEntry: owner CRUD for kasbon & settlements with CASH/BANK; inval
       .delete()
   );
 
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .doc("debt_entry_linked")
+      .set({
+        userId: ALICE_UID,
+        contactType: "SUPPLIER",
+        contactName: "Pak Hasan",
+        entryType: "PAY_PAYABLE",
+        paymentMethod: "CASH",
+        amount: 2000000.0,
+        entryDateMillis: Date.now(),
+        note: "Bayar 1 nota + kasbon",
+        noteAllocations: ["tx_nota_settle_1|1500000"],
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Also allow settledAmount creation and atomic unpaidAmount/settledAmount updates on transactions & sales
+  const txSettleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("transactions")
+    .doc("tx_nota_settle_1");
+  await assertSucceeds(
+    txSettleRef.set(validTransactionPayload(ALICE_UID, created, { settledAmount: 0.0 }))
+  );
+  await assertSucceeds(
+    txSettleRef.update({
+      unpaidAmount: 0.0,
+      settledAmount: 3584230.0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    txSettleRef.update({
+      settledAmount: -100.0,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  const saleSettleRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("sales")
+    .doc("sale_nota_settle_1");
+  await assertSucceeds(
+    saleSettleRef.set(validSalesPayload(ALICE_UID, created, { settledAmount: 500000.0 }))
+  );
+  await assertSucceeds(
+    saleSettleRef.update({
+      unpaidAmount: 0.0,
+      settledAmount: 20500000.0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject invalid noteAllocations (non-string elements)
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("debtEntries")
+      .doc("debt_bad_alloc")
+      .set({
+        userId: ALICE_UID,
+        contactType: "SUPPLIER",
+        contactName: "Pak Hasan",
+        entryType: "PAY_PAYABLE",
+        paymentMethod: "CASH",
+        amount: 100000.0,
+        entryDateMillis: Date.now(),
+        note: "",
+        noteAllocations: [12345],
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
   await assertSucceeds(entryRef.delete());
 });
 
@@ -876,6 +1050,171 @@ test("WeighingDraft: owner CRUD & orderBy query succeed; invalid bounds & cross-
 
   // Owner (Admin finalize) delete succeeds
   await assertSucceeds(draftRef.delete());
+
+  // Unified review queue: NOTA_30 draft + 1-time silent staff edit with immutable originalSnapshot
+  const draft30Ref = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("weighingDrafts")
+    .doc("draft_nota30_01");
+
+  const validDraft30 = {
+    ...validDraft,
+    draftKind: "NOTA_30",
+    gridCapacity: 30,
+    staffEditCount: 0,
+    editedAtMillis: 0,
+    editedByDeviceName: "",
+  };
+  await assertSucceeds(draft30Ref.set(validDraft30));
+
+  // First staff edit succeeds and writes immutable originalSnapshot
+  await assertSucceeds(
+    draft30Ref.update({
+      weights: [48.5, 50.0, 61.5],
+      weightCellIndices: [1, 2, 3],
+      grossWeightKg: 160.0,
+      netAfterSackKg: 159.4,
+      staffEditCount: 1,
+      editedAtMillis: Date.now(),
+      editedByDeviceName: "Tablet Timbangan 1",
+      originalSnapshot: {
+        weighingDateMillis: validDraft30.weighingDateMillis,
+        partyName: validDraft30.partyName,
+        commodityName: validDraft30.commodityName,
+        note: validDraft30.note,
+        weights: validDraft30.weights,
+        weightCellIndices: validDraft30.weightCellIndices,
+        grossWeightKg: validDraft30.grossWeightKg,
+        sackCount: validDraft30.sackCount,
+        sackTarePerSackKg: validDraft30.sackTarePerSackKg,
+        autoSackDeductionKg: validDraft30.autoSackDeductionKg,
+        netAfterSackKg: validDraft30.netAfterSackKg,
+      },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Second staff edit MUST fail (max 1 edit per draft before Admin review)
+  await assertFails(
+    draft30Ref.update({
+      grossWeightKg: 158.0,
+      netAfterSackKg: 157.4,
+      staffEditCount: 1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // ECERAN pending review draft with full financial fields + 1-time silent edit
+  const eceranRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("weighingDrafts")
+    .doc("draft_eceran_01");
+
+  const validEceran = {
+    userId: ALICE_UID,
+    draftKind: "ECERAN",
+    gridCapacity: 1,
+    weighingDateMillis: Date.now(),
+    partyName: "Ibu Ani",
+    commodityName: "Cengkeh",
+    note: "",
+    weights: [12.5],
+    weightCellIndices: [1],
+    grossWeightKg: 12.5,
+    sackCount: 1,
+    sackTarePerSackKg: 0.5,
+    autoSackDeductionKg: 0.5,
+    netAfterSackKg: 12.0,
+    deductionType: "KG",
+    deductionValue: 0.0,
+    deductionKg: 0.0,
+    netWeightKg: 12.0,
+    pricePerKg: 100000.0,
+    totalPrice: 1200000.0,
+    cashPaid: 1200000.0,
+    bankPaid: 0.0,
+    unpaidAmount: 0.0,
+    settledAmount: 0.0,
+    createdByDeviceId: "dev_karyawan_01",
+    createdByDeviceName: "HP Kasir Eceran",
+    staffEditCount: 0,
+    editedAtMillis: 0,
+    editedByDeviceName: "",
+    createdAt: created,
+    updatedAt: created,
+  };
+  await assertSucceeds(eceranRef.set(validEceran));
+
+  // Reject creating pre-edited draft or forging originalSnapshot on create
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_forged_edit")
+      .set({ ...validEceran, staffEditCount: 1 })
+  );
+
+  // Reject ECERAN with more than 1 weight box
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("weighingDrafts")
+      .doc("draft_eceran_2weights")
+      .set({ ...validEceran, weights: [10.0, 2.5], weightCellIndices: [1, 2] })
+  );
+
+  // Reject editing without originalSnapshot
+  await assertFails(
+    eceranRef.update({
+      pricePerKg: 95000.0,
+      totalPrice: 1140000.0,
+      staffEditCount: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid 1st edit on ECERAN with originalSnapshot succeeds
+  await assertSucceeds(
+    eceranRef.update({
+      pricePerKg: 95000.0,
+      totalPrice: 1140000.0,
+      cashPaid: 1140000.0,
+      staffEditCount: 1,
+      editedAtMillis: Date.now(),
+      editedByDeviceName: "HP Kasir Eceran",
+      originalSnapshot: {
+        weighingDateMillis: validEceran.weighingDateMillis,
+        partyName: validEceran.partyName,
+        commodityName: validEceran.commodityName,
+        note: validEceran.note,
+        weights: validEceran.weights,
+        weightCellIndices: validEceran.weightCellIndices,
+        grossWeightKg: validEceran.grossWeightKg,
+        sackCount: validEceran.sackCount,
+        sackTarePerSackKg: validEceran.sackTarePerSackKg,
+        autoSackDeductionKg: validEceran.autoSackDeductionKg,
+        netAfterSackKg: validEceran.netAfterSackKg,
+        deductionType: validEceran.deductionType,
+        deductionValue: validEceran.deductionValue,
+        deductionKg: validEceran.deductionKg,
+        netWeightKg: validEceran.netWeightKg,
+        pricePerKg: validEceran.pricePerKg,
+        totalPrice: validEceran.totalPrice,
+        cashPaid: validEceran.cashPaid,
+        bankPaid: validEceran.bankPaid,
+        unpaidAmount: validEceran.unpaidAmount,
+        settledAmount: validEceran.settledAmount,
+      },
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  await assertSucceeds(draft30Ref.delete());
+  await assertSucceeds(eceranRef.delete());
 });
 
 test("ExpenseEntry: owner CRUD & orderBy query succeed; invalid bounds & cross-user denied", async () => {
@@ -1082,6 +1421,30 @@ test("CashJournalEntry: owner CRUD for transfers, capital, draws & adjustments; 
 
   await assertSucceeds(journalRef.delete());
 });
+
+test("Legacy /app_config/release is fully denied for all users (updates managed via Google Play)", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const creatorDb = testEnv
+    .authenticatedContext("creator_uid", { email: "linolears@gmail.com", email_verified: true })
+    .firestore();
+  const payload = {
+    latestAppVersionCode: 8,
+    latestAppVersionName: "1.0.7",
+    appUpdateUrl: "https://example.com/app.apk",
+    appUpdateNotes: "Should be denied",
+    updatedAt: new Date(Date.now() - 2000),
+  };
+
+  await assertFails(unauthDb.collection("app_config").doc("release").get());
+  await assertFails(aliceDb.collection("app_config").doc("release").get());
+  await assertFails(creatorDb.collection("app_config").doc("release").get());
+  await assertFails(creatorDb.collection("app_config").doc("release").set(payload));
+  await assertFails(creatorDb.collection("app_config").get());
+});
+
 
 
 

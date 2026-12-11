@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
@@ -20,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -32,7 +35,9 @@ fun EditableComboBox(
     placeholder: String,
     testTagPrefix: String,
     modifier: Modifier = Modifier,
-    supportingText: String? = null
+    supportingText: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+    keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -64,6 +69,8 @@ fun EditableComboBox(
             label = { Text(label) },
             placeholder = { Text(placeholder) },
             singleLine = true,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
             supportingText = if (supportingText != null) {
                 {
                     Text(
@@ -103,6 +110,7 @@ fun EditableComboBox(
             },
             modifier = Modifier
                 .fillMaxWidth()
+                .bringIntoViewOnFocus()
                 .menuAnchor(MenuAnchorType.PrimaryEditable, true)
                 .testTag("${testTagPrefix}_input")
         )

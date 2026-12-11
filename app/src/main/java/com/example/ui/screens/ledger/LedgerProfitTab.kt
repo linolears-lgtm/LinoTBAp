@@ -446,7 +446,7 @@ fun LedgerProfitTab(
 
                     if (selectedCommodity != null) {
                         Text(
-                            text = "Catatan: Omzet & Modal FIFO difilter untuk $selectedCommodity. Beban Pengeluaran & Neraca tetap menampilkan posisi global usaha.",
+                            text = "Catatan: Omzet & Modal Pokok difilter untuk $selectedCommodity. Beban Pengeluaran & Neraca tetap menampilkan posisi global usaha.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -455,9 +455,9 @@ fun LedgerProfitTab(
             }
         }
 
-        // 2. Hero KPI Summary Row (4-col on Expanded, 2x2 on Compact)
+        // 2. Hero KPI Summary Row (4-col on wide tablet, 2x2 on portrait/phone)
         item(key = "global_kpi_cards", contentType = "kpi") {
-            if (adaptive.isExpanded) {
+            if (adaptive.useFourColumnKpi) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -478,7 +478,7 @@ fun LedgerProfitTab(
                             modifier = Modifier.weight(1f)
                         )
                         ProfitMetricBox(
-                            label = "Laba Kotor FIFO",
+                            label = "Laba Kotor",
                             value = Formatters.formatRupiah(income.grossProfit),
                             subtitle = "Margin kotor ${Formatters.formatWeightPlain(income.grossMarginPct)}%",
                             accent = if (income.grossProfit >= 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
@@ -516,21 +516,44 @@ fun LedgerProfitTab(
             }
         }
 
-        // 3. Section A: Laporan Laba Rugi Lengkap
-        item(key = "global_income_statement_card", contentType = "statement") {
-            IncomeStatementCard(
-                periodLabel = report.periodLabel,
-                income = income
-            )
-        }
+        // 3 & 4. Laporan Laba Rugi & Posisi Neraca (side-by-side on wide tablet, stacked on portrait/phone)
+        if (adaptive.useThreeColumnCards) {
+            item(key = "global_statements_side_by_side", contentType = "statements_split") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.weight(0.46f)) {
+                        IncomeStatementCard(
+                            periodLabel = report.periodLabel,
+                            income = income
+                        )
+                    }
+                    Box(modifier = Modifier.weight(0.54f)) {
+                        BalanceSheetCard(
+                            asOfDateMillis = report.rangeEndMillis,
+                            balanceSheet = balanceSheet,
+                            useTwoColumns = false
+                        )
+                    }
+                }
+            }
+        } else {
+            item(key = "global_income_statement_card", contentType = "statement") {
+                IncomeStatementCard(
+                    periodLabel = report.periodLabel,
+                    income = income
+                )
+            }
 
-        // 4. Section B: Posisi Neraca (Per Akhir Periode)
-        item(key = "global_balance_sheet_card", contentType = "balance_sheet") {
-            BalanceSheetCard(
-                asOfDateMillis = report.rangeEndMillis,
-                balanceSheet = balanceSheet,
-                useTwoColumns = adaptive.useTwoColumnCards
-            )
+            item(key = "global_balance_sheet_card", contentType = "balance_sheet") {
+                BalanceSheetCard(
+                    asOfDateMillis = report.rangeEndMillis,
+                    balanceSheet = balanceSheet,
+                    useTwoColumns = adaptive.useTwoColumnCards
+                )
+            }
         }
 
         // 5. Section C: Rekap Pengeluaran per Peruntukan (%)
@@ -715,7 +738,7 @@ private fun GlobalKpiRowItems(
         modifier = modifier
     )
     ProfitMetricBox(
-        label = "Laba Kotor FIFO",
+        label = "Laba Kotor",
         value = Formatters.formatRupiah(income.grossProfit),
         subtitle = "Margin kotor ${Formatters.formatWeightPlain(income.grossMarginPct)}%",
         accent = if (income.grossProfit >= 0.0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
@@ -805,7 +828,7 @@ private fun IncomeStatementCard(
                 valueColor = MaterialTheme.colorScheme.onSurface
             )
             StatementRow(
-                label = "(−) Modal Pokok FIFO",
+                label = "(−) Modal Pokok",
                 subLabel = "Jual stok ${Formatters.formatKg(income.totalStockSoldKg)}",
                 value = "-${Formatters.formatRupiah(income.totalFifoCost)}",
                 valueColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -997,7 +1020,7 @@ private fun AssetsColumnBox(
                 valueColor = if (balanceSheet.bankBalance < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
             )
             StatementRow(
-                label = "Nilai Stok (FIFO)",
+                label = "Nilai Stok Gudang",
                 subLabel = "Sisa ${Formatters.formatKg(balanceSheet.inventoryTotalKg)}",
                 value = Formatters.formatRupiah(balanceSheet.inventoryValueFifo),
                 valueColor = MaterialTheme.colorScheme.onSurface
@@ -1246,7 +1269,7 @@ private fun ProfitSaleRowCard(sale: SalesTransaction) {
             )
             if (sale.fifoBreakdownSummary.isNotBlank()) {
                 Text(
-                    text = "FIFO: ${sale.fifoBreakdownSummary}",
+                    text = "Rincian Modal: ${sale.fifoBreakdownSummary}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )

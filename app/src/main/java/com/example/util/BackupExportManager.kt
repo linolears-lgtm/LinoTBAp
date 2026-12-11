@@ -215,12 +215,12 @@ object BackupExportManager {
                 "Selisih/Susut (Kg)",
                 "Harga Jual/Kg (Rp)",
                 "Omzet Penjualan (Rp)",
-                "Modal Pokok FIFO (Rp)",
+                "Modal Pokok (Rp)",
                 "Laba Kotor (Rp)",
                 "Terima Tunai (Rp)",
                 "Terima Bank (Rp)",
                 "Piutang Belum Lunas (Rp)",
-                "Rincian FIFO"
+                "Rincian Modal"
             )
         )
         items.sortedByDescending { it.saleDateMillis }.forEach { sale ->

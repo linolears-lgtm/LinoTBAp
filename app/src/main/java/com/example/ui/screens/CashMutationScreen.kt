@@ -75,6 +75,9 @@ import com.example.domain.CashMutationCalculator
 import com.example.domain.CashMutationCategory
 import com.example.domain.CashMutationRow
 import com.example.domain.Formatters
+import com.example.ui.components.AdminPinDeleteConfirmDialog
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.ledger.CashJournalEntryDialog
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
@@ -183,7 +186,7 @@ fun CashMutationScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -241,7 +244,7 @@ fun CashMutationScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
@@ -553,37 +556,17 @@ fun CashMutationScreen(
 
     val deleteTarget = deletingJournal
     if (deleteTarget != null) {
-        AlertDialog(
-            onDismissRequest = { deletingJournal = null },
-            title = { Text("Hapus Jurnal Kas?") },
-            text = {
-                Text(
-                    text = "Hapus \"${deleteTarget.resolvedEntryType().title}\" sebesar ${Formatters.formatRupiah(deleteTarget.amount)}? Saldo Kas Tunai / Kas Bank akan otomatis disesuaikan kembali.",
-                    style = MaterialTheme.typography.bodyMedium
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Jurnal Kas?",
+            itemDescription = "Hapus \"${deleteTarget.resolvedEntryType().title}\" sebesar ${Formatters.formatRupiah(deleteTarget.amount)}? Saldo Kas Tunai / Kas Bank akan otomatis disesuaikan kembali.",
+            onDismiss = { deletingJournal = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteCashJournal(
+                    entryId = deleteTarget.id,
+                    label = deleteTarget.resolvedEntryType().shortLabel
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        appViewModel.deleteCashJournal(
-                            entryId = deleteTarget.id,
-                            label = deleteTarget.resolvedEntryType().shortLabel
-                        )
-                        deletingJournal = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_journal_button")
-                ) {
-                    Text("Hapus", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingJournal = null }) {
-                    Text("Batal")
-                }
+                deletingJournal = null
             }
         )
     }

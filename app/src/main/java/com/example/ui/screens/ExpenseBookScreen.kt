@@ -91,13 +91,18 @@ import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.domain.GlobalPeriodMode
 import com.example.domain.GlobalReportCalculator
+import com.example.ui.components.AdminPinDeleteConfirmDialog
+import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.KeyboardAwareFormDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.roundToLong
 
 private enum class ExpenseFilterPeriod(val label: String) {
     MONTHLY("Bulanan"),
@@ -253,7 +258,7 @@ fun ExpenseBookScreen(
     val adaptive = LocalAdaptiveLayout.current
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -324,7 +329,7 @@ fun ExpenseBookScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
             when (val state = expensesState) {
@@ -876,31 +881,14 @@ fun ExpenseBookScreen(
     }
 
     deletingExpense?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletingExpense = null },
-            title = { Text("Hapus Catatan Pengeluaran?") },
-            text = {
-                Text(
-                    "Pengeluaran \"${target.categoryName}\" sebesar ${Formatters.formatRupiah(target.amount)} (${target.resolvedPaymentMethod().label}) akan dihapus dan saldo kas otomatis dikembalikan."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        appViewModel.deleteExpense(target.id, target.categoryName)
-                        deletingExpense = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_expense_button")
-                ) {
-                    Text("Ya, Hapus")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingExpense = null }) { Text("Batal") }
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Catatan Pengeluaran?",
+            itemDescription = "Pengeluaran \"${target.categoryName}\" sebesar ${Formatters.formatRupiah(target.amount)} (${target.resolvedPaymentMethod().label}) akan dihapus dan saldo kas otomatis dikembalikan.",
+            onDismiss = { deletingExpense = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteExpense(target.id, target.categoryName)
+                deletingExpense = null
             }
         )
     }
@@ -1005,7 +993,7 @@ private fun ExpenseItemCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = Formatters.formatDateShort(exp.expenseDateMillis),
+                            text = Formatters.formatDateTime(exp.expenseDateMillis),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1099,7 +1087,7 @@ private fun ExpenseFormDialog(
     var amountInput by remember(initialEntry) {
         mutableStateOf(
             if (initialEntry != null && initialEntry.amount > 0.0) {
-                initialEntry.amount.roundToLong().toString()
+                Formatters.formatCurrencyForInput(initialEntry.amount)
             } else {
                 ""
             }
@@ -1117,7 +1105,7 @@ private fun ExpenseFormDialog(
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1125,114 +1113,8 @@ private fun ExpenseFormDialog(
                 style = MaterialTheme.typography.titleLarge
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Date picker button
-                OutlinedButton(
-                    onClick = { showDatePicker = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("expense_date_picker_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DateRange,
-                        contentDescription = "Pilih Tanggal",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Tanggal: ${Formatters.formatDateShort(expenseDateMillis)}")
-                }
-
-                // Remembered custom category combobox
-                EditableComboBox(
-                    label = "Peruntukan / Kategori",
-                    value = categoryName,
-                    onValueChange = {
-                        categoryName = it
-                        validationError = null
-                    },
-                    suggestions = savedCategories,
-                    placeholder = "Mis. Gaji Karyawan-A, Beli Bensin...",
-                    testTagPrefix = "expense_category_combobox",
-                    supportingText = "Peruntukan baru otomatis diingat untuk input berikutnya"
-                )
-
-                // Amount input
-                OutlinedTextField(
-                    value = amountInput,
-                    onValueChange = {
-                        amountInput = CommodityRules.sanitizeDecimalString(it, maxLength = 15)
-                        validationError = null
-                    },
-                    label = { Text("Nominal Pengeluaran (Rp)") },
-                    prefix = { Text("Rp ") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    textStyle = TabularNumericStyle.copy(fontSize = 16.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("expense_amount_input")
-                )
-
-                // Payment source chips
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Sumber Dana (Potong Saldo)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedMethod == PaymentMethod.CASH,
-                            onClick = { selectedMethod = PaymentMethod.CASH },
-                            label = { Text("Kas Tunai") },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("expense_method_cash")
-                        )
-                        FilterChip(
-                            selected = selectedMethod == PaymentMethod.BANK,
-                            onClick = { selectedMethod = PaymentMethod.BANK },
-                            label = { Text("Kas Bank") },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("expense_method_bank")
-                        )
-                    }
-                }
-
-                // Optional Note
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it.take(300) },
-                    label = { Text("Catatan / Keterangan (Opsional)") },
-                    placeholder = { Text("Mis. Pembayaran minggu ke-2, isi solar mobil...") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("expense_note_input")
-                )
-
-                if (!validationError.isNullOrBlank()) {
-                    Text(
-                        text = validationError!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        },
-        confirmButton = {
+        buttons = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
             Button(
                 onClick = {
                     val cleanCategory = categoryName.trim()
@@ -1267,11 +1149,115 @@ private fun ExpenseFormDialog(
                     fontWeight = FontWeight.Bold
                 )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
         }
-    )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Date picker button
+            OutlinedButton(
+                onClick = { showDatePicker = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("expense_date_picker_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DateRange,
+                    contentDescription = "Pilih Tanggal",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Waktu: ${Formatters.formatDateTime(expenseDateMillis)}")
+            }
+
+            // Remembered custom category combobox
+            EditableComboBox(
+                label = "Peruntukan / Kategori",
+                value = categoryName,
+                onValueChange = {
+                    categoryName = it
+                    validationError = null
+                },
+                suggestions = savedCategories,
+                placeholder = "Mis. Gaji Karyawan-A, Beli Bensin...",
+                testTagPrefix = "expense_category_combobox",
+                supportingText = "Peruntukan baru otomatis diingat untuk input berikutnya"
+            )
+
+            // Amount input
+            OutlinedTextField(
+                value = amountInput,
+                onValueChange = {
+                    amountInput = CommodityRules.sanitizeCurrencyInput(it, maxLength = 15)
+                    validationError = null
+                },
+                label = { Text("Nominal Pengeluaran (Rp)") },
+                prefix = { Text("Rp ") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                visualTransformation = CurrencyVisualTransformation,
+                textStyle = TabularNumericStyle.copy(fontSize = 16.sp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("expense_amount_input")
+            )
+
+            // Payment source chips
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Sumber Dana (Potong Saldo)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedMethod == PaymentMethod.CASH,
+                        onClick = { selectedMethod = PaymentMethod.CASH },
+                        label = { Text("Kas Tunai") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("expense_method_cash")
+                    )
+                    FilterChip(
+                        selected = selectedMethod == PaymentMethod.BANK,
+                        onClick = { selectedMethod = PaymentMethod.BANK },
+                        label = { Text("Kas Bank") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("expense_method_bank")
+                    )
+                }
+            }
+
+            // Optional Note
+            OutlinedTextField(
+                value = noteInput,
+                onValueChange = { noteInput = it.take(300) },
+                label = { Text("Catatan / Keterangan (Opsional)") },
+                placeholder = { Text("Mis. Pembayaran minggu ke-2, isi solar mobil...") },
+                minLines = 2,
+                maxLines = 3,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("expense_note_input")
+            )
+
+            if (!validationError.isNullOrBlank()) {
+                Text(
+                    text = validationError!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(
@@ -1283,7 +1269,12 @@ private fun ExpenseFormDialog(
                 TextButton(
                     onClick = {
                         datePickerState.selectedDateMillis?.let { picked ->
-                            expenseDateMillis = picked
+                            val prevCal = Calendar.getInstance().apply { timeInMillis = expenseDateMillis }
+                            val pickedCal = Calendar.getInstance().apply { timeInMillis = picked }
+                            pickedCal.set(Calendar.HOUR_OF_DAY, prevCal.get(Calendar.HOUR_OF_DAY))
+                            pickedCal.set(Calendar.MINUTE, prevCal.get(Calendar.MINUTE))
+                            pickedCal.set(Calendar.SECOND, prevCal.get(Calendar.SECOND))
+                            expenseDateMillis = pickedCal.timeInMillis
                         }
                         showDatePicker = false
                     }

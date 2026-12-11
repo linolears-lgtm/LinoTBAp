@@ -514,7 +514,7 @@ private fun PurchasesAndStockTab(
         }
 
         item(key = "purchase_metrics_card", contentType = "metrics") {
-            if (adaptive.isExpanded) {
+            if (adaptive.useFourColumnKpi) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -604,28 +604,33 @@ private fun PurchasesAndStockTab(
         if (commodityStocks.isNotEmpty()) {
             item(key = "stock_section_header", contentType = "section_header") {
                 Text(
-                    text = "SISA STOK FIFO & AKUMULASI SELISIH",
+                    text = "SISA STOK & AKUMULASI SELISIH",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
-            if (adaptive.useTwoColumnCards) {
-                val pairedStocks = commodityStocks.chunked(2)
+            val stockCols = when {
+                adaptive.useThreeColumnCards -> 3
+                adaptive.useTwoColumnCards -> 2
+                else -> 1
+            }
+            if (stockCols > 1) {
+                val groupedStocks = commodityStocks.chunked(stockCols)
                 items(
-                    items = pairedStocks,
-                    key = { pair -> "stock_pair_${pair.first().commodityName}" },
-                    contentType = { "stock_pair_card" }
-                ) { pair ->
+                    items = groupedStocks,
+                    key = { group -> "stock_row_${stockCols}_${group.first().commodityName}" },
+                    contentType = { "stock_row_card" }
+                ) { group ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = pair[0]) }
-                        if (pair.size > 1) {
-                            Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = pair[1]) }
-                        } else {
+                        group.forEach { stock ->
+                            Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = stock) }
+                        }
+                        repeat(stockCols - group.size) {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
@@ -675,33 +680,40 @@ private fun PurchasesAndStockTab(
                     }
                 }
             }
-        } else if (adaptive.useTwoColumnCards) {
-            val pairedBreakdowns = breakdowns.chunked(2)
-            items(
-                items = pairedBreakdowns,
-                key = { pair -> "bd_pair_${pair.first().commodityName}" },
-                contentType = { "breakdown_pair_card" }
-            ) { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(modifier = Modifier.weight(1f)) { CommodityBreakdownCard(row = pair[0]) }
-                    if (pair.size > 1) {
-                        Box(modifier = Modifier.weight(1f)) { CommodityBreakdownCard(row = pair[1]) }
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
+        } else {
+            val breakdownCols = when {
+                adaptive.useThreeColumnCards -> 3
+                adaptive.useTwoColumnCards -> 2
+                else -> 1
+            }
+            if (breakdownCols > 1) {
+                val groupedBreakdowns = breakdowns.chunked(breakdownCols)
+                items(
+                    items = groupedBreakdowns,
+                    key = { group -> "bd_row_${breakdownCols}_${group.first().commodityName}" },
+                    contentType = { "breakdown_row_card" }
+                ) { group ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        group.forEach { row ->
+                            Box(modifier = Modifier.weight(1f)) { CommodityBreakdownCard(row = row) }
+                        }
+                        repeat(breakdownCols - group.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
-            }
-        } else {
-            items(
-                items = breakdowns,
-                key = { "bd_${it.commodityName}" },
-                contentType = { "breakdown_card" }
-            ) { row ->
-                CommodityBreakdownCard(row = row)
+            } else {
+                items(
+                    items = breakdowns,
+                    key = { "bd_${it.commodityName}" },
+                    contentType = { "breakdown_card" }
+                ) { row ->
+                    CommodityBreakdownCard(row = row)
+                }
             }
         }
     }

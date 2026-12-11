@@ -4,10 +4,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,8 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
@@ -64,27 +70,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ContactType
 import com.example.data.model.DeductionType
 import com.example.data.model.UiState
+import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PaymentFlowSelection
+import com.example.domain.ThousandRoundingMode
+import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.PartyBalanceNotaBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.components.scaffoldImeContentPadding
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
+import com.example.domain.ReceiptDataBuilder
+import com.example.util.AppPreferencesStore
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.SalesViewModel
 import java.util.Calendar
 import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SalesScreen(
     appViewModel: AppViewModel,
@@ -101,9 +122,32 @@ fun SalesScreen(
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
+    val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
+    val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+
+    val matchedBuyerSummary = remember(partySummaries, state.buyerName) {
+        if (state.buyerName.isBlank()) {
+            null
+        } else {
+            val targetKey = PartyBalanceCalculator.partyKey(ContactType.BUYER, state.buyerName)
+            partySummaries.firstOrNull { it.key == targetKey }
+        }
+    }
+    val buyerAvailablePayableOffset = (-(matchedBuyerSummary?.netBalance ?: 0.0)).coerceAtLeast(0.0)
 
     val purchases = (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
     val existingSales = (salesState as? UiState.Success)?.data?.map { it.sale }.orEmpty()
+
+    val useSplitPane = adaptive.useSplitPane
+    val useHeaderTwoCols = if (useSplitPane) adaptive.contentWidthDp >= 940.dp else adaptive.useTwoColumnCards
+    val appPrefs = remember(context) { AppPreferencesStore(context) }
+    val salesListState = rememberLazyListState()
+    val leftPaneScrollState = rememberScrollState()
+    val rightPaneScrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        salesViewModel.syncPreferredRoundingMode(appPrefs.getPreferredRoundingMode())
+    }
 
     LaunchedEffect(purchases, existingSales, savedCommodities) {
         salesViewModel.syncInventoryData(
@@ -113,22 +157,37 @@ fun SalesScreen(
         )
     }
 
+    LaunchedEffect(state.highlightPaymentSelection, state.highlightPriceInput, useSplitPane) {
+        if (useSplitPane) {
+            when {
+                state.highlightPaymentSelection -> rightPaneScrollState.animateScrollTo(rightPaneScrollState.maxValue)
+                state.highlightPriceInput -> rightPaneScrollState.animateScrollTo(0)
+            }
+        } else {
+            val errorOffset = if (state.errorMessage != null) 1 else 0
+            when {
+                state.highlightPaymentSelection -> salesListState.animateScrollToItem(errorOffset + 3)
+                state.highlightPriceInput -> salesListState.animateScrollToItem(errorOffset + 2)
+            }
+        }
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(
-                            text = "Penjualan (FIFO)",
+                            text = "Penjualan",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Hitung modal FIFO, penyusutan, & kas masuk",
+                            text = "Hitung modal stok, penyusutan, & kas masuk",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -169,39 +228,25 @@ fun SalesScreen(
             )
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = adaptive.maxContentWidth),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (state.errorMessage != null) {
-                    item(key = "sales_error_banner") {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = state.errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
+        val errorBannerCard: @Composable () -> Unit = {
+            if (state.errorMessage != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = state.errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
+            }
+        }
 
-                // 1. Tanggal, Pembeli (terpisah dari Penjual), & Jenis Barang
-                item(key = "sales_header_card") {
+        // 1. Tanggal, Pembeli (terpisah dari Penjual), & Jenis Barang
+        val headerCard: @Composable () -> Unit = {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -249,7 +294,7 @@ fun SalesScreen(
                                 }
                             }
 
-                            if (adaptive.useTwoColumnCards) {
+                            if (useHeaderTwoCols) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -273,8 +318,7 @@ fun SalesScreen(
                                             onValueChange = { salesViewModel.updateCommodityName(it) },
                                             suggestions = savedCommodities,
                                             placeholder = "Pilih barang yang dijual...",
-                                            testTagPrefix = "sales_commodity_combobox",
-                                            supportingText = "Sisa stok FIFO tersedia: ${Formatters.formatKg(state.availableStockKg)}"
+                                            testTagPrefix = "sales_commodity_combobox"
                                         )
                                     }
                                 }
@@ -295,16 +339,110 @@ fun SalesScreen(
                                     onValueChange = { salesViewModel.updateCommodityName(it) },
                                     suggestions = savedCommodities,
                                     placeholder = "Pilih barang yang dijual...",
-                                    testTagPrefix = "sales_commodity_combobox",
-                                    supportingText = "Sisa stok FIFO tersedia: ${Formatters.formatKg(state.availableStockKg)}"
+                                    testTagPrefix = "sales_commodity_combobox"
+                                )
+                            }
+
+                            // Enlarged Sisa Stok & Nilai Barang Sementara summary strip under Jenis Barang
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                        MaterialTheme.shapes.medium
+                                    )
+                                    .testTag("sales_stock_valuation_strip")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Sisa Stok Tersedia",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = Formatters.formatKg(state.availableStockKg),
+                                            style = TabularNumericStyle.copy(
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.testTag("sales_available_stock_text")
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Total Nilai Barang Sementara",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = Formatters.formatRupiah(state.availableStockValueRp),
+                                            style = TabularNumericStyle.copy(
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.testTag("sales_available_stock_value_text")
+                                        )
+                                    }
+                                    if (state.availableAvgCostPerKg > 0.5) {
+                                        Text(
+                                            text = "Rata-rata modal sisa stok: ${Formatters.formatRupiah(state.availableAvgCostPerKg)} / kg",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (matchedBuyerSummary != null && abs(matchedBuyerSummary.netBalance) > 0.5) {
+                                val canOffset = matchedBuyerSummary.netBalance < -0.5
+                                val maxApply = if (state.totalRevenue > 0.5) {
+                                    minOf(buyerAvailablePayableOffset, state.totalRevenue)
+                                } else {
+                                    buyerAvailablePayableOffset
+                                }
+                                PartyBalanceNotaBanner(
+                                    partyName = matchedBuyerSummary.name,
+                                    netBalance = matchedBuyerSummary.netBalance,
+                                    unpaidNoteCount = matchedBuyerSummary.unpaidNoteCount,
+                                    canOffsetCurrentNote = canOffset,
+                                    appliedOffsetAmount = state.balanceOffset,
+                                    maxApplicableOffset = maxApply,
+                                    onApplyFullOffset = { salesViewModel.applyBalanceOffset(buyerAvailablePayableOffset) },
+                                    onClearOffset = { salesViewModel.clearBalanceOffset() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sales_party_balance_banner")
                                 )
                             }
                         }
                     }
-                }
+        }
 
-                // 2. Berat Stok vs Berat Jual Asli & Selisih (Penyusutan / Kelebihan)
-                item(key = "sales_weight_card") {
+        // 2. Berat Stok vs Berat Jual Asli & Selisih (Penyusutan / Kelebihan)
+        val weightCard: @Composable () -> Unit = {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -445,10 +583,14 @@ fun SalesScreen(
                                                     )
                                                 },
                                                 singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Decimal,
+                                                    imeAction = ImeAction.Next
+                                                ),
                                                 textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .bringIntoViewOnFocus()
                                                     .testTag("sales_attached_ded_input")
                                             )
                                         }
@@ -507,12 +649,16 @@ fun SalesScreen(
                                     value = state.stockSoldInput,
                                     onValueChange = { salesViewModel.updateStockSoldInput(it) },
                                     label = { Text("Jual Stok (Kg)") },
-                                    supportingText = { Text("Acuan potong stok & FIFO") },
+                                    supportingText = { Text("Acuan potong stok & modal") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
                                     textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .bringIntoViewOnFocus()
                                         .testTag("sales_stock_sold_input")
                                 )
 
@@ -522,10 +668,14 @@ fun SalesScreen(
                                     label = { Text("Berat Jual Asli (Kg)") },
                                     supportingText = { Text("Netto asli dibayar pembeli") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
                                     textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .bringIntoViewOnFocus()
                                         .testTag("sales_actual_sold_input")
                                 )
                             }
@@ -610,10 +760,10 @@ fun SalesScreen(
                             }
                         }
                     }
-                }
+        }
 
-                // 3. Harga Jual, Rincian Modal FIFO & Estimasi Keuntungan
-                item(key = "sales_fifo_card") {
+        // 3. Harga Jual, Rincian Modal FIFO & Estimasi Keuntungan
+        val pricingCostCard: @Composable () -> Unit = {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -629,24 +779,122 @@ fun SalesScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "HARGA JUAL & PERHITUNGAN MODAL FIFO",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "HARGA JUAL & PERHITUNGAN MODAL",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Metode perhitungan modal penjualan menggunakan sistem FIFO (First-In First-Out), yaitu stok yang paling awal dibeli dihitung terjual lebih dulu.",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("sales_fifo_method_caption")
+                                )
+                            }
 
                             OutlinedTextField(
                                 value = state.sellPricePerKgInput,
                                 onValueChange = { salesViewModel.updateSellPriceInput(it) },
                                 label = { Text("Harga Jual / Kg (Rp)") },
                                 prefix = { Text("Rp ") },
+                                isError = state.highlightPriceInput,
+                                supportingText = if (state.highlightPriceInput) {
+                                    { Text("Wajib isi harga jual per kilo", color = MaterialTheme.colorScheme.error) }
+                                } else {
+                                    null
+                                },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next
+                                ),
+                                visualTransformation = CurrencyVisualTransformation,
                                 textStyle = TabularNumericStyle.copy(fontSize = 16.sp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
                                     .testTag("sales_price_input")
                             )
+
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (state.needsRoundingWarning) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (state.needsRoundingWarning) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                MaterialTheme.colorScheme.secondary,
+                                                MaterialTheme.shapes.medium
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) {
+                                Column(
+                                    modifier = if (state.needsRoundingWarning) Modifier.padding(10.dp) else Modifier,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (state.needsRoundingWarning) {
+                                            Icon(
+                                                imageVector = Icons.Filled.WarningAmber,
+                                                contentDescription = "Saran Pembulatan",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "PEMBULATAN RIBUAN (NOTA PENJUALAN)",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (state.needsRoundingWarning) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (state.needsRoundingWarning) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                    if (state.needsRoundingWarning) {
+                                        Text(
+                                            text = "Subtotal (${Formatters.formatRupiah(state.subtotalRevenue)}) memiliki nominal ratusan/satuan rupiah. Pilih Bulat Bawah atau Bulat Atas — pilihan akan diingat otomatis di nota berikutnya.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        ThousandRoundingMode.entries.forEach { mode ->
+                                            FilterChip(
+                                                selected = state.roundingMode == mode,
+                                                onClick = {
+                                                    salesViewModel.updateRoundingMode(mode)
+                                                    appPrefs.savePreferredRoundingMode(mode)
+                                                },
+                                                label = { Text(mode.shortLabel, fontSize = 11.sp) },
+                                                modifier = Modifier.testTag("sales_rounding_${mode.name.lowercase()}_chip")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             if (state.fifoResult.consumedLayers.isNotEmpty()) {
                                 Surface(
@@ -659,7 +907,7 @@ fun SalesScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
-                                            text = "RINCIAN MODAL FIFO (FIRST-IN FIRST-OUT)",
+                                            text = "RINCIAN MODAL STOK TERPILIH",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.secondary
                                         )
@@ -680,14 +928,56 @@ fun SalesScreen(
                                                 )
                                             }
                                         }
+                                        if (state.selectedAvgCostPerKg > 0.5) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Rata-Rata Modal Stok Terpilih",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.secondary
+                                                )
+                                                Text(
+                                                    text = "${Formatters.formatRupiah(state.selectedAvgCostPerKg)} / kg",
+                                                    style = TabularNumericStyle.copy(
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.testTag("sales_selected_avg_cost_text")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                            SalesSummaryRow("Total Omzet (Berat Asli × Harga)", Formatters.formatRupiah(state.totalRevenue))
-                            SalesSummaryRow("Total Modal FIFO", Formatters.formatRupiah(state.fifoCostTotal))
+                            if (abs(state.roundingAdjustment) >= 0.5) {
+                                SalesSummaryRow("Subtotal (Berat Asli × Harga)", Formatters.formatRupiah(state.subtotalRevenue))
+                                SalesSummaryRow(
+                                    "Pembulatan (${state.roundingMode.shortLabel})",
+                                    Formatters.formatSignedRupiah(state.roundingAdjustment)
+                                )
+                                SalesSummaryRow("Total Omzet Akhir", Formatters.formatRupiah(state.totalRevenue))
+                            } else {
+                                SalesSummaryRow("Total Omzet (Berat Asli × Harga)", Formatters.formatRupiah(state.totalRevenue))
+                            }
+                            SalesSummaryRow("Total Modal Pokok", Formatters.formatRupiah(state.fifoCostTotal))
+                            if (state.selectedAvgCostPerKg > 0.5) {
+                                SalesSummaryRow(
+                                    "Rata-Rata Modal / Kg",
+                                    "${Formatters.formatRupiah(state.selectedAvgCostPerKg)} / kg"
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -710,47 +1000,175 @@ fun SalesScreen(
                             }
                         }
                     }
-                }
+        }
 
-                // 4. Penerimaan Pembayaran (Kas Tunai / Kas Bank / Piutang Pembeli)
-                item(key = "sales_payment_card") {
+        // 4. Penerimaan Pembayaran (Kas Tunai / Kas Bank / Belum Bayar Penuh)
+        val paymentCard: @Composable () -> Unit = {
+                    val paymentHighlight = state.highlightPaymentSelection
                     Surface(
                         shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        color = if (paymentHighlight) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                MaterialTheme.shapes.large
+                                width = if (paymentHighlight) 2.dp else 1.dp,
+                                color = if (paymentHighlight) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                                shape = MaterialTheme.shapes.large
                             )
+                            .testTag("sales_payment_selection_section")
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "PENERIMAAN PEMBAYARAN (KAS MASUK)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val isFullCash = state.totalRevenue > 0.0 &&
-                                    state.bankReceived == 0.0 &&
-                                    abs(state.cashReceived - state.totalRevenue) < 1.0
-                                val isFullBank = state.totalRevenue > 0.0 &&
-                                    state.cashReceived == 0.0 &&
-                                    abs(state.bankReceived - state.totalRevenue) < 1.0
-                                val isPiutang = state.totalRevenue > 0.0 && state.totalReceived == 0.0
+                                if (paymentHighlight) {
+                                    Icon(
+                                        imageVector = Icons.Filled.WarningAmber,
+                                        contentDescription = "Wajib Pilih Pembayaran",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (paymentHighlight) {
+                                        "WAJIB PILIH ALUR PEMBAYARAN (KAS MASUK)"
+                                    } else {
+                                        "ALUR PENERIMAAN PEMBAYARAN (WAJIB PILIH)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (paymentHighlight) FontWeight.Bold else FontWeight.SemiBold
+                                    ),
+                                    color = if (paymentHighlight) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    }
+                                )
+                            }
+
+                            if (paymentHighlight) {
+                                Text(
+                                    text = "Pilih Lunas Tunai, Lunas Bank, Belum Bayar Penuh, atau ketik nominal diterima sebagian terlebih dahulu.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+
+                            if (buyerAvailablePayableOffset > 0.5 || state.balanceOffset > 0.5) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
+                                            MaterialTheme.shapes.medium
+                                        )
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "POTONG SALDO / TITIPAN BOS",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                            if (buyerAvailablePayableOffset > 0.5) {
+                                                Text(
+                                                    text = "Saldo: −${Formatters.formatRupiah(buyerAvailablePayableOffset)}",
+                                                    style = TabularNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = state.balanceOffsetInput,
+                                                onValueChange = { salesViewModel.updateBalanceOffsetInput(it, buyerAvailablePayableOffset) },
+                                                label = { Text("Nominal Potong Saldo") },
+                                                prefix = { Text("Rp ") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Decimal,
+                                                    imeAction = ImeAction.Next
+                                                ),
+                                                visualTransformation = CurrencyVisualTransformation,
+                                                textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .bringIntoViewOnFocus()
+                                                    .testTag("sales_balance_offset_input")
+                                            )
+                                            if (buyerAvailablePayableOffset > 0.5) {
+                                                Button(
+                                                    onClick = { salesViewModel.applyBalanceOffset(buyerAvailablePayableOffset) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = MaterialTheme.colorScheme.error,
+                                                        contentColor = MaterialTheme.colorScheme.onError
+                                                    ),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("sales_apply_max_offset_button")
+                                                ) {
+                                                    Text("Maks", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            if (state.balanceOffset > 0.5) {
+                                                OutlinedButton(
+                                                    onClick = { salesViewModel.clearBalanceOffset() },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("sales_clear_offset_button")
+                                                ) {
+                                                    Text("0", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                        if (state.balanceOffset > 0.5) {
+                                            Text(
+                                                text = "Sisa diterima tunai/bank: ${Formatters.formatRupiah(state.remainingAfterOffset)}",
+                                                style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val isFullCash = state.paymentSelection == PaymentFlowSelection.FULL_CASH
+                                val isFullBank = state.paymentSelection == PaymentFlowSelection.FULL_BANK
+                                val isNotFullyPaid = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID
 
                                 FilterChip(
                                     selected = isFullCash,
                                     onClick = { salesViewModel.receiveFullCash() },
-                                    label = { Text("Lunas Tunai", fontSize = 11.sp) },
+                                    label = { Text("Lunas Tunai", fontSize = 11.sp, maxLines = 1) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Filled.Payments,
@@ -763,7 +1181,7 @@ fun SalesScreen(
                                 FilterChip(
                                     selected = isFullBank,
                                     onClick = { salesViewModel.receiveFullBank() },
-                                    label = { Text("Lunas Bank", fontSize = 11.sp) },
+                                    label = { Text("Lunas Bank", fontSize = 11.sp, maxLines = 1) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Filled.AccountBalance,
@@ -774,9 +1192,9 @@ fun SalesScreen(
                                     modifier = Modifier.testTag("sales_full_bank_chip")
                                 )
                                 FilterChip(
-                                    selected = isPiutang,
-                                    onClick = { salesViewModel.clearReceipts() },
-                                    label = { Text("Piutang", fontSize = 11.sp) },
+                                    selected = isNotFullyPaid,
+                                    onClick = { salesViewModel.selectNotFullyPaid() },
+                                    label = { Text("Belum Bayar Penuh", fontSize = 11.sp, maxLines = 1) },
                                     modifier = Modifier.testTag("sales_unpaid_chip")
                                 )
                             }
@@ -791,10 +1209,15 @@ fun SalesScreen(
                                     label = { Text("Masuk Kas Tunai") },
                                     prefix = { Text("Rp ") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    visualTransformation = CurrencyVisualTransformation,
                                     textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .bringIntoViewOnFocus()
                                         .testTag("sales_cash_received_input")
                                 )
                                 OutlinedTextField(
@@ -803,30 +1226,45 @@ fun SalesScreen(
                                     label = { Text("Masuk Kas Bank") },
                                     prefix = { Text("Rp ") },
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Done
+                                    ),
+                                    visualTransformation = CurrencyVisualTransformation,
                                     textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .bringIntoViewOnFocus()
                                         .testTag("sales_bank_received_input")
                                 )
                             }
 
                             if (state.totalRevenue > 0.0) {
+                                val offsetNote = if (state.balanceOffset > 0.5) {
+                                    " • Potong Saldo ${Formatters.formatRupiah(state.balanceOffset)}"
+                                } else {
+                                    ""
+                                }
                                 val (bg, fg, label) = when {
                                     state.overpaidAmount > 1.0 -> Triple(
                                         MaterialTheme.colorScheme.errorContainer,
                                         MaterialTheme.colorScheme.onErrorContainer,
                                         "Nominal diterima lebih ${Formatters.formatRupiah(state.overpaidAmount)} dari omzet"
                                     )
+                                    !state.isPaymentFlowResolved -> Triple(
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                        MaterialTheme.colorScheme.onErrorContainer,
+                                        "Alur pembayaran belum dipilih — pilih Lunas Tunai, Lunas Bank, atau Belum Bayar Penuh"
+                                    )
                                     state.unpaidAmount > 0.5 -> Triple(
-                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                                        MaterialTheme.colorScheme.secondary,
-                                        "Sisa Piutang dari Pembeli: ${Formatters.formatRupiah(state.unpaidAmount)}"
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.onPrimaryContainer,
+                                        "Belum Bayar Penuh (Sisa Piutang: +${Formatters.formatRupiah(state.unpaidAmount)})$offsetNote"
                                     )
                                     else -> Triple(
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                        MaterialTheme.colorScheme.primary,
-                                        "Status Pembayaran Pembeli: Lunas"
+                                        MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        MaterialTheme.colorScheme.onSurface,
+                                        "Status Pembayaran Pembeli: Lunas$offsetNote"
                                     )
                                 }
                                 Surface(
@@ -836,7 +1274,7 @@ fun SalesScreen(
                                 ) {
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = fg,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
@@ -844,10 +1282,10 @@ fun SalesScreen(
                             }
                         }
                     }
-                }
+        }
 
-                // 5. Save CTA
-                item(key = "sales_save_button_item") {
+        // 5. Save CTA
+        val saveSaleButton: @Composable () -> Unit = {
                     Button(
                         onClick = {
                             salesViewModel.saveSale(
@@ -885,9 +1323,155 @@ fun SalesScreen(
                             Text("Simpan Transaksi Penjualan", fontWeight = FontWeight.Bold)
                         }
                     }
-                }
+        }
 
-                item(key = "sales_bottom_spacer") { Spacer(modifier = Modifier.height(20.dp)) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .scaffoldImeContentPadding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            if (useSplitPane) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.51f)
+                            .fillMaxHeight()
+                            .verticalScroll(leftPaneScrollState),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        errorBannerCard()
+                        headerCard()
+                        weightCard()
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 3.dp,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .weight(0.49f)
+                            .fillMaxHeight()
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(18.dp)
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Sticky Live Omzet & Laba Hero Strip
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "TOTAL OMZET",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = Formatters.formatRupiah(state.totalRevenue),
+                                            style = TabularNumericStyle.copy(
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = if (state.profitAmount >= 0.0) "LABA BERSIH" else "RUGI",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (state.profitAmount >= 0.0) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                        Text(
+                                            text = Formatters.formatRupiah(state.profitAmount),
+                                            style = TabularNumericStyle.copy(
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (state.profitAmount >= 0.0) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rightPaneScrollState),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pricingCostCard()
+                                paymentCard()
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            saveSaleButton()
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = salesListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.errorMessage != null) {
+                        item(key = "sales_error_banner") { errorBannerCard() }
+                    }
+                    item(key = "sales_header_card") { headerCard() }
+                    item(key = "sales_weight_card") { weightCard() }
+                    item(key = "sales_fifo_card") { pricingCostCard() }
+                    item(key = "sales_payment_card") { paymentCard() }
+                    item(key = "sales_save_button_item") { saveSaleButton() }
+                    item(key = "sales_bottom_spacer") { Spacer(modifier = Modifier.height(20.dp)) }
+                }
             }
         }
     }
@@ -980,8 +1564,19 @@ fun SalesScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (saved.varianceKg < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
+                    val saleRounding = CommodityRules.resolveRoundingBreakdown(
+                        rawSubtotal = saved.actualSoldKg * saved.sellPricePerKg,
+                        finalTotal = saved.totalRevenue
+                    )
+                    if (saleRounding.hasRounding) {
+                        Text(
+                            text = "Subtotal: ${Formatters.formatRupiah(saleRounding.rawSubtotal)} | Pembulatan: ${Formatters.formatSignedRupiah(saleRounding.roundingAdjustment)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     Text(
-                        text = "Omzet: ${Formatters.formatRupiah(saved.totalRevenue)} | Modal FIFO: ${Formatters.formatRupiah(saved.fifoCostTotal)}",
+                        text = "Omzet: ${Formatters.formatRupiah(saved.totalRevenue)} | Modal Pokok: ${Formatters.formatRupiah(saved.fifoCostTotal)}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -990,6 +1585,7 @@ fun SalesScreen(
                         color = if (saved.profitAmount >= 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
                     val paySummary = buildList {
+                        if (saved.settledAmount > 0.5) add("Potong Saldo ${Formatters.formatRupiah(saved.settledAmount)}")
                         if (saved.cashReceived > 0.5) add("Tunai ${Formatters.formatRupiah(saved.cashReceived)}")
                         if (saved.bankReceived > 0.5) add("Bank ${Formatters.formatRupiah(saved.bankReceived)}")
                         if (saved.unpaidAmount > 0.5) add("Piutang ${Formatters.formatRupiah(saved.unpaidAmount)}")
@@ -1049,13 +1645,35 @@ fun SalesScreen(
         )
 
         if (showPrintSaleOptions) {
+            val savedSaleHistory = remember(saved, debtEntries) {
+                ReceiptDataBuilder.buildSalePaymentHistory(saved, debtEntries)
+            }
+            val savedBuyerBalance = remember(saved.buyerName, partySummaries) {
+                ReceiptDataBuilder.resolvePartyNetBalance(
+                    ContactType.BUYER,
+                    saved.buyerName,
+                    partySummaries
+                )
+            }
             PrintReceiptOptionsDialog(
                 title = "Print Nota Penjualan",
                 onExportToRawBtApp = {
-                    ThermalReceiptPrinter.exportSaleImageToSystem(context, saved, businessProfile)
+                    ThermalReceiptPrinter.exportSaleImageToSystem(
+                        context = context,
+                        sale = saved,
+                        profile = businessProfile,
+                        paymentHistory = savedSaleHistory,
+                        partyNetBalance = savedBuyerBalance
+                    )
                 },
                 onPrintViaSystemService = {
-                    ThermalReceiptPrinter.printSaleViaAndroidService(context, saved, businessProfile)
+                    ThermalReceiptPrinter.printSaleViaAndroidService(
+                        context = context,
+                        sale = saved,
+                        profile = businessProfile,
+                        paymentHistory = savedSaleHistory,
+                        partyNetBalance = savedBuyerBalance
+                    )
                 },
                 onDismiss = { showPrintSaleOptions = false }
             )

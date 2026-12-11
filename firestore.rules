@@ -44,6 +44,10 @@ service cloud.firestore {
         (!('initialBankBalance' in data) || (data.initialBankBalance is number && data.initialBankBalance >= 0)) &&
         (!('adminPinHash' in data) || (data.adminPinHash is string && data.adminPinHash.size() <= 128)) &&
         (!('adminPinSalt' in data) || (data.adminPinSalt is string && data.adminPinSalt.size() <= 64)) &&
+        (!('latestAppVersionCode' in data) || (data.latestAppVersionCode is int && data.latestAppVersionCode >= 0 && data.latestAppVersionCode <= 1000000)) &&
+        (!('latestAppVersionName' in data) || (data.latestAppVersionName is string && data.latestAppVersionName.size() <= 30)) &&
+        (!('appUpdateUrl' in data) || (data.appUpdateUrl is string && data.appUpdateUrl.size() <= 400 && (data.appUpdateUrl == '' || data.appUpdateUrl.matches('^https://.*')))) &&
+        (!('appUpdateNotes' in data) || (data.appUpdateNotes is string && data.appUpdateNotes.size() <= 400)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -90,7 +94,7 @@ service cloud.firestore {
         data.sackCount is int &&
         data.sackCount >= 0 &&
         data.sackCount <= 600 &&
-        (!('gridCapacity' in data) || (data.gridCapacity is int && data.gridCapacity in [10, 30, 300])) &&
+        (!('gridCapacity' in data) || (data.gridCapacity is int && data.gridCapacity in [1, 10, 30, 300])) &&
         (!('sackTarePerSackKg' in data) || (data.sackTarePerSackKg is number && data.sackTarePerSackKg >= 0 && data.sackTarePerSackKg <= 50)) &&
         (!('autoSackDeductionKg' in data) || (data.autoSackDeductionKg is number && data.autoSackDeductionKg >= 0)) &&
         data.deductionType is string &&
@@ -108,6 +112,7 @@ service cloud.firestore {
         (!('cashPaid' in data) || (data.cashPaid is number && data.cashPaid >= 0)) &&
         (!('bankPaid' in data) || (data.bankPaid is number && data.bankPaid >= 0)) &&
         (!('unpaidAmount' in data) || (data.unpaidAmount is number && data.unpaidAmount >= 0)) &&
+        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -144,6 +149,7 @@ service cloud.firestore {
         data.bankReceived >= 0 &&
         data.unpaidAmount is number &&
         data.unpaidAmount >= 0 &&
+        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
         (!('weights' in data) || (data.weights is list && data.weights.size() <= 300 && (data.weights.size() == 0 || data.weights[0] is number))) &&
         (!('weightCellIndices' in data) || (data.weightCellIndices is list && data.weightCellIndices.size() <= 300 && (!('weights' in data) || data.weightCellIndices.size() == data.weights.size()) && (data.weightCellIndices.size() == 0 || data.weightCellIndices[0] is int))) &&
         (!('grossWeightKg' in data) || (data.grossWeightKg is number && data.grossWeightKg >= 0)) &&
@@ -210,6 +216,7 @@ service cloud.firestore {
         data.entryDateMillis >= 0 &&
         data.note is string &&
         data.note.size() <= 160 &&
+        (!('noteAllocations' in data) || (data.noteAllocations is list && data.noteAllocations.size() <= 50 && (data.noteAllocations.size() == 0 || data.noteAllocations[0] is string))) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -231,10 +238,25 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidDraftOriginalSnapshot(snap) {
+      return snap is map &&
+        snap.keys().size() <= 21 &&
+        snap.partyName is string && snap.partyName.size() >= 1 && snap.partyName.size() <= 100 &&
+        snap.commodityName is string && snap.commodityName.size() >= 1 && snap.commodityName.size() <= 80 &&
+        snap.note is string && snap.note.size() <= 160 &&
+        snap.weights is list && snap.weights.size() >= 1 && snap.weights.size() <= 300 &&
+        snap.weightCellIndices is list && snap.weightCellIndices.size() == snap.weights.size() &&
+        snap.grossWeightKg is number && snap.grossWeightKg >= 0 &&
+        snap.netAfterSackKg is number && snap.netAfterSackKg >= 0 &&
+        (!('totalPrice' in snap) || (snap.totalPrice is number && snap.totalPrice >= 0));
+    }
+
     function isValidWeighingDraft(data, userId) {
       return data.userId is string &&
         data.userId == userId &&
         data.userId == request.auth.uid &&
+        (!('draftKind' in data) || (data.draftKind is string && data.draftKind in ['ECERAN', 'NOTA_30', 'NOTA_300'])) &&
+        (!('gridCapacity' in data) || (data.gridCapacity is int && data.gridCapacity in [1, 30, 300])) &&
         data.weighingDateMillis is int &&
         data.weighingDateMillis >= 0 &&
         data.partyName is string &&
@@ -253,6 +275,12 @@ service cloud.firestore {
         data.weightCellIndices.size() == data.weights.size() &&
         data.weightCellIndices.size() <= 300 &&
         data.weightCellIndices[0] is int &&
+        (
+          !('draftKind' in data) ||
+          data.draftKind == 'NOTA_300' ||
+          (data.draftKind == 'NOTA_30' && data.weights.size() <= 30) ||
+          (data.draftKind == 'ECERAN' && data.weights.size() == 1)
+        ) &&
         data.grossWeightKg is number &&
         data.grossWeightKg >= 0 &&
         data.sackCount is int &&
@@ -265,10 +293,28 @@ service cloud.firestore {
         data.autoSackDeductionKg >= 0 &&
         data.netAfterSackKg is number &&
         data.netAfterSackKg >= 0 &&
+        (!('deductionType' in data) || (data.deductionType is string && data.deductionType in ['PERCENT', 'KG'])) &&
+        (!('deductionValue' in data) || (data.deductionValue is number && data.deductionValue >= 0)) &&
+        (!('deductionKg' in data) || (data.deductionKg is number && data.deductionKg >= 0)) &&
+        (!('netWeightKg' in data) || (data.netWeightKg is number && data.netWeightKg >= 0)) &&
+        (!('pricePerKg' in data) || (data.pricePerKg is number && data.pricePerKg >= 0)) &&
+        (!('totalPrice' in data) || (data.totalPrice is number && data.totalPrice >= 0)) &&
+        (!('cashPaid' in data) || (data.cashPaid is number && data.cashPaid >= 0)) &&
+        (!('bankPaid' in data) || (data.bankPaid is number && data.bankPaid >= 0)) &&
+        (!('unpaidAmount' in data) || (data.unpaidAmount is number && data.unpaidAmount >= 0)) &&
+        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
+        (
+          ('draftKind' in data && data.draftKind == 'ECERAN') ||
+          (!('pricePerKg' in data) && !('totalPrice' in data) && !('cashPaid' in data) && !('bankPaid' in data) && !('unpaidAmount' in data))
+        ) &&
         data.createdByDeviceId is string &&
         data.createdByDeviceId.size() <= 128 &&
         data.createdByDeviceName is string &&
         data.createdByDeviceName.size() <= 80 &&
+        (!('staffEditCount' in data) || (data.staffEditCount is int && data.staffEditCount >= 0 && data.staffEditCount <= 1)) &&
+        (!('editedAtMillis' in data) || (data.editedAtMillis is int && data.editedAtMillis >= 0)) &&
+        (!('editedByDeviceName' in data) || (data.editedByDeviceName is string && data.editedByDeviceName.size() <= 80)) &&
+        (!('originalSnapshot' in data) || isValidDraftOriginalSnapshot(data.originalSnapshot)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -331,6 +377,10 @@ service cloud.firestore {
           'initialBankBalance',
           'adminPinHash',
           'adminPinSalt',
+          'latestAppVersionCode',
+          'latestAppVersionName',
+          'appUpdateUrl',
+          'appUpdateNotes',
           'createdAt',
           'updatedAt'
         ]) &&
@@ -350,6 +400,10 @@ service cloud.firestore {
           'initialBankBalance',
           'adminPinHash',
           'adminPinSalt',
+          'latestAppVersionCode',
+          'latestAppVersionName',
+          'appUpdateUrl',
+          'appUpdateNotes',
           'updatedAt'
         ]);
 
@@ -439,6 +493,7 @@ service cloud.firestore {
             'cashPaid',
             'bankPaid',
             'unpaidAmount',
+            'settledAmount',
             'createdAt',
             'updatedAt'
           ]) &&
@@ -469,6 +524,7 @@ service cloud.firestore {
             'cashPaid',
             'bankPaid',
             'unpaidAmount',
+            'settledAmount',
             'updatedAt'
           ]);
 
@@ -516,6 +572,7 @@ service cloud.firestore {
             'cashReceived',
             'bankReceived',
             'unpaidAmount',
+            'settledAmount',
             'weights',
             'weightCellIndices',
             'grossWeightKg',
@@ -550,6 +607,7 @@ service cloud.firestore {
             'cashReceived',
             'bankReceived',
             'unpaidAmount',
+            'settledAmount',
             'weights',
             'weightCellIndices',
             'grossWeightKg',
@@ -660,6 +718,7 @@ service cloud.firestore {
             'amount',
             'entryDateMillis',
             'note',
+            'noteAllocations',
             'createdAt',
             'updatedAt'
           ]) &&
@@ -678,6 +737,7 @@ service cloud.firestore {
             'amount',
             'entryDateMillis',
             'note',
+            'noteAllocations',
             'updatedAt'
           ]);
 
@@ -752,6 +812,8 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'userId',
+            'draftKind',
+            'gridCapacity',
             'weighingDateMillis',
             'partyName',
             'commodityName',
@@ -763,11 +825,26 @@ service cloud.firestore {
             'sackTarePerSackKg',
             'autoSackDeductionKg',
             'netAfterSackKg',
+            'deductionType',
+            'deductionValue',
+            'deductionKg',
+            'netWeightKg',
+            'pricePerKg',
+            'totalPrice',
+            'cashPaid',
+            'bankPaid',
+            'unpaidAmount',
+            'settledAmount',
             'createdByDeviceId',
             'createdByDeviceName',
+            'staffEditCount',
+            'editedAtMillis',
+            'editedByDeviceName',
             'createdAt',
             'updatedAt'
           ]) &&
+          (!('staffEditCount' in incoming()) || incoming().staffEditCount == 0) &&
+          !('originalSnapshot' in incoming()) &&
           isValidWeighingDraft(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -776,6 +853,12 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().createdByDeviceId == existing().createdByDeviceId &&
+          (!('draftKind' in existing()) || incoming().draftKind == existing().draftKind) &&
+          (!('gridCapacity' in existing()) || incoming().gridCapacity == existing().gridCapacity) &&
+          (!('staffEditCount' in existing()) || existing().staffEditCount == 0) &&
+          !('originalSnapshot' in existing()) &&
+          incoming().staffEditCount == 1 &&
+          'originalSnapshot' in incoming() &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'weighingDateMillis',
             'partyName',
@@ -788,7 +871,21 @@ service cloud.firestore {
             'sackTarePerSackKg',
             'autoSackDeductionKg',
             'netAfterSackKg',
+            'deductionType',
+            'deductionValue',
+            'deductionKg',
+            'netWeightKg',
+            'pricePerKg',
+            'totalPrice',
+            'cashPaid',
+            'bankPaid',
+            'unpaidAmount',
+            'settledAmount',
             'createdByDeviceName',
+            'staffEditCount',
+            'editedAtMillis',
+            'editedByDeviceName',
+            'originalSnapshot',
             'updatedAt'
           ]);
 

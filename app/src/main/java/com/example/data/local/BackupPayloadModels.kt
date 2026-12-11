@@ -22,7 +22,11 @@ data class BusinessProfileDto(
     val businessPhone: String = "",
     val appsScriptUrl: String = "",
     val initialCashBalance: Double = 0.0,
-    val initialBankBalance: Double = 0.0
+    val initialBankBalance: Double = 0.0,
+    val latestAppVersionCode: Long = 0L,
+    val latestAppVersionName: String = "",
+    val appUpdateUrl: String = "",
+    val appUpdateNotes: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -54,7 +58,8 @@ data class WeighingTransactionDto(
     val totalPrice: Double = 0.0,
     val cashPaid: Double = 0.0,
     val bankPaid: Double = 0.0,
-    val unpaidAmount: Double = 0.0
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -74,6 +79,7 @@ data class SalesTransactionDto(
     val cashReceived: Double = 0.0,
     val bankReceived: Double = 0.0,
     val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
     val weights: List<Double> = emptyList(),
     val weightCellIndices: List<Long> = emptyList(),
     val grossWeightKg: Double = 0.0,
@@ -112,12 +118,12 @@ data class DebtLedgerEntryDto(
     val paymentMethod: String = "CASH",
     val amount: Double = 0.0,
     val entryDateMillis: Long = 0L,
-    val note: String = ""
+    val note: String = "",
+    val noteAllocations: List<String> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
-data class WeighingDraftDto(
-    val id: String = "",
+data class WeighingDraftOriginalSnapshotDto(
     val weighingDateMillis: Long = 0L,
     val partyName: String = "",
     val commodityName: String = "",
@@ -129,8 +135,50 @@ data class WeighingDraftDto(
     val sackTarePerSackKg: Double = 0.0,
     val autoSackDeductionKg: Double = 0.0,
     val netAfterSackKg: Double = 0.0,
+    val deductionType: String = "PERCENT",
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val pricePerKg: Double = 0.0,
+    val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class WeighingDraftDto(
+    val id: String = "",
+    val draftKind: String = "NOTA_300",
+    val gridCapacity: Long = 300L,
+    val weighingDateMillis: Long = 0L,
+    val partyName: String = "",
+    val commodityName: String = "",
+    val note: String = "",
+    val weights: List<Double> = emptyList(),
+    val weightCellIndices: List<Long> = emptyList(),
+    val grossWeightKg: Double = 0.0,
+    val sackCount: Long = 0L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
+    val netAfterSackKg: Double = 0.0,
+    val deductionType: String = "PERCENT",
+    val deductionValue: Double = 0.0,
+    val deductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val pricePerKg: Double = 0.0,
+    val totalPrice: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
     val createdByDeviceId: String = "",
-    val createdByDeviceName: String = ""
+    val createdByDeviceName: String = "",
+    val staffEditCount: Long = 0L,
+    val editedAtMillis: Long = 0L,
+    val editedByDeviceName: String = "",
+    val originalSnapshot: WeighingDraftOriginalSnapshotDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -270,7 +318,8 @@ fun WeighingTransaction.toDto(): WeighingTransactionDto = WeighingTransactionDto
     totalPrice = totalPrice,
     cashPaid = cashPaid,
     bankPaid = bankPaid,
-    unpaidAmount = unpaidAmount
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount
 )
 
 fun WeighingTransactionDto.toModel(userId: String): WeighingTransaction = WeighingTransaction(
@@ -294,7 +343,8 @@ fun WeighingTransactionDto.toModel(userId: String): WeighingTransaction = Weighi
     totalPrice = totalPrice,
     cashPaid = cashPaid,
     bankPaid = bankPaid,
-    unpaidAmount = unpaidAmount
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount
 )
 
 fun SalesTransaction.toDto(): SalesTransactionDto = SalesTransactionDto(
@@ -313,6 +363,7 @@ fun SalesTransaction.toDto(): SalesTransactionDto = SalesTransactionDto(
     cashReceived = cashReceived,
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
     weights = weights,
     weightCellIndices = weightCellIndices,
     grossWeightKg = grossWeightKg,
@@ -341,6 +392,7 @@ fun SalesTransactionDto.toModel(userId: String): SalesTransaction = SalesTransac
     cashReceived = cashReceived,
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
     weights = weights,
     weightCellIndices = weightCellIndices,
     grossWeightKg = grossWeightKg,
@@ -394,7 +446,8 @@ fun DebtLedgerEntry.toDto(): DebtLedgerEntryDto = DebtLedgerEntryDto(
     paymentMethod = paymentMethod,
     amount = amount,
     entryDateMillis = entryDateMillis,
-    note = note
+    note = note,
+    noteAllocations = noteAllocations
 )
 
 fun DebtLedgerEntryDto.toModel(userId: String): DebtLedgerEntry = DebtLedgerEntry(
@@ -406,11 +459,64 @@ fun DebtLedgerEntryDto.toModel(userId: String): DebtLedgerEntry = DebtLedgerEntr
     paymentMethod = paymentMethod,
     amount = amount,
     entryDateMillis = entryDateMillis,
-    note = note
+    note = note,
+    noteAllocations = noteAllocations
 )
+
+fun com.example.data.model.WeighingDraftOriginalSnapshot.toDto(): WeighingDraftOriginalSnapshotDto =
+    WeighingDraftOriginalSnapshotDto(
+        weighingDateMillis = weighingDateMillis,
+        partyName = partyName,
+        commodityName = commodityName,
+        note = note,
+        weights = weights,
+        weightCellIndices = weightCellIndices,
+        grossWeightKg = grossWeightKg,
+        sackCount = sackCount,
+        sackTarePerSackKg = sackTarePerSackKg,
+        autoSackDeductionKg = autoSackDeductionKg,
+        netAfterSackKg = netAfterSackKg,
+        deductionType = deductionType,
+        deductionValue = deductionValue,
+        deductionKg = deductionKg,
+        netWeightKg = netWeightKg,
+        pricePerKg = pricePerKg,
+        totalPrice = totalPrice,
+        cashPaid = cashPaid,
+        bankPaid = bankPaid,
+        unpaidAmount = unpaidAmount,
+        settledAmount = settledAmount
+    )
+
+fun WeighingDraftOriginalSnapshotDto.toModel(): com.example.data.model.WeighingDraftOriginalSnapshot =
+    com.example.data.model.WeighingDraftOriginalSnapshot(
+        weighingDateMillis = weighingDateMillis,
+        partyName = partyName,
+        commodityName = commodityName,
+        note = note,
+        weights = weights,
+        weightCellIndices = weightCellIndices,
+        grossWeightKg = grossWeightKg,
+        sackCount = sackCount,
+        sackTarePerSackKg = sackTarePerSackKg,
+        autoSackDeductionKg = autoSackDeductionKg,
+        netAfterSackKg = netAfterSackKg,
+        deductionType = deductionType,
+        deductionValue = deductionValue,
+        deductionKg = deductionKg,
+        netWeightKg = netWeightKg,
+        pricePerKg = pricePerKg,
+        totalPrice = totalPrice,
+        cashPaid = cashPaid,
+        bankPaid = bankPaid,
+        unpaidAmount = unpaidAmount,
+        settledAmount = settledAmount
+    )
 
 fun WeighingDraft.toDto(): WeighingDraftDto = WeighingDraftDto(
     id = id,
+    draftKind = draftKind,
+    gridCapacity = gridCapacity,
     weighingDateMillis = weighingDateMillis,
     partyName = partyName,
     commodityName = commodityName,
@@ -422,13 +528,29 @@ fun WeighingDraft.toDto(): WeighingDraftDto = WeighingDraftDto(
     sackTarePerSackKg = sackTarePerSackKg,
     autoSackDeductionKg = autoSackDeductionKg,
     netAfterSackKg = netAfterSackKg,
+    deductionType = deductionType,
+    deductionValue = deductionValue,
+    deductionKg = deductionKg,
+    netWeightKg = netWeightKg,
+    pricePerKg = pricePerKg,
+    totalPrice = totalPrice,
+    cashPaid = cashPaid,
+    bankPaid = bankPaid,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
     createdByDeviceId = createdByDeviceId,
-    createdByDeviceName = createdByDeviceName
+    createdByDeviceName = createdByDeviceName,
+    staffEditCount = staffEditCount,
+    editedAtMillis = editedAtMillis,
+    editedByDeviceName = editedByDeviceName,
+    originalSnapshot = originalSnapshot?.toDto()
 )
 
 fun WeighingDraftDto.toModel(userId: String): WeighingDraft = WeighingDraft(
     id = id,
     userId = userId,
+    draftKind = draftKind,
+    gridCapacity = gridCapacity,
     weighingDateMillis = weighingDateMillis,
     partyName = partyName,
     commodityName = commodityName,
@@ -440,8 +562,22 @@ fun WeighingDraftDto.toModel(userId: String): WeighingDraft = WeighingDraft(
     sackTarePerSackKg = sackTarePerSackKg,
     autoSackDeductionKg = autoSackDeductionKg,
     netAfterSackKg = netAfterSackKg,
+    deductionType = deductionType,
+    deductionValue = deductionValue,
+    deductionKg = deductionKg,
+    netWeightKg = netWeightKg,
+    pricePerKg = pricePerKg,
+    totalPrice = totalPrice,
+    cashPaid = cashPaid,
+    bankPaid = bankPaid,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
     createdByDeviceId = createdByDeviceId,
-    createdByDeviceName = createdByDeviceName
+    createdByDeviceName = createdByDeviceName,
+    staffEditCount = staffEditCount,
+    editedAtMillis = editedAtMillis,
+    editedByDeviceName = editedByDeviceName,
+    originalSnapshot = originalSnapshot?.toModel()
 )
 
 fun ExpenseEntry.toDto(): ExpenseEntryDto = ExpenseEntryDto(

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,26 +20,33 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.HistoryEdu
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Scale
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,10 +78,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.BusinessProfile
+import com.example.data.model.DeductionType
+import com.example.data.model.StaffDraftKind
 import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
 import com.example.data.model.WeighingDraft
 import com.example.domain.Formatters
+import com.example.domain.StaffEditAuditCalculator
+import com.example.domain.StaffEditDiffReport
+import com.example.domain.StaffFieldChange
+import com.example.domain.StaffWeightCellChange
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.theme.LocalAdaptiveLayout
@@ -83,12 +97,21 @@ import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 
+private enum class ReviewQueueFilter(val label: String) {
+    ALL("Semua"),
+    ECERAN("Eceran"),
+    NOTA_30("Nota 30"),
+    NOTA_300("Nota 300")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DraftQueueScreen(
     appViewModel: AppViewModel,
     onNavigateBack: () -> Unit,
-    onProcessAsPurchase: (WeighingDraft) -> Unit,
+    onEditEceranInForm: (WeighingDraft) -> Unit,
+    onProcessNota30Purchase: (WeighingDraft) -> Unit,
+    onProcessNota300Purchase: (WeighingDraft) -> Unit,
     onProcessAsSale: (WeighingDraft) -> Unit
 ) {
     val context = LocalContext.current
@@ -98,10 +121,12 @@ fun DraftQueueScreen(
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var activeFilter by remember { mutableStateOf(ReviewQueueFilter.ALL) }
     var selectedDraftKey by remember { mutableStateOf<String?>(null) }
-    var dialogDraft by remember { mutableStateOf<SyncedWeighingDraft?>(null) }
+    var dialogDraftKey by remember { mutableStateOf<String?>(null) }
     var pendingPrintDraft by remember { mutableStateOf<WeighingDraft?>(null) }
     var pendingDeleteDraft by remember { mutableStateOf<WeighingDraft?>(null) }
+    var isApprovingEceran by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusBanner) {
         val msg = statusBanner
@@ -111,7 +136,36 @@ fun DraftQueueScreen(
         }
     }
 
-    val draftList = (draftsState as? UiState.Success)?.data.orEmpty()
+    val allDrafts = (draftsState as? UiState.Success)?.data.orEmpty()
+    val eceranCount = remember(allDrafts) { allDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.ECERAN } }
+    val nota30Count = remember(allDrafts) { allDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_30 } }
+    val nota300Count = remember(allDrafts) { allDrafts.count { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_300 } }
+    val editedCount = remember(allDrafts) { allDrafts.count { it.draft.wasEditedByStaff() } }
+
+    val filteredDrafts = remember(allDrafts, activeFilter) {
+        when (activeFilter) {
+            ReviewQueueFilter.ALL -> allDrafts
+            ReviewQueueFilter.ECERAN -> allDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.ECERAN }
+            ReviewQueueFilter.NOTA_30 -> allDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_30 }
+            ReviewQueueFilter.NOTA_300 -> allDrafts.filter { it.draft.resolvedDraftKind() == StaffDraftKind.NOTA_300 }
+        }
+    }
+
+    val approveEceranAndAdvance: (WeighingDraft) -> Unit = { draft ->
+        if (!isApprovingEceran) {
+            isApprovingEceran = true
+            val currentIdx = filteredDrafts.indexOfFirst { it.draft.id == draft.id }
+            val nextCandidateKey = filteredDrafts.getOrNull(currentIdx + 1)?.let(::draftKey)
+                ?: filteredDrafts.getOrNull(currentIdx - 1)?.let(::draftKey)
+            appViewModel.approveEceranDraftToTransaction(draft) {
+                isApprovingEceran = false
+                selectedDraftKey = nextCandidateKey
+                if (dialogDraftKey != null) {
+                    dialogDraftKey = nextCandidateKey
+                }
+            }
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -122,13 +176,20 @@ fun DraftQueueScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Antrean Draf Timbang 300",
+                            text = "Review Karyawan",
                             style = MaterialTheme.typography.titleLarge
                         )
+                        val editedSuffix = if (editedCount > 0) " • $editedCount diedit" else ""
                         Text(
-                            text = "${draftList.size} draf menunggu diproses Admin ke Pembelian / Penjualan",
+                            text = "${allDrafts.size} input menunggu review 1-per-1$editedSuffix",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = if (editedCount > 0) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -153,151 +214,203 @@ fun DraftQueueScreen(
             )
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
+                .padding(innerPadding)
         ) {
-            when (val state = draftsState) {
-                UiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
+            // Filter Chips Row
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = activeFilter == ReviewQueueFilter.ALL,
+                        onClick = { activeFilter = ReviewQueueFilter.ALL },
+                        label = { Text("Semua (${allDrafts.size})") },
+                        modifier = Modifier.testTag("review_filter_all")
+                    )
                 }
-
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+                item {
+                    FilterChip(
+                        selected = activeFilter == ReviewQueueFilter.ECERAN,
+                        onClick = { activeFilter = ReviewQueueFilter.ECERAN },
+                        label = { Text("Eceran ($eceranCount)") },
+                        modifier = Modifier.testTag("review_filter_eceran")
+                    )
                 }
+                item {
+                    FilterChip(
+                        selected = activeFilter == ReviewQueueFilter.NOTA_30,
+                        onClick = { activeFilter = ReviewQueueFilter.NOTA_30 },
+                        label = { Text("Nota 30 ($nota30Count)") },
+                        modifier = Modifier.testTag("review_filter_nota30")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = activeFilter == ReviewQueueFilter.NOTA_300,
+                        onClick = { activeFilter = ReviewQueueFilter.NOTA_300 },
+                        label = { Text("Nota 300 ($nota300Count)") },
+                        modifier = Modifier.testTag("review_filter_nota300")
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                is UiState.Success -> {
-                    if (state.data.isEmpty()) {
-                        Column(
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                when (val state = draftsState) {
+                    UiState.Loading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is UiState.Error -> {
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Inbox,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(52.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Antrean Draf Kosong",
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Hasil timbangan 300 yang dicatat karyawan akan masuk ke sini secara real-time untuk Anda lengkapi potongan lanjutan & harganya.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
-                    } else if (adaptive.useListDetail) {
-                        val activeDraft = state.data.firstOrNull { draftKey(it) == selectedDraftKey }
-                            ?: state.data.firstOrNull()
-                        val activeKey = activeDraft?.let { draftKey(it) }
+                    }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
+                    is UiState.Success -> {
+                        if (filteredDrafts.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Inbox,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(52.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = if (allDrafts.isEmpty()) "Antrean Review Kosong" else "Tidak Ada Data di Filter Ini",
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Seluruh input karyawan (Nota Eceran, Draf Nota 30, dan Draf Nota 300) akan masuk ke sini secara real-time untuk Anda review 1-per-1.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (adaptive.useListDetail) {
+                            val activeIndex = filteredDrafts.indexOfFirst { draftKey(it) == selectedDraftKey }
+                                .takeIf { it >= 0 } ?: 0
+                            val activeDraft = filteredDrafts.getOrNull(activeIndex)
+                            val activeKey = activeDraft?.let { draftKey(it) }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(0.43f)
+                                        .fillMaxHeight(),
+                                    contentPadding = PaddingValues(bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(
+                                        items = filteredDrafts,
+                                        key = { draftKey(it) }
+                                    ) { syncedItem ->
+                                        val key = draftKey(syncedItem)
+                                        WeighingDraftCard(
+                                            item = syncedItem,
+                                            isSelected = key == activeKey,
+                                            onClick = { selectedDraftKey = key },
+                                            onPrintClick = { pendingPrintDraft = syncedItem.draft }
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(0.57f)
+                                        .fillMaxHeight()
+                                ) {
+                                    if (activeDraft != null) {
+                                        AdminReviewDetailPane(
+                                            item = activeDraft,
+                                            profile = businessProfile,
+                                            currentIndex = activeIndex,
+                                            totalCount = filteredDrafts.size,
+                                            isApprovingEceran = isApprovingEceran,
+                                            onPrevItem = {
+                                                val prev = filteredDrafts.getOrNull(activeIndex - 1)
+                                                if (prev != null) selectedDraftKey = draftKey(prev)
+                                            },
+                                            onNextItem = {
+                                                val next = filteredDrafts.getOrNull(activeIndex + 1)
+                                                if (next != null) selectedDraftKey = draftKey(next)
+                                            },
+                                            onApproveEceran = { approveEceranAndAdvance(activeDraft.draft) },
+                                            onEditEceranInForm = { onEditEceranInForm(activeDraft.draft) },
+                                            onProcessNota30Purchase = { onProcessNota30Purchase(activeDraft.draft) },
+                                            onProcessNota300Purchase = { onProcessNota300Purchase(activeDraft.draft) },
+                                            onProcessAsSale = { onProcessAsSale(activeDraft.draft) },
+                                            onPrintSlip = { pendingPrintDraft = activeDraft.draft },
+                                            onSharePng = { shareAdminReviewPng(context, activeDraft.draft, businessProfile) },
+                                            onDeleteDraft = { pendingDeleteDraft = activeDraft.draft }
+                                        )
+                                    } else {
+                                        EmptyDetailPanePlaceholder(
+                                            title = "Pilih Input Karyawan",
+                                            subtitle = "Ketuk salah satu nota di sebelah kiri untuk review rincian & perubahan."
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
                             LazyColumn(
                                 modifier = Modifier
-                                    .weight(0.45f)
-                                    .fillMaxHeight(),
-                                contentPadding = PaddingValues(bottom = 16.dp),
+                                    .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
-                                    items = state.data,
+                                    items = filteredDrafts,
                                     key = { draftKey(it) }
                                 ) { syncedItem ->
-                                    val key = draftKey(syncedItem)
                                     WeighingDraftCard(
                                         item = syncedItem,
-                                        isSelected = key == activeKey,
-                                        onClick = { selectedDraftKey = key },
+                                        isSelected = false,
+                                        onClick = {
+                                            val key = draftKey(syncedItem)
+                                            selectedDraftKey = key
+                                            dialogDraftKey = key
+                                        },
                                         onPrintClick = { pendingPrintDraft = syncedItem.draft }
                                     )
                                 }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(0.55f)
-                                    .fillMaxHeight()
-                            ) {
-                                if (activeDraft != null) {
-                                    DraftDetailPane(
-                                        item = activeDraft,
-                                        profile = businessProfile,
-                                        isAdminActionsVisible = true,
-                                        onProcessAsPurchase = { onProcessAsPurchase(activeDraft.draft) },
-                                        onProcessAsSale = { onProcessAsSale(activeDraft.draft) },
-                                        onPrintSlip = { pendingPrintDraft = activeDraft.draft },
-                                        onSharePng = {
-                                            ReceiptExporter.shareDraftReceiptPngToWhatsApp(
-                                                context,
-                                                activeDraft.draft,
-                                                businessProfile
-                                            )
-                                        },
-                                        onShareText = {
-                                            ReceiptExporter.shareDraftTextToWhatsApp(
-                                                context,
-                                                activeDraft.draft,
-                                                businessProfile
-                                            )
-                                        },
-                                        onDeleteDraft = { pendingDeleteDraft = activeDraft.draft }
-                                    )
-                                } else {
-                                    EmptyDetailPanePlaceholder(
-                                        title = "Pilih Draf Timbangan",
-                                        subtitle = "Ketuk salah satu draf di sebelah kiri untuk melihat rincian timbangan dan memprosesnya."
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .widthIn(max = adaptive.maxContentWidth),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(
-                                items = state.data,
-                                key = { draftKey(it) }
-                            ) { syncedItem ->
-                                WeighingDraftCard(
-                                    item = syncedItem,
-                                    isSelected = false,
-                                    onClick = {
-                                        selectedDraftKey = draftKey(syncedItem)
-                                        dialogDraft = syncedItem
-                                    },
-                                    onPrintClick = { pendingPrintDraft = syncedItem.draft }
-                                )
                             }
                         }
                     }
@@ -306,44 +419,119 @@ fun DraftQueueScreen(
         }
     }
 
-    val activeDialogDraft = if (!adaptive.useListDetail) dialogDraft else null
+    // Phone 1-by-1 Review Dialog (supports Prev / Next stepper without closing)
+    val activeDialogIdx = if (!adaptive.useListDetail && dialogDraftKey != null) {
+        filteredDrafts.indexOfFirst { draftKey(it) == dialogDraftKey }
+    } else {
+        -1
+    }
+    val activeDialogDraft = filteredDrafts.getOrNull(activeDialogIdx)
     if (activeDialogDraft != null) {
-        DraftDetailDialog(
-            item = activeDialogDraft,
-            profile = businessProfile,
-            isAdminActionsVisible = true,
-            onDismiss = { dialogDraft = null },
-            onProcessAsPurchase = {
-                dialogDraft = null
-                onProcessAsPurchase(activeDialogDraft.draft)
+        AlertDialog(
+            onDismissRequest = { dialogDraftKey = null },
+            title = {
+                Column {
+                    Text(
+                        text = activeDialogDraft.draft.partyName,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${activeDialogDraft.draft.resolvedDraftKind().label} • ${activeDialogDraft.draft.commodityName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
             },
-            onProcessAsSale = {
-                dialogDraft = null
-                onProcessAsSale(activeDialogDraft.draft)
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ReviewStepperBar(
+                        currentIndex = activeDialogIdx,
+                        totalCount = filteredDrafts.size,
+                        onPrev = {
+                            val prev = filteredDrafts.getOrNull(activeDialogIdx - 1)
+                            if (prev != null) dialogDraftKey = draftKey(prev)
+                        },
+                        onNext = {
+                            val next = filteredDrafts.getOrNull(activeDialogIdx + 1)
+                            if (next != null) dialogDraftKey = draftKey(next)
+                        }
+                    )
+                    AdminReviewDetailContent(
+                        item = activeDialogDraft,
+                        profile = businessProfile,
+                        isApprovingEceran = isApprovingEceran,
+                        onApproveEceran = { approveEceranAndAdvance(activeDialogDraft.draft) },
+                        onEditEceranInForm = {
+                            dialogDraftKey = null
+                            onEditEceranInForm(activeDialogDraft.draft)
+                        },
+                        onProcessNota30Purchase = {
+                            dialogDraftKey = null
+                            onProcessNota30Purchase(activeDialogDraft.draft)
+                        },
+                        onProcessNota300Purchase = {
+                            dialogDraftKey = null
+                            onProcessNota300Purchase(activeDialogDraft.draft)
+                        },
+                        onProcessAsSale = {
+                            dialogDraftKey = null
+                            onProcessAsSale(activeDialogDraft.draft)
+                        },
+                        onPrintSlip = { pendingPrintDraft = activeDialogDraft.draft },
+                        onSharePng = { shareAdminReviewPng(context, activeDialogDraft.draft, businessProfile) },
+                        onDeleteDraft = {
+                            dialogDraftKey = null
+                            pendingDeleteDraft = activeDialogDraft.draft
+                        }
+                    )
+                }
             },
-            onPrintSlip = { pendingPrintDraft = activeDialogDraft.draft },
-            onSharePng = {
-                ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, activeDialogDraft.draft, businessProfile)
-            },
-            onShareText = {
-                ReceiptExporter.shareDraftTextToWhatsApp(context, activeDialogDraft.draft, businessProfile)
-            },
-            onDeleteDraft = {
-                dialogDraft = null
-                pendingDeleteDraft = activeDialogDraft.draft
+            confirmButton = {
+                TextButton(onClick = { dialogDraftKey = null }) {
+                    Text("Tutup")
+                }
             }
         )
     }
 
     val printDraft = pendingPrintDraft
     if (printDraft != null) {
+        val kind = printDraft.resolvedDraftKind()
+        val printTitle = when (kind) {
+            StaffDraftKind.ECERAN -> "Print Nota Eceran"
+            StaffDraftKind.NOTA_30 -> "Print Slip Timbang 30"
+            StaffDraftKind.NOTA_300 -> "Print Slip Timbang 300"
+        }
         PrintReceiptOptionsDialog(
-            title = "Print Slip Timbang 300",
+            title = printTitle,
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportDraftImageToSystem(context, printDraft, businessProfile)
+                if (kind == StaffDraftKind.ECERAN) {
+                    ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                        context = context,
+                        transaction = printDraft.toPreviewPurchaseTransaction(),
+                        profile = businessProfile
+                    )
+                } else {
+                    ThermalReceiptPrinter.exportDraftImageToSystem(context, printDraft, businessProfile)
+                }
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printDraftViaAndroidService(context, printDraft, businessProfile)
+                if (kind == StaffDraftKind.ECERAN) {
+                    ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                        context = context,
+                        transaction = printDraft.toPreviewPurchaseTransaction(),
+                        profile = businessProfile
+                    )
+                } else {
+                    ThermalReceiptPrinter.printDraftViaAndroidService(context, printDraft, businessProfile)
+                }
             },
             onDismiss = { pendingPrintDraft = null }
         )
@@ -353,10 +541,10 @@ fun DraftQueueScreen(
     if (deleteTarget != null) {
         AlertDialog(
             onDismissRequest = { pendingDeleteDraft = null },
-            title = { Text("Hapus Draf Timbangan?") },
+            title = { Text("Tolak & Hapus Input Karyawan?") },
             text = {
                 Text(
-                    "Draf timbangan untuk \"${deleteTarget.partyName}\" (${deleteTarget.commodityName}, ${Formatters.formatKg(deleteTarget.grossWeightKg)}) akan dihapus permanen dari antrean."
+                    "${deleteTarget.resolvedDraftKind().label} untuk \"${deleteTarget.partyName}\" (${deleteTarget.commodityName}, ${Formatters.formatKg(deleteTarget.grossWeightKg)}) akan dihapus permanen dari antrean review."
                 )
             },
             confirmButton = {
@@ -383,6 +571,22 @@ fun DraftQueueScreen(
     }
 }
 
+private fun shareAdminReviewPng(
+    context: android.content.Context,
+    draft: WeighingDraft,
+    profile: BusinessProfile
+) {
+    if (draft.resolvedDraftKind() == StaffDraftKind.ECERAN) {
+        ReceiptExporter.shareReceiptPngToWhatsApp(
+            context = context,
+            transaction = draft.toPreviewPurchaseTransaction(),
+            profile = profile
+        )
+    } else {
+        ReceiptExporter.shareDraftReceiptPngToWhatsApp(context, draft, profile)
+    }
+}
+
 fun draftKey(item: SyncedWeighingDraft): String =
     item.draft.id.ifBlank { "${item.draft.weighingDateMillis}_${item.draft.partyName}_${item.draft.grossWeightKg}" }
 
@@ -394,8 +598,19 @@ fun WeighingDraftCard(
     onPrintClick: () -> Unit
 ) {
     val draft = item.draft
+    val kind = draft.resolvedDraftKind()
+    val wasEdited = draft.wasEditedByStaff()
+    val kindColor = when (kind) {
+        StaffDraftKind.ECERAN -> MaterialTheme.colorScheme.tertiary
+        StaffDraftKind.NOTA_30 -> MaterialTheme.colorScheme.secondary
+        StaffDraftKind.NOTA_300 -> MaterialTheme.colorScheme.primary
+    }
     val syncColor = if (item.pendingSync) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val borderColor = when {
+        isSelected -> MaterialTheme.colorScheme.primary
+        wasEdited -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
     } else {
@@ -408,7 +623,7 @@ fun WeighingDraftCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
-            .border(if (isSelected) 2.dp else 1.dp, borderColor, MaterialTheme.shapes.large)
+            .border(if (isSelected || wasEdited) 1.8.dp else 1.dp, borderColor, MaterialTheme.shapes.large)
             .clickable(onClick = onClick)
             .testTag("weighing_draft_card")
     ) {
@@ -423,24 +638,54 @@ fun WeighingDraftCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = kindColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = kind.shortLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = kindColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (wasEdited) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.testTag("draft_edited_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = "Diedit Karyawan",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "DIEDIT",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = Formatters.formatDateTime(draft.weighingDateMillis),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
-                    ) {
-                        Text(
-                            text = "Draf 300",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
                 }
 
                 Row(
@@ -477,7 +722,7 @@ fun WeighingDraftCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Print,
-                            contentDescription = "Cetak Slip Timbangan",
+                            contentDescription = "Cetak",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
@@ -498,7 +743,11 @@ fun WeighingDraftCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${draft.commodityName} • ${draft.weights.size} kotak • ${draft.sackCount} krg",
+                        text = if (kind == StaffDraftKind.ECERAN) {
+                            "${draft.commodityName} • Netto ${Formatters.formatKg(draft.effectiveNetWeightKg())}"
+                        } else {
+                            "${draft.commodityName} • ${draft.weights.size} kotak • ${draft.sackCount} krg"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -514,16 +763,37 @@ fun WeighingDraftCard(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = Formatters.formatKg(draft.netAfterSackKg),
-                        style = TabularNumericStyle.copy(fontSize = 16.sp),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = if (draft.autoSackDeductionKg > 0.0) "Pasca Karung" else "Bruto",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (kind == StaffDraftKind.ECERAN) {
+                        Text(
+                            text = Formatters.formatRupiah(draft.totalPrice),
+                            style = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (draft.unpaidAmount > 0.5) {
+                                "Belum Lunas ${Formatters.formatRupiah(draft.unpaidAmount)}"
+                            } else {
+                                "Lunas"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = if (draft.unpaidAmount > 0.5) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    } else {
+                        Text(
+                            text = Formatters.formatKg(draft.netAfterSackKg),
+                            style = TabularNumericStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (draft.autoSackDeductionKg > 0.0) "Pasca Karung" else "Bruto",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -548,7 +818,13 @@ fun WeighingDraftCard(
                     style = TabularNumericStyle.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (draft.autoSackDeductionKg > 0.0) {
+                if (kind == StaffDraftKind.ECERAN) {
+                    Text(
+                        text = "@ ${Formatters.formatRupiah(draft.pricePerKg)}/kg",
+                        style = TabularNumericStyle.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (draft.autoSackDeductionKg > 0.0) {
                     Text(
                         text = "Pot. Karung: -${Formatters.formatKg(draft.autoSackDeductionKg)}",
                         style = TabularNumericStyle.copy(fontSize = 12.sp),
@@ -567,16 +843,79 @@ fun WeighingDraftCard(
 }
 
 @Composable
-fun DraftDetailPane(
+private fun ReviewStepperBar(
+    currentIndex: Int,
+    totalCount: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TextButton(
+                onClick = onPrev,
+                enabled = currentIndex > 0,
+                modifier = Modifier.testTag("review_prev_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Sebelumnya",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Sebelumnya", fontSize = 12.sp)
+            }
+            Text(
+                text = "Review ${currentIndex + 1} / $totalCount",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            TextButton(
+                onClick = onNext,
+                enabled = currentIndex < totalCount - 1,
+                modifier = Modifier.testTag("review_next_button")
+            ) {
+                Text("Berikutnya", fontSize = 12.sp)
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Berikutnya",
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminReviewDetailPane(
     item: SyncedWeighingDraft,
     profile: BusinessProfile,
-    isAdminActionsVisible: Boolean,
-    onProcessAsPurchase: () -> Unit = {},
-    onProcessAsSale: () -> Unit = {},
+    currentIndex: Int,
+    totalCount: Int,
+    isApprovingEceran: Boolean,
+    onPrevItem: () -> Unit,
+    onNextItem: () -> Unit,
+    onApproveEceran: () -> Unit,
+    onEditEceranInForm: () -> Unit,
+    onProcessNota30Purchase: () -> Unit,
+    onProcessNota300Purchase: () -> Unit,
+    onProcessAsSale: () -> Unit,
     onPrintSlip: () -> Unit,
     onSharePng: () -> Unit,
-    onShareText: () -> Unit,
-    onDeleteDraft: () -> Unit = {}
+    onDeleteDraft: () -> Unit
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -588,95 +927,67 @@ fun DraftDetailPane(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            DraftDetailContent(
-                item = item,
-                profile = profile,
-                isAdminActionsVisible = isAdminActionsVisible,
-                onProcessAsPurchase = onProcessAsPurchase,
-                onProcessAsSale = onProcessAsSale,
-                onPrintSlip = onPrintSlip,
-                onSharePng = onSharePng,
-                onShareText = onShareText,
-                onDeleteDraft = onDeleteDraft
+            ReviewStepperBar(
+                currentIndex = currentIndex,
+                totalCount = totalCount,
+                onPrev = onPrevItem,
+                onNext = onNextItem
             )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdminReviewDetailContent(
+                    item = item,
+                    profile = profile,
+                    isApprovingEceran = isApprovingEceran,
+                    onApproveEceran = onApproveEceran,
+                    onEditEceranInForm = onEditEceranInForm,
+                    onProcessNota30Purchase = onProcessNota30Purchase,
+                    onProcessNota300Purchase = onProcessNota300Purchase,
+                    onProcessAsSale = onProcessAsSale,
+                    onPrintSlip = onPrintSlip,
+                    onSharePng = onSharePng,
+                    onDeleteDraft = onDeleteDraft
+                )
+            }
         }
     }
 }
 
 @Composable
-fun DraftDetailDialog(
+private fun AdminReviewDetailContent(
     item: SyncedWeighingDraft,
     profile: BusinessProfile,
-    isAdminActionsVisible: Boolean,
-    onDismiss: () -> Unit,
-    onProcessAsPurchase: () -> Unit = {},
-    onProcessAsSale: () -> Unit = {},
-    onPrintSlip: () -> Unit,
-    onSharePng: () -> Unit,
-    onShareText: () -> Unit,
-    onDeleteDraft: () -> Unit = {}
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(
-                    text = item.draft.partyName,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = "${item.draft.commodityName} • ${Formatters.formatDateTime(item.draft.weighingDateMillis)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                DraftDetailContent(
-                    item = item,
-                    profile = profile,
-                    isAdminActionsVisible = isAdminActionsVisible,
-                    onProcessAsPurchase = onProcessAsPurchase,
-                    onProcessAsSale = onProcessAsSale,
-                    onPrintSlip = onPrintSlip,
-                    onSharePng = onSharePng,
-                    onShareText = onShareText,
-                    onDeleteDraft = onDeleteDraft
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Tutup")
-            }
-        }
-    )
-}
-
-@Composable
-private fun DraftDetailContent(
-    item: SyncedWeighingDraft,
-    profile: BusinessProfile,
-    isAdminActionsVisible: Boolean,
-    onProcessAsPurchase: () -> Unit,
+    isApprovingEceran: Boolean,
+    onApproveEceran: () -> Unit,
+    onEditEceranInForm: () -> Unit,
+    onProcessNota30Purchase: () -> Unit,
+    onProcessNota300Purchase: () -> Unit,
     onProcessAsSale: () -> Unit,
     onPrintSlip: () -> Unit,
     onSharePng: () -> Unit,
-    onShareText: () -> Unit,
     onDeleteDraft: () -> Unit
 ) {
     val draft = item.draft
+    val kind = draft.resolvedDraftKind()
+    val diffReport = remember(draft) { StaffEditAuditCalculator.computeDiff(draft) }
 
+    // ADMIN-ONLY SILENT EDIT COMPARISON CARD
+    if (diffReport.wasEdited) {
+        StaffEditDiffCard(
+            diffReport = diffReport,
+            draft = draft
+        )
+    }
+
+    // Header Info
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -687,9 +998,10 @@ private fun DraftDetailContent(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "${profile.businessName.ifBlank { "Nota Timbang" }} • SLIP TIMBANG 300 (DRAF)",
+                text = "${profile.businessName.ifBlank { "Nota Timbang" }} • ${kind.label.uppercase()}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.secondary
+                color = MaterialTheme.colorScheme.secondary,
+                fontWeight = FontWeight.Bold
             )
             Text(
                 text = "${draft.partyName} — ${draft.commodityName}",
@@ -717,128 +1029,255 @@ private fun DraftDetailContent(
         }
     }
 
-    // Weighing Summary
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+    // Metrics Summary
+    if (kind == StaffDraftKind.ECERAN) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
         ) {
-            DraftMetricLine("Jumlah Kotak", "${draft.weights.size} kotak")
-            DraftMetricLine("Jumlah Karung", "${draft.sackCount} karung")
-            DraftMetricLine("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
-            if (draft.autoSackDeductionKg > 0.0) {
-                val perSack = Formatters.formatWeightPlain(draft.sackTarePerSackKg)
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DraftMetricLine("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
+                if (draft.autoSackDeductionKg > 0.0) {
+                    DraftMetricLine(
+                        "Pot. Kemasan",
+                        "- ${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (draft.deductionKg > 0.0) {
+                    val dedLabel = if (draft.resolvedDeductionType() == DeductionType.PERCENT) {
+                        "Potongan (${Formatters.formatWeightPlain(draft.deductionValue)}%)"
+                    } else {
+                        "Potongan (Kg)"
+                    }
+                    DraftMetricLine(
+                        dedLabel,
+                        "- ${Formatters.formatKg(draft.deductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                DraftMetricLine("Berat Netto", Formatters.formatKg(draft.effectiveNetWeightKg()), bold = true)
+                DraftMetricLine("Harga / Kg", Formatters.formatRupiah(draft.pricePerKg))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 DraftMetricLine(
-                    "Pot. Karung ($perSack kg/krg)",
-                    "- ${Formatters.formatKg(draft.autoSackDeductionKg)}",
-                    valueColor = MaterialTheme.colorScheme.error
+                    label = "Total Harga",
+                    value = Formatters.formatRupiah(draft.totalPrice),
+                    bold = true,
+                    valueColor = MaterialTheme.colorScheme.primary
+                )
+                if (draft.settledAmount > 0.5) {
+                    DraftMetricLine("Potong Saldo", Formatters.formatRupiah(draft.settledAmount))
+                }
+                if (draft.cashPaid > 0.5) {
+                    DraftMetricLine("Kas Tunai", Formatters.formatRupiah(draft.cashPaid))
+                }
+                if (draft.bankPaid > 0.5) {
+                    DraftMetricLine("Kas Bank", Formatters.formatRupiah(draft.bankPaid))
+                }
+                if (draft.unpaidAmount > 0.5) {
+                    DraftMetricLine(
+                        "Sisa Belum Bayar",
+                        Formatters.formatRupiah(draft.unpaidAmount),
+                        bold = true,
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DraftMetricLine("Jumlah Kotak", "${draft.weights.size} kotak")
+                DraftMetricLine("Jumlah Karung", "${draft.sackCount} karung")
+                DraftMetricLine("Berat Bruto", Formatters.formatKg(draft.grossWeightKg), bold = true)
+                if (draft.autoSackDeductionKg > 0.0) {
+                    val perSack = Formatters.formatWeightPlain(draft.sackTarePerSackKg)
+                    DraftMetricLine(
+                        "Pot. Karung ($perSack kg/krg)",
+                        "- ${Formatters.formatKg(draft.autoSackDeductionKg)}",
+                        valueColor = MaterialTheme.colorScheme.error
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DraftMetricLine(
+                    label = if (draft.autoSackDeductionKg > 0.0) "Netto Pasca Karung" else "Total Timbangan",
+                    value = Formatters.formatKg(draft.netAfterSackKg),
+                    bold = true,
+                    valueColor = MaterialTheme.colorScheme.primary
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            DraftMetricLine(
-                label = if (draft.autoSackDeductionKg > 0.0) "Netto Pasca Karung" else "Total Timbangan",
-                value = Formatters.formatKg(draft.netAfterSackKg),
-                bold = true,
-                valueColor = MaterialTheme.colorScheme.primary
-            )
         }
-    }
 
-    // Weighing box grid preview (3 columns)
-    Text(
-        text = "RINCIAN KOTAK TIMBANGAN (${draft.weights.size})",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val entries = draft.weights.indices.map { i ->
-            val boxNo = draft.weightCellIndices.getOrElse(i) { (i + 1).toLong() }
-            "#${boxNo}: ${Formatters.formatWeightPlain(draft.weights[i])}"
-        }
-        entries.chunked(3).forEach { row ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                row.forEach { cellText ->
-                    Surface(
-                        shape = MaterialTheme.shapes.extraSmall,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = cellText,
-                            style = TabularNumericStyle.copy(fontSize = 11.sp),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            maxLines = 1
-                        )
+        Text(
+            text = "RINCIAN KOTAK TIMBANGAN (${draft.weights.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val entries = draft.weights.indices.map { i ->
+                val boxNo = draft.weightCellIndices.getOrElse(i) { (i + 1).toLong() }
+                "#${boxNo}: ${Formatters.formatWeightPlain(draft.weights[i])}"
+            }
+            entries.chunked(3).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    row.forEach { cellText ->
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = cellText,
+                                style = TabularNumericStyle.copy(fontSize = 11.sp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    repeat(3 - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-                repeat(3 - row.size) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-
-    if (isAdminActionsVisible) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text(
-            text = "PROSES DRAF MENJADI TRANSAKSI (ADMIN)",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Bold
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onProcessAsPurchase,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("draft_process_purchase_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Scale,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Ke Pembelian", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-            Button(
-                onClick = onProcessAsSale,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("draft_process_sale_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PointOfSale,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Ke Penjualan", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
     }
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-    // Weighing-only Print & WhatsApp Export (available to both Admin and Staff Read-Only)
+    // Admin Decision Actions per Draft Kind
+    Text(
+        text = "TINDAKAN REVIEW ADMIN",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold
+    )
+
+    when (kind) {
+        StaffDraftKind.ECERAN -> {
+            Button(
+                onClick = onApproveEceran,
+                enabled = !isApprovingEceran,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("review_approve_eceran_button")
+            ) {
+                if (isApprovingEceran) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Menyetujui...", fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Setujui ke Buku Besar", fontWeight = FontWeight.Bold)
+                }
+            }
+            OutlinedButton(
+                onClick = onEditEceranInForm,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("review_edit_eceran_form_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Ubah Dulu di Nota Eceran", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        StaffDraftKind.NOTA_30 -> {
+            Button(
+                onClick = onProcessNota30Purchase,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("draft_process_nota30_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Speed,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Proses ke Nota Beli 30", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        StaffDraftKind.NOTA_300 -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onProcessNota300Purchase,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("draft_process_purchase_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Scale,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ke Pembelian", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                Button(
+                    onClick = onProcessAsSale,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("draft_process_sale_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PointOfSale,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ke Penjualan", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
     Button(
         onClick = onPrintSlip,
         colors = ButtonDefaults.buttonColors(
@@ -856,65 +1295,238 @@ private fun DraftDetailContent(
             modifier = Modifier.size(18.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Text("Print Slip Timbang (RawBT / Sistem)", fontWeight = FontWeight.Bold)
+        Text(
+            text = if (kind == StaffDraftKind.ECERAN) {
+                "Print Nota Eceran (RawBT / Sistem)"
+            } else {
+                "Print Slip Timbang (RawBT / Sistem)"
+            },
+            fontWeight = FontWeight.Bold
+        )
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Button(
+        onClick = onSharePng,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = WhatsAppGreen,
+            contentColor = Color(0xFF042612)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("draft_detail_share_png_button")
     ) {
-        Button(
-            onClick = onSharePng,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = WhatsAppGreen,
-                contentColor = Color(0xFF042612)
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("draft_detail_share_png_button")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Image,
-                contentDescription = null,
-                modifier = Modifier.size(17.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("WA Gambar", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        }
-        OutlinedButton(
-            onClick = onShareText,
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("draft_detail_share_text_button")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Share,
-                contentDescription = null,
-                modifier = Modifier.size(17.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("WA Teks", fontSize = 13.sp)
-        }
+        Icon(
+            imageVector = Icons.Filled.Image,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (kind == StaffDraftKind.ECERAN) {
+                "Bagikan Gambar Nota ke WhatsApp"
+            } else {
+                "Bagikan Gambar Slip ke WhatsApp"
+            },
+            fontWeight = FontWeight.Bold
+        )
     }
 
-    if (isAdminActionsVisible) {
-        OutlinedButton(
-            onClick = onDeleteDraft,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+    OutlinedButton(
+        onClick = onDeleteDraft,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .testTag("draft_detail_delete_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.DeleteOutline,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Tolak & Hapus")
+    }
+}
+
+@Composable
+private fun StaffEditDiffCard(
+    diffReport: StaffEditDiffReport,
+    draft: WeighingDraft
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.52f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, MaterialTheme.colorScheme.error, MaterialTheme.shapes.medium)
+            .testTag("admin_staff_edit_diff_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.HistoryEdu,
+                    contentDescription = "Audit Edit Karyawan",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "PERUBAHAN OLEH KARYAWAN (ISIAN AWAL VS EDITAN)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    val editMeta = buildList {
+                        if (draft.editedAtMillis > 0L) add(Formatters.formatDateTime(draft.editedAtMillis))
+                        if (draft.editedByDeviceName.isNotBlank()) add(draft.editedByDeviceName)
+                    }.joinToString(" • ")
+                    if (editMeta.isNotEmpty()) {
+                        Text(
+                            text = "Diedit pada: $editMeta",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            if (!diffReport.hasAnyDifference) {
+                Text(
+                    text = "Karyawan menekan Edit dan menyimpan ulang nota ini, namun seluruh nilai akhirnya sama dengan isian awal.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            } else {
+                if (diffReport.fieldChanges.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        diffReport.fieldChanges.forEach { change ->
+                            StaffFieldChangeRow(change)
+                        }
+                    }
+                }
+
+                if (diffReport.cellChanges.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
+                    Text(
+                        text = "PERUBAHAN KOTAK TIMBANGAN (${diffReport.cellChanges.size} KOTAK)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        diffReport.cellChanges.forEach { cellChange ->
+                            StaffCellChangeRow(cellChange)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffFieldChangeRow(change: StaffFieldChange) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = change.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (!change.deltaText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = change.deltaText,
+                            style = TabularNumericStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Awal: ${change.beforeText}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "→",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = "Editan: ${change.afterText}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffCellChangeRow(change: StaffWeightCellChange) {
+    val beforeText = change.beforeWeightKg?.let { Formatters.formatKg(it) } ?: "(kosong)"
+    val afterText = change.afterWeightKg?.let { Formatters.formatKg(it) } ?: "(dihapus)"
+    val deltaKg = (change.afterWeightKg ?: 0.0) - (change.beforeWeightKg ?: 0.0)
+    val sign = if (deltaKg >= 0.0) "+" else "-"
+    val deltaText = "$sign${Formatters.formatKg(kotlin.math.abs(deltaKg))}"
+
+    Surface(
+        shape = MaterialTheme.shapes.extraSmall,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
-                .testTag("draft_detail_delete_button")
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Filled.DeleteOutline,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
+            Text(
+                text = "Kotak #${change.boxNumber}",
+                style = TabularNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Hapus Draf")
+            Text(
+                text = "$beforeText → $afterText ($deltaText)",
+                style = TabularNumericStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.error
+            )
         }
     }
 }

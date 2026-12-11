@@ -7,7 +7,34 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToLong
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.round
+
+enum class ThousandRoundingMode(
+    val shortLabel: String,
+    val description: String
+) {
+    NONE("Asli", "Tanpa pembulatan"),
+    DOWN("Bulat Bawah", "Bulatkan turun ke ribuan terdekat"),
+    UP("Bulat Atas", "Bulatkan naik ke ribuan terdekat")
+}
+
+enum class PaymentFlowSelection {
+    UNSELECTED,
+    FULL_CASH,
+    FULL_BANK,
+    NOT_FULLY_PAID
+}
+
+data class RoundingBreakdown(
+    val rawSubtotal: Double,
+    val roundingAdjustment: Double,
+    val finalTotal: Double
+) {
+    val hasRounding: Boolean
+        get() = abs(roundingAdjustment) >= 0.5
+}
 
 object CommodityRules {
     val defaultCommodityConfigs: List<CommodityConfig> = listOf(
@@ -73,8 +100,56 @@ object CommodityRules {
         return weights.sumOf { sacksForSingleWeight(it, thresholdKg) }
     }
 
+    fun applyThousandRounding(amount: Double, mode: ThousandRoundingMode): Double {
+        if (!amount.isFinite() || amount <= 0.0) return 0.0
+        val normalized = round(amount * 100.0) / 100.0
+        return when (mode) {
+            ThousandRoundingMode.NONE -> normalized
+            ThousandRoundingMode.DOWN -> floor(normalized / 1000.0) * 1000.0
+            ThousandRoundingMode.UP -> ceil(normalized / 1000.0) * 1000.0
+        }
+    }
+
+    /**
+     * Returns true when [amount] has sub-thousand digits (hundreds/tens/units/cents),
+     * e.g., 129,210 or 50,050, meaning thousand rounding may be helpful.
+     */
+    fun needsThousandRounding(amount: Double): Boolean {
+        if (!amount.isFinite() || amount <= 0.0) return false
+        val normalized = round(amount * 100.0) / 100.0
+        val remainder = normalized % 1000.0
+        return remainder >= 0.5 && (1000.0 - remainder) >= 0.5
+    }
+
+    fun resolveRoundingBreakdown(rawSubtotal: Double, finalTotal: Double): RoundingBreakdown {
+        val normalizedSub = if (rawSubtotal.isFinite() && rawSubtotal > 0.0) {
+            round(rawSubtotal * 100.0) / 100.0
+        } else {
+            0.0
+        }
+        val normalizedFinal = if (finalTotal.isFinite() && finalTotal > 0.0) {
+            round(finalTotal * 100.0) / 100.0
+        } else {
+            0.0
+        }
+        val diff = round((normalizedFinal - normalizedSub) * 100.0) / 100.0
+        return RoundingBreakdown(
+            rawSubtotal = normalizedSub,
+            roundingAdjustment = if (abs(diff) >= 0.5) diff else 0.0,
+            finalTotal = normalizedFinal
+        )
+    }
+
     fun parseDecimalInput(raw: String): Double {
-        val cleaned = raw.trim().replace(',', '.')
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0.0
+        // If input contains both ',' and '.', treat ',' as thousand separator and '.' as decimal
+        val cleaned = when {
+            trimmed.contains(',') && trimmed.contains('.') -> trimmed.replace(",", "")
+            // Multiple commas (e.g. 1,000,000) are thousand separators
+            trimmed.count { it == ',' } > 1 -> trimmed.replace(",", "")
+            else -> trimmed.replace(',', '.')
+        }
         if (cleaned.isEmpty() || cleaned == ".") return 0.0
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
@@ -95,6 +170,37 @@ object CommodityRules {
         }
         return sb.toString().take(maxLength)
     }
+
+    /**
+     * Sanitizes currency input where commas are visual thousand separators (stripped)
+     * and a single '.' introduces up to 2 decimal digits.
+     */
+    fun sanitizeCurrencyInput(raw: String, maxLength: Int = 15): String {
+        val sb = StringBuilder()
+        var hasDot = false
+        var decimalDigits = 0
+        for (ch in raw) {
+            when {
+                ch.isDigit() -> {
+                    if (hasDot) {
+                        if (decimalDigits < 2) {
+                            sb.append(ch)
+                            decimalDigits++
+                        }
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+                ch == '.' && !hasDot -> {
+                    if (sb.isEmpty()) sb.append('0')
+                    sb.append('.')
+                    hasDot = true
+                }
+                ch == ',' -> Unit // Ignore visual grouping commas
+            }
+        }
+        return sb.toString().take(maxLength)
+    }
 }
 
 object Formatters {
@@ -104,24 +210,27 @@ object Formatters {
         "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
     )
 
-    private val weightFormat = object : ThreadLocal<DecimalFormat>() {
-        override fun initialValue(): DecimalFormat {
-            val symbols = DecimalFormatSymbols(indonesianLocale).apply {
-                groupingSeparator = '.'
-                decimalSeparator = ','
-            }
-            return DecimalFormat("#,##0.##", symbols)
+    private val commaGroupingSymbols: DecimalFormatSymbols
+        get() = DecimalFormatSymbols(Locale.US).apply {
+            groupingSeparator = ','
+            decimalSeparator = '.'
         }
+
+    private val weightFormat = object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat =
+            DecimalFormat("#,##0.##", commaGroupingSymbols)
+    }
+
+    private val inputDecimalFormat = object : ThreadLocal<DecimalFormat>() {
+        override fun initialValue(): DecimalFormat =
+            DecimalFormat("0.##", commaGroupingSymbols).apply {
+                isGroupingUsed = false
+            }
     }
 
     private val rupiahFormat = object : ThreadLocal<DecimalFormat>() {
-        override fun initialValue(): DecimalFormat {
-            val symbols = DecimalFormatSymbols(indonesianLocale).apply {
-                groupingSeparator = '.'
-                decimalSeparator = ','
-            }
-            return DecimalFormat("#,##0", symbols)
-        }
+        override fun initialValue(): DecimalFormat =
+            DecimalFormat("#,##0.00", commaGroupingSymbols)
     }
 
     private val dateTimeFormat = object : ThreadLocal<SimpleDateFormat>() {
@@ -147,10 +256,38 @@ object Formatters {
 
     fun formatWeightPlain(value: Double): String = weightFormat.get()!!.format(value)
 
+    fun formatInputDecimal(value: Double): String {
+        if (!value.isFinite() || value <= 0.0) return ""
+        return inputDecimalFormat.get()!!.format(value)
+    }
+
+    fun formatCurrencyForInput(value: Double): String {
+        if (!value.isFinite() || value <= 0.0) return ""
+        val normalized = round(value * 100.0) / 100.0
+        val whole = normalized.toLong()
+        return if (abs(normalized - whole.toDouble()) < 0.005) {
+            whole.toString()
+        } else {
+            String.format(Locale.US, "%.2f", normalized)
+        }
+    }
+
     fun formatRupiah(value: Double): String {
-        val rounded = value.roundToLong()
-        val formatted = rupiahFormat.get()!!.format(abs(rounded))
-        return if (rounded < 0L) "-Rp $formatted" else "Rp $formatted"
+        val normalized = if (value.isFinite()) round(value * 100.0) / 100.0 else 0.0
+        if (abs(normalized) < 0.005) {
+            return "Rp 0.00"
+        }
+        val formatted = rupiahFormat.get()!!.format(abs(normalized))
+        return if (normalized < 0.0) "-Rp $formatted" else "Rp $formatted"
+    }
+
+    fun formatSignedRupiah(value: Double): String {
+        val normalized = if (value.isFinite()) round(value * 100.0) / 100.0 else 0.0
+        if (abs(normalized) < 0.005) {
+            return "Rp 0.00"
+        }
+        val formatted = rupiahFormat.get()!!.format(abs(normalized))
+        return if (normalized > 0.0) "+Rp $formatted" else "-Rp $formatted"
     }
 
     fun formatDateTime(epochMillis: Long): String =

@@ -58,12 +58,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.ContactType
 import com.example.data.model.SalesTransaction
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.UiState
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
+import com.example.domain.ReceiptDataBuilder
+import com.example.ui.components.AdminPinDeleteConfirmDialog
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.screens.riwayat.SaleDetailDialog
@@ -87,6 +90,8 @@ fun RiwayatScreen(
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+    val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
@@ -197,12 +202,13 @@ fun RiwayatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth)
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .weight(0.45f)
+                                        .weight(0.44f)
                                         .fillMaxHeight(),
                                     contentPadding = PaddingValues(bottom = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -224,26 +230,33 @@ fun RiwayatScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.55f)
+                                        .weight(0.56f)
                                         .fillMaxHeight()
                                 ) {
                                     if (activePurchase != null) {
+                                        val activeHistory = remember(activePurchase.transaction, debtEntries) {
+                                            ReceiptDataBuilder.buildPurchasePaymentHistory(activePurchase.transaction, debtEntries)
+                                        }
+                                        val activeBalance = remember(activePurchase.transaction.sellerName, partySummaries) {
+                                            ReceiptDataBuilder.resolvePartyNetBalance(
+                                                ContactType.SUPPLIER,
+                                                activePurchase.transaction.sellerName,
+                                                partySummaries
+                                            )
+                                        }
                                         TransactionDetailPane(
                                             item = activePurchase,
                                             profile = businessProfile,
+                                            paymentHistory = activeHistory,
+                                            partyNetBalance = activeBalance,
                                             onPrintNota = { pendingPrintPurchase = activePurchase },
                                             onSharePng = {
                                                 ReceiptExporter.shareReceiptPngToWhatsApp(
-                                                    context,
-                                                    activePurchase.transaction,
-                                                    businessProfile
-                                                )
-                                            },
-                                            onShareText = {
-                                                ReceiptExporter.shareTextToWhatsApp(
-                                                    context,
-                                                    activePurchase.transaction,
-                                                    businessProfile
+                                                    context = context,
+                                                    transaction = activePurchase.transaction,
+                                                    profile = businessProfile,
+                                                    paymentHistory = activeHistory,
+                                                    partyNetBalance = activeBalance
                                                 )
                                             },
                                             onDeleteClick = { pendingDeletePurchase = activePurchase.transaction },
@@ -310,12 +323,13 @@ fun RiwayatScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .widthIn(max = adaptive.maxContentWidth)
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .weight(0.45f)
+                                        .weight(0.44f)
                                         .fillMaxHeight(),
                                     contentPadding = PaddingValues(bottom = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -337,19 +351,31 @@ fun RiwayatScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.55f)
+                                        .weight(0.56f)
                                         .fillMaxHeight()
                                 ) {
                                     if (activeSale != null) {
+                                        val activeSaleHistory = remember(activeSale.sale, debtEntries) {
+                                            ReceiptDataBuilder.buildSalePaymentHistory(activeSale.sale, debtEntries)
+                                        }
+                                        val activeSaleBalance = remember(activeSale.sale.buyerName, partySummaries) {
+                                            ReceiptDataBuilder.resolvePartyNetBalance(
+                                                ContactType.BUYER,
+                                                activeSale.sale.buyerName,
+                                                partySummaries
+                                            )
+                                        }
                                         SaleDetailPane(
                                             item = activeSale,
+                                            paymentHistory = activeSaleHistory,
+                                            partyNetBalance = activeSaleBalance,
                                             onPrintNota = { pendingPrintSale = activeSale },
                                             onDeleteClick = { pendingDeleteSale = activeSale.sale }
                                         )
                                     } else {
                                         EmptyDetailPanePlaceholder(
                                             title = "Pilih Transaksi Penjualan",
-                                            subtitle = "Ketuk salah satu penjualan di sebelah kiri untuk melihat rincian FIFO dan cetak ulang."
+                                            subtitle = "Ketuk salah satu penjualan di sebelah kiri untuk melihat rincian modal dan cetak ulang."
                                         )
                                     }
                                 }
@@ -387,16 +413,31 @@ fun RiwayatScreen(
 
     val detailPurchase = if (!adaptive.useListDetail) dialogPurchase else null
     if (detailPurchase != null) {
+        val detailHistory = remember(detailPurchase.transaction, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(detailPurchase.transaction, debtEntries)
+        }
+        val detailBalance = remember(detailPurchase.transaction.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                detailPurchase.transaction.sellerName,
+                partySummaries
+            )
+        }
         TransactionDetailDialog(
             item = detailPurchase,
             profile = businessProfile,
+            paymentHistory = detailHistory,
+            partyNetBalance = detailBalance,
             onDismiss = { dialogPurchase = null },
             onPrintNota = { pendingPrintPurchase = detailPurchase },
             onSharePng = {
-                ReceiptExporter.shareReceiptPngToWhatsApp(context, detailPurchase.transaction, businessProfile)
-            },
-            onShareText = {
-                ReceiptExporter.shareTextToWhatsApp(context, detailPurchase.transaction, businessProfile)
+                ReceiptExporter.shareReceiptPngToWhatsApp(
+                    context = context,
+                    transaction = detailPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = detailHistory,
+                    partyNetBalance = detailBalance
+                )
             },
             onDeleteClick = {
                 dialogPurchase = null
@@ -407,8 +448,20 @@ fun RiwayatScreen(
 
     val detailSale = if (!adaptive.useListDetail) dialogSale else null
     if (detailSale != null) {
+        val saleHistory = remember(detailSale.sale, debtEntries) {
+            ReceiptDataBuilder.buildSalePaymentHistory(detailSale.sale, debtEntries)
+        }
+        val saleBalance = remember(detailSale.sale.buyerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.BUYER,
+                detailSale.sale.buyerName,
+                partySummaries
+            )
+        }
         SaleDetailDialog(
             item = detailSale,
+            paymentHistory = saleHistory,
+            partyNetBalance = saleBalance,
             onDismiss = { dialogSale = null },
             onPrintNota = { pendingPrintSale = detailSale },
             onDeleteClick = {
@@ -420,13 +473,35 @@ fun RiwayatScreen(
 
     val printPurchase = pendingPrintPurchase
     if (printPurchase != null) {
+        val printHistory = remember(printPurchase.transaction, debtEntries) {
+            ReceiptDataBuilder.buildPurchasePaymentHistory(printPurchase.transaction, debtEntries)
+        }
+        val printBalance = remember(printPurchase.transaction.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                printPurchase.transaction.sellerName,
+                partySummaries
+            )
+        }
         PrintReceiptOptionsDialog(
             title = "Print Ulang Nota Timbang",
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportPurchaseImageToSystem(context, printPurchase.transaction, businessProfile)
+                ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                    context = context,
+                    transaction = printPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = printHistory,
+                    partyNetBalance = printBalance
+                )
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printPurchaseViaAndroidService(context, printPurchase.transaction, businessProfile)
+                ThermalReceiptPrinter.printPurchaseViaAndroidService(
+                    context = context,
+                    transaction = printPurchase.transaction,
+                    profile = businessProfile,
+                    paymentHistory = printHistory,
+                    partyNetBalance = printBalance
+                )
             },
             onDismiss = { pendingPrintPurchase = null }
         )
@@ -434,13 +509,35 @@ fun RiwayatScreen(
 
     val printSale = pendingPrintSale
     if (printSale != null) {
+        val printSaleHistory = remember(printSale.sale, debtEntries) {
+            ReceiptDataBuilder.buildSalePaymentHistory(printSale.sale, debtEntries)
+        }
+        val printSaleBalance = remember(printSale.sale.buyerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.BUYER,
+                printSale.sale.buyerName,
+                partySummaries
+            )
+        }
         PrintReceiptOptionsDialog(
             title = "Print Ulang Nota Penjualan",
             onExportToRawBtApp = {
-                ThermalReceiptPrinter.exportSaleImageToSystem(context, printSale.sale, businessProfile)
+                ThermalReceiptPrinter.exportSaleImageToSystem(
+                    context = context,
+                    sale = printSale.sale,
+                    profile = businessProfile,
+                    paymentHistory = printSaleHistory,
+                    partyNetBalance = printSaleBalance
+                )
             },
             onPrintViaSystemService = {
-                ThermalReceiptPrinter.printSaleViaAndroidService(context, printSale.sale, businessProfile)
+                ThermalReceiptPrinter.printSaleViaAndroidService(
+                    context = context,
+                    sale = printSale.sale,
+                    profile = businessProfile,
+                    paymentHistory = printSaleHistory,
+                    partyNetBalance = printSaleBalance
+                )
             },
             onDismiss = { pendingPrintSale = null }
         )
@@ -448,62 +545,28 @@ fun RiwayatScreen(
 
     val toDeletePurchase = pendingDeletePurchase
     if (toDeletePurchase != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDeletePurchase = null },
-            title = { Text("Hapus Pembelian Permanen?") },
-            text = {
-                Text(
-                    "Nota milik ${toDeletePurchase.sellerName} (${toDeletePurchase.commodityName}, ${Formatters.formatRupiah(toDeletePurchase.totalPrice)}) akan dihapus permanen dari perangkat dan cloud."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        appViewModel.deleteTransaction(toDeletePurchase.id)
-                        pendingDeletePurchase = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_tx_button")
-                ) {
-                    Text("Hapus Permanen")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeletePurchase = null }) { Text("Batal") }
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Pembelian Permanen?",
+            itemDescription = "Nota milik ${toDeletePurchase.sellerName} (${toDeletePurchase.commodityName}, ${Formatters.formatRupiah(toDeletePurchase.totalPrice)}) akan dihapus permanen dari perangkat dan cloud.",
+            onDismiss = { pendingDeletePurchase = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteTransaction(toDeletePurchase.id)
+                pendingDeletePurchase = null
             }
         )
     }
 
     val toDeleteSale = pendingDeleteSale
     if (toDeleteSale != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDeleteSale = null },
-            title = { Text("Hapus Penjualan Permanen?") },
-            text = {
-                Text(
-                    "Penjualan ke ${toDeleteSale.buyerName} (${toDeleteSale.commodityName}, ${Formatters.formatRupiah(toDeleteSale.totalRevenue)}) akan dihapus permanen."
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        appViewModel.deleteSale(toDeleteSale.id)
-                        pendingDeleteSale = null
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_sale_button")
-                ) {
-                    Text("Hapus Permanen")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteSale = null }) { Text("Batal") }
+        AdminPinDeleteConfirmDialog(
+            appViewModel = appViewModel,
+            itemTitle = "Hapus Penjualan Permanen?",
+            itemDescription = "Penjualan ke ${toDeleteSale.buyerName} (${toDeleteSale.commodityName}, ${Formatters.formatRupiah(toDeleteSale.totalRevenue)}) akan dihapus permanen.",
+            onDismiss = { pendingDeleteSale = null },
+            onDeleteAuthorized = {
+                appViewModel.deleteSale(toDeleteSale.id)
+                pendingDeleteSale = null
             }
         )
     }
@@ -654,18 +717,39 @@ private fun TransactionHistoryCard(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
                         text = Formatters.formatRupiah(tx.totalPrice),
                         style = TabularNumericStyle.copy(fontSize = 16.sp),
                         color = MaterialTheme.colorScheme.primary
                     )
                     if (tx.unpaidAmount > 0.5) {
-                        Text(
-                            text = "Hutang ${Formatters.formatRupiah(tx.unpaidAmount)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                text = "Utang −${Formatters.formatRupiah(tx.unpaidAmount)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (tx.settledAmount > 0.5) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = "Lunas (Pelunasan)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -794,7 +878,10 @@ private fun SaleHistoryCard(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
                         text = Formatters.formatRupiah(sale.totalRevenue),
                         style = TabularNumericStyle.copy(fontSize = 15.sp),
@@ -809,6 +896,31 @@ private fun SaleHistoryCard(
                             MaterialTheme.colorScheme.error
                         }
                     )
+                    if (sale.unpaidAmount > 0.5) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "Piutang +${Formatters.formatRupiah(sale.unpaidAmount)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (sale.settledAmount > 0.5) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = "Lunas (Pelunasan)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -828,7 +940,7 @@ private fun SaleHistoryCard(
                     }
                 )
                 Text(
-                    text = "Modal FIFO: ${Formatters.formatRupiah(sale.fifoCostTotal)}",
+                    text = "Modal Pokok: ${Formatters.formatRupiah(sale.fifoCostTotal)}",
                     style = TabularNumericStyle.copy(fontSize = 12.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
