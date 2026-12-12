@@ -17,13 +17,19 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          python3 -c '
+          python3 << 'EOF'
           import os, subprocess, json, urllib.request
 
           logs = subprocess.check_output(["git", "log", "-n", "5", "--pretty=format:- %s"]).decode("utf-8")
-          prompt = f"Ubah daftar commit teknis berikut menjadi catatan rilis (Release Notes) Google Play Store dalam bahasa Indonesia yang ramah pengguna, maksimal 450 karakter, dan bungkus dalam tag <id>...</id>:\n{logs}"
+          prompt = (
+              "Ubah daftar commit teknis berikut menjadi catatan rilis (Release Notes) "
+              "Google Play Store dalam bahasa Indonesia yang ramah pengguna, "
+              "maksimal 450 karakter, dan bungkus dalam tag <id>...</id>:\n" + logs
+          )
 
-          url = f"https://googleapis.com{os.environ[\"GEMINI_API_KEY\"]}"
+          api_key = os.environ["GEMINI_API_KEY"]
+          url = f"https://googleapis.com{api_key}"
+
           data = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
           req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
 
@@ -36,4 +42,4 @@ jobs:
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("### Changelog Play Console\n```xml\n" + changelog + "\n```\n")
-          '
+          EOF
