@@ -1,0 +1,34 @@
+name: Auto Generate Play Console Changelog
+
+on:
+  push:
+    branches: [ main ] # Berjalan otomatis setiap push ke branch main
+
+jobs:
+  generate-changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10 # Mengambil 10 riwayat commit terakhir
+
+      - name: Get recent commits
+        id: commits
+        run: |
+          LOGS=$(git log -n 5 --pretty=format:"- %s")
+          echo "LOGS<<EOF" >> $GITHUB_ENV
+          echo "$LOGS" >> $GITHUB_ENV
+          echo "EOF" >> $GITHUB_ENV
+
+      - name: Generate Changelog via Gemini API
+        run: |
+          PROMPT="Ubah daftar commit teknis berikut menjadi catatan rilis (Release Notes) Google Play Store dalam bahasa Indonesia yang ramah pengguna, maksimal 450 karakter, dan bungkus dalam tag <id>...</id>: $LOGS"
+          
+          RESPONSE=$(curl -s -X POST "https://googleapis.com{{ secrets.GEMINI_API_KEY }}" \
+          -H 'Content-Type: application/json' \
+          -d "{\"contents\": [{\"parts\":[{\"text\": \"$PROMPT\"}]}]}")
+          
+          CHANGELOG=$(echo $RESPONSE | jq -r '.candidates[0].content.parts[0].text')
+          echo "=== HASIL CHANGELOG PLAY CONSOLE ==="
+          echo "$CHANGELOG"
