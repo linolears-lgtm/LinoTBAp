@@ -2,7 +2,7 @@ name: Auto Generate Play Console Changelog
 
 on:
   push:
-    branches: [ main ] # Berjalan otomatis setiap push ke branch main
+    branches: [ main ]
 
 jobs:
   generate-changelog:
@@ -11,24 +11,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 10 # Mengambil 10 riwayat commit terakhir
-
-      - name: Get recent commits
-        id: commits
-        run: |
-          LOGS=$(git log -n 5 --pretty=format:"- %s")
-          echo "LOGS<<EOF" >> $GITHUB_ENV
-          echo "$LOGS" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
+          fetch-depth: 10
 
       - name: Generate Changelog via Gemini API
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          PROMPT="Ubah daftar commit teknis berikut menjadi catatan rilis (Release Notes) Google Play Store dalam bahasa Indonesia yang ramah pengguna, maksimal 450 karakter, dan bungkus dalam tag <id>...</id>: $LOGS"
-          
-          RESPONSE=$(curl -s -X POST "https://googleapis.com{{ secrets.GEMINI_API_KEY }}" \
-          -H 'Content-Type: application/json' \
-          -d "{\"contents\": [{\"parts\":[{\"text\": \"$PROMPT\"}]}]}")
-          
-          CHANGELOG=$(echo $RESPONSE | jq -r '.candidates[0].content.parts[0].text')
-          echo "=== HASIL CHANGELOG PLAY CONSOLE ==="
-          echo "$CHANGELOG"
+          python3 -c '
+          import os, subprocess, json, urllib.request
+
+          logs = subprocess.check_output(["git", "log", "-n", "5", "--pretty=format:- %s"]).decode("utf-8")
+          prompt = f"Ubah daftar commit teknis berikut menjadi catatan rilis (Release Notes) Google Play Store dalam bahasa Indonesia yang ramah pengguna, maksimal 450 karakter, dan bungkus dalam tag <id>...</id>:\n{logs}"
+
+          url = f"https://googleapis.com{os.environ[\"GEMINI_API_KEY\"]}"
+          data = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+          req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+
+          with urllib.request.urlopen(req) as res:
+              result = json.loads(res.read().decode("utf-8"))
+              changelog = result["candidates"][0]["content"]["parts"][0]["text"]
+
+          print("=== HASIL CHANGELOG PLAY CONSOLE ===")
+          print(changelog)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("### Changelog Play Console\n```xml\n" + changelog + "\n```\n")
+          '
