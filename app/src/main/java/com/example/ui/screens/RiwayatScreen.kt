@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +84,10 @@ import com.example.viewmodel.AppViewModel
 @Composable
 fun RiwayatScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    initialTab: Int = 0,
+    initialDeleteTargetId: String? = null,
+    onConsumeInitialDeleteTarget: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
@@ -93,7 +97,7 @@ fun RiwayatScreen(
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
     var dialogPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingDeletePurchase by remember { mutableStateOf<WeighingTransaction?>(null) }
@@ -111,6 +115,26 @@ fun RiwayatScreen(
     }
     val purchaseCount = purchases.size
     val saleCount = sales.size
+
+    LaunchedEffect(initialDeleteTargetId, purchases, sales) {
+        val targetId = initialDeleteTargetId?.trim().orEmpty()
+        if (targetId.isEmpty()) return@LaunchedEffect
+        val matchedPurchase = purchases.firstOrNull { it.transaction.id == targetId }
+        if (matchedPurchase != null) {
+            selectedTab = 0
+            selectedPurchaseKey = purchaseKey(matchedPurchase)
+            pendingDeletePurchase = matchedPurchase.transaction
+            onConsumeInitialDeleteTarget()
+            return@LaunchedEffect
+        }
+        val matchedSale = sales.firstOrNull { it.sale.id == targetId }
+        if (matchedSale != null) {
+            selectedTab = 1
+            selectedSaleKey = saleKey(matchedSale)
+            pendingDeleteSale = matchedSale.sale
+            onConsumeInitialDeleteTarget()
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,

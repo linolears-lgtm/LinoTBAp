@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +59,7 @@ import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
 import androidx.compose.ui.text.input.ImeAction
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.KeyboardAwareFormDialog
@@ -79,6 +81,7 @@ private data class CustomerFinanceRow(
 @Composable
 fun LedgerFinanceTab(
     summary: FinancialSummary,
+    accountSnapshot: MultiAccountFinancialSnapshot = MultiAccountFinancialSnapshot(),
     purchases: List<WeighingTransaction>,
     sales: List<SalesTransaction>,
     cashJournals: List<CashJournalEntry> = emptyList(),
@@ -89,7 +92,7 @@ fun LedgerFinanceTab(
 ) {
     var showInitialBalanceDialog by remember { mutableStateOf(false) }
     var showJournalDialog by remember { mutableStateOf(false) }
-    var journalInitialType by remember { mutableStateOf(CashJournalType.BANK_TO_CASH) }
+    var journalInitialType by remember { mutableStateOf(CashJournalType.ACCOUNT_TRANSFER) }
 
     val sellerRows = remember(purchases) {
         purchases
@@ -208,7 +211,74 @@ fun LedgerFinanceTab(
                         )
                     }
 
-                    // Jurnal Kas & Pindah Saldo Action Strip
+                    if (accountSnapshot.allAccountSummaries.size > 2 || accountSnapshot.staffEceranAccounts.isNotEmpty()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = "RINCIAN SALDO PER AKUN (${accountSnapshot.allAccountSummaries.size})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                accountSnapshot.allAccountSummaries.forEach { accSummary ->
+                                    val acc = accSummary.account
+                                    val targetMethod = if (acc.resolvedType() == com.example.data.model.FinancialAccountType.BANK) {
+                                        PaymentMethod.BANK
+                                    } else {
+                                        PaymentMethod.CASH
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(MaterialTheme.shapes.extraSmall)
+                                            .clickable { onOpenCashMutation(targetMethod) }
+                                            .padding(vertical = 3.dp, horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = acc.displayTitle() + if (acc.defaultQuickPay) " ★" else "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val subtitle = acc.displaySubtitle()
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = Formatters.formatRupiah(accSummary.currentBalance),
+                                            style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                            color = if (accSummary.currentBalance < 0.0) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Jurnal Kas, Pindah Saldo & Catat Pemasukan Action Strip
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -242,16 +312,16 @@ fun LedgerFinanceTab(
                                     )
                                     Column {
                                         Text(
-                                            text = "Jurnal Kas & Pindah Saldo",
+                                            text = "Pindah Saldo & Jurnal Kas",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
                                             text = if (cashJournals.isEmpty()) {
-                                                "Klik kartu kas di atas untuk riwayat mutasi"
+                                                "Ketuk kartu kas di atas untuk kelola akun & mutasi"
                                             } else {
-                                                "${cashJournals.size} jurnal tercatat • Klik kartu kas untuk mutasi"
+                                                "${cashJournals.size} jurnal tercatat • Ketuk kartu kas untuk mutasi"
                                             },
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -262,7 +332,7 @@ fun LedgerFinanceTab(
                                 }
                                 Button(
                                     onClick = {
-                                        journalInitialType = CashJournalType.BANK_TO_CASH
+                                        journalInitialType = CashJournalType.ACCOUNT_TRANSFER
                                         showJournalDialog = true
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -271,12 +341,12 @@ fun LedgerFinanceTab(
                                         .testTag("finance_add_journal_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Add,
+                                        imageVector = Icons.Filled.SwapHoriz,
                                         contentDescription = null,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Jurnal Kas", fontSize = 12.sp)
+                                    Text("Pindah Saldo", fontSize = 12.sp)
                                 }
                             }
 
@@ -286,29 +356,41 @@ fun LedgerFinanceTab(
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        journalInitialType = CashJournalType.BANK_TO_CASH
+                                        journalInitialType = CashJournalType.INCOME_OTHER
                                         showJournalDialog = true
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(38.dp)
-                                        .testTag("finance_quick_bank_to_cash")
+                                        .testTag("finance_quick_income_other")
                                 ) {
-                                    Text("Bank → Tunai", fontSize = 11.sp, maxLines = 1)
+                                    Icon(
+                                        imageVector = Icons.Filled.Savings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Catat Pemasukan", fontSize = 11.sp, maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        journalInitialType = CashJournalType.CASH_TO_BANK
+                                        journalInitialType = CashJournalType.CAPITAL_IN
                                         showJournalDialog = true
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(38.dp)
-                                        .testTag("finance_quick_cash_to_bank")
+                                        .testTag("finance_quick_capital_topup")
                                 ) {
-                                    Text("Tunai → Bank", fontSize = 11.sp, maxLines = 1)
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Tambah Modal", fontSize = 11.sp, maxLines = 1)
                                 }
                             }
                         }
@@ -382,6 +464,55 @@ fun LedgerFinanceTab(
                                 modifier = Modifier.testTag("finance_open_expenses_button")
                             ) {
                                 Text("Buka Buku", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (summary.totalOtherIncome > 0.5) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Savings,
+                                        contentDescription = "Pemasukan Lain",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Total Pemasukan Lain (Bunga/Bonus/dll)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = Formatters.formatRupiah(summary.totalOtherIncome),
+                                            style = TabularNumericStyle.copy(fontSize = 14.sp),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        journalInitialType = CashJournalType.INCOME_OTHER
+                                        showJournalDialog = true
+                                    }
+                                ) {
+                                    Text("+ Catat", fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -514,6 +645,7 @@ fun LedgerFinanceTab(
             initialAccount = PaymentMethod.CASH,
             currentCashBalance = summary.currentCashBalance,
             currentBankBalance = summary.currentBankBalance,
+            accountSnapshot = accountSnapshot,
             onDismiss = { showJournalDialog = false },
             onSave = { entry ->
                 onSaveCashJournal(entry)

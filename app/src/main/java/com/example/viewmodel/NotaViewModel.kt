@@ -4,14 +4,24 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.CommodityConfig
+import com.example.data.model.CustomerContact
 import com.example.data.model.DeductionType
+import com.example.data.model.FinancialAccount
+import com.example.data.model.FinancialAccountType
+import com.example.data.model.PaymentAllocation
 import com.example.data.model.WeighingDraft
+import com.example.data.model.WeighingRecord
 import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
+import com.example.domain.AccountBalanceCalculator
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
+import com.example.domain.PaymentAllocationDraft
+import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
 import com.example.domain.ThousandRoundingMode
+import com.example.domain.TransferDetailFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +32,13 @@ import kotlin.math.abs
 data class VoiceWriteOutcome(
     val writtenValue: String,
     val writtenCellIndex: Int,
+    val isAllFull: Boolean,
+    val gridCapacity: Int
+)
+
+data class MultiVoiceWriteOutcome(
+    val writtenValues: List<String>,
+    val lastWrittenCellIndex: Int,
     val isAllFull: Boolean,
     val gridCapacity: Int
 )
@@ -37,8 +54,56 @@ data class WeighingBlockSnapshot(
 )
 
 @Immutable
+data class EceranExtraLine(
+    val id: String,
+    val commodityName: String,
+    val weightInput: String = "",
+    val packagingInput: String = "",
+    val deductionType: DeductionType = DeductionType.PERCENT,
+    val deductionInput: String = "",
+    val pricePerKgInput: String = "",
+    val priceManuallyEdited: Boolean = false
+) {
+    val grossKg: Double
+        get() = CommodityRules.parseDecimalInput(weightInput).coerceAtLeast(0.0)
+
+    val packagingKg: Double
+        get() = if (grossKg <= 0.0) {
+            0.0
+        } else {
+            CommodityRules.parseDecimalInput(packagingInput).coerceIn(0.0, grossKg)
+        }
+
+    val afterPackagingKg: Double
+        get() = (grossKg - packagingKg).coerceAtLeast(0.0)
+
+    val deductionValue: Double
+        get() = CommodityRules.parseDecimalInput(deductionInput).coerceAtLeast(0.0)
+
+    val deductionKg: Double
+        get() = if (afterPackagingKg <= 0.0) {
+            0.0
+        } else {
+            when (deductionType) {
+                DeductionType.PERCENT -> (afterPackagingKg * (deductionValue / 100.0)).coerceIn(0.0, afterPackagingKg)
+                DeductionType.KG -> deductionValue.coerceIn(0.0, afterPackagingKg)
+            }
+        }
+
+    val netKg: Double
+        get() = (afterPackagingKg - deductionKg).coerceAtLeast(0.0)
+
+    val pricePerKg: Double
+        get() = CommodityRules.parseDecimalInput(pricePerKgInput).coerceAtLeast(0.0)
+
+    val rawSubtotal: Double
+        get() = netKg * pricePerKg
+}
+
+@Immutable
 data class NotaUiState(
     val gridCapacity: Int = CAPACITY_300,
+    val isCashNonMember: Boolean = false,
     val transactionDateMillis: Long = System.currentTimeMillis(),
     val sellerName: String = "",
     val commodityName: String = "Cengkeh",
@@ -52,10 +117,21 @@ data class NotaUiState(
     val deductionType: DeductionType = DeductionType.PERCENT,
     val deductionInput: String = "",
     val pricePerKgInput: String = "",
+    val priceManuallyEdited: Boolean = false,
+    val eceranExtraLines: List<EceranExtraLine> = emptyList(),
     val roundingMode: ThousandRoundingMode = ThousandRoundingMode.NONE,
     val balanceOffsetInput: String = "",
     val cashPaidInput: String = "",
     val bankPaidInput: String = "",
+    val selectedCashAccountId: String = "",
+    val selectedCashAccountName: String = "",
+    val selectedBankAccountId: String = "",
+    val selectedBankAccountName: String = "",
+    val selectedBankAccount: FinancialAccount? = null,
+    val counterpartyBankName: String = "",
+    val counterpartyAccountNumber: String = "",
+    val counterpartyAccountHolder: String = "",
+    val paymentDrafts: List<PaymentAllocationDraft> = emptyList(),
     val paymentSelection: PaymentFlowSelection = PaymentFlowSelection.UNSELECTED,
     val highlightPaymentSelection: Boolean = false,
     val highlightPriceInput: Boolean = false,
@@ -64,15 +140,21 @@ data class NotaUiState(
     val isSystemSpeaking: Boolean = false,
     val activeVoiceIndex: Int? = null,
     val voiceStatusText: String = "Mode Siap",
+    val voiceRmsLevel: Float = 0f,
+    val voiceTranscript: String = "",
     val pendingFocusCellIndex: Int? = null,
     val activeSourceDraftId: String? = null,
     val activeSourceDraftInfo: String? = null,
+    val activeSourceDraftCreatorDeviceId: String = "",
+    val activeSourceDraftCreatorDeviceName: String = "",
     val editingStaffDraft: WeighingDraft? = null,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val savedTransaction: WeighingTransaction? = null,
+    val savedMultiTransactions: List<WeighingTransaction> = emptyList(),
     val savedDraft: WeighingDraft? = null,
     val savedDraftWasEdit: Boolean = false,
+    val savedWeighingRecord: WeighingRecord? = null,
     // Pre-computed aggregates (eliminates O(300 x 10) reparsing per keystroke on Main Thread)
     val filledCount: Int = 0,
     val grossWeightKg: Double = 0.0,
@@ -96,6 +178,26 @@ data class NotaUiState(
     val unpaidAmount: Double = 0.0,
     val overpaidAmount: Double = 0.0
 ) {
+    val isMultiItemEceran: Boolean
+        get() = isRetailSingleMode && eceranExtraLines.isNotEmpty()
+
+    val totalEceranItemCount: Int
+        get() = if (isRetailSingleMode) 1 + eceranExtraLines.size else 1
+
+    val combinedNetWeightKg: Double
+        get() = if (isRetailSingleMode) netWeightKg + eceranExtraLines.sumOf { it.netKg } else netWeightKg
+    val bankTransferDetail: String
+        get() = if (bankPaid > 0.5 || paymentSelection == PaymentFlowSelection.FULL_BANK) {
+            TransferDetailFormatter.buildPurchaseTransferDetail(
+                warehouseBank = selectedBankAccount,
+                customerBankName = counterpartyBankName,
+                customerAccountNumber = counterpartyAccountNumber,
+                customerAccountHolder = counterpartyAccountHolder
+            )
+        } else {
+            ""
+        }
+
     val isRetailSingleMode: Boolean
         get() = gridCapacity == CAPACITY_ECERAN
 
@@ -280,24 +382,41 @@ class NotaViewModel(
         }
         val netKg = (afterSack - dedKg).coerceAtLeast(0.0)
         val price = CommodityRules.parseDecimalInput(pricePerKgInput)
-        val rawSubtotal = netKg * price
+        val extraSubtotal = if (isRetailSingleMode && eceranExtraLines.isNotEmpty()) {
+            eceranExtraLines.sumOf { it.rawSubtotal }
+        } else {
+            0.0
+        }
+        val rawSubtotal = (netKg * price) + extraSubtotal
         val total = CommodityRules.applyThousandRounding(rawSubtotal, roundingMode)
         val roundingAdj = total - rawSubtotal
         val rawOffset = CommodityRules.parseDecimalInput(balanceOffsetInput).coerceAtLeast(0.0)
         val offset = if (total > 0.0) rawOffset.coerceAtMost(total) else rawOffset
         val remAfterOffset = (total - offset).coerceAtLeast(0.0)
-        val effectiveCashInput = if (paymentSelection == PaymentFlowSelection.FULL_CASH) {
-            Formatters.formatCurrencyForInput(remAfterOffset)
+        val effectiveCashInput: String
+        val effectiveBankInput: String
+        val cash: Double
+        val bank: Double
+        if (paymentDrafts.isNotEmpty()) {
+            val summary = PaymentAllocationHelper.summarize(paymentDrafts, remAfterOffset)
+            cash = summary.cashTotal
+            bank = summary.bankTotal
+            effectiveCashInput = if (cash > 0.5) Formatters.formatCurrencyForInput(cash) else ""
+            effectiveBankInput = if (bank > 0.5) Formatters.formatCurrencyForInput(bank) else ""
         } else {
-            cashPaidInput
+            effectiveCashInput = if (paymentSelection == PaymentFlowSelection.FULL_CASH) {
+                Formatters.formatCurrencyForInput(remAfterOffset)
+            } else {
+                cashPaidInput
+            }
+            effectiveBankInput = if (paymentSelection == PaymentFlowSelection.FULL_BANK) {
+                Formatters.formatCurrencyForInput(remAfterOffset)
+            } else {
+                bankPaidInput
+            }
+            cash = CommodityRules.parseDecimalInput(effectiveCashInput)
+            bank = CommodityRules.parseDecimalInput(effectiveBankInput)
         }
-        val effectiveBankInput = if (paymentSelection == PaymentFlowSelection.FULL_BANK) {
-            Formatters.formatCurrencyForInput(remAfterOffset)
-        } else {
-            bankPaidInput
-        }
-        val cash = CommodityRules.parseDecimalInput(effectiveCashInput)
-        val bank = CommodityRules.parseDecimalInput(effectiveBankInput)
         val paid = cash + bank
         val covered = paid + offset
         val unpaid = (total - covered).coerceAtLeast(0.0)
@@ -441,6 +560,39 @@ class NotaViewModel(
         _uiState.update { it.copy(transactionDateMillis = millis) }
     }
 
+    fun setCashNonMemberMode(enabled: Boolean) {
+        _uiState.update { state ->
+            if (enabled) {
+                state.copy(
+                    isCashNonMember = true,
+                    sellerName = CASH_NON_MEMBER_LABEL,
+                    balanceOffsetInput = "",
+                    priceManuallyEdited = false,
+                    paymentSelection = PaymentFlowSelection.FULL_CASH,
+                    paymentDrafts = emptyList(),
+                    bankPaidInput = "",
+                    highlightPaymentSelection = false,
+                    errorMessage = null
+                ).recomputeFinancials()
+            } else {
+                val clearedSeller = if (state.sellerName.trim().equals(CASH_NON_MEMBER_LABEL, ignoreCase = true)) {
+                    ""
+                } else {
+                    state.sellerName
+                }
+                state.copy(
+                    isCashNonMember = false,
+                    sellerName = clearedSeller,
+                    priceManuallyEdited = false,
+                    paymentSelection = PaymentFlowSelection.UNSELECTED,
+                    cashPaidInput = "",
+                    bankPaidInput = "",
+                    errorMessage = null
+                ).recomputeFinancials()
+            }
+        }
+    }
+
     fun updateSellerName(name: String) {
         _uiState.update { state ->
             val trimmedNew = name.take(100)
@@ -448,15 +600,176 @@ class NotaViewModel(
             state.copy(
                 sellerName = trimmedNew,
                 balanceOffsetInput = if (changedParty) "" else state.balanceOffsetInput,
+                priceManuallyEdited = if (changedParty) false else state.priceManuallyEdited,
                 errorMessage = null
             ).recomputeFinancials()
         }
     }
 
     fun updateCommodityName(name: String) {
-        _uiState.update {
-            it.copy(commodityName = name.take(80), errorMessage = null)
-                .recomputeCommodityRulesOnly()
+        _uiState.update { state ->
+            val next = name.take(80)
+            val changed = !next.trim().equals(state.commodityName.trim(), ignoreCase = true)
+            state.copy(
+                commodityName = next,
+                priceManuallyEdited = if (changed) false else state.priceManuallyEdited,
+                errorMessage = null
+            ).recomputeCommodityRulesOnly()
+        }
+    }
+
+    fun applyDefaultPriceIfNotManuallyEdited(pricePerKg: Double?) {
+        val suggested = pricePerKg?.takeIf { it > 0.5 } ?: return
+        _uiState.update { state ->
+            if (state.priceManuallyEdited || state.editingStaffDraft != null) return@update state
+            val formatted = Formatters.formatCurrencyForInput(suggested)
+            if (state.pricePerKgInput == formatted) return@update state
+            state.copy(
+                pricePerKgInput = formatted,
+                highlightPriceInput = false
+            ).recomputeFinancials()
+        }
+    }
+
+    fun applyReminderPrice(pricePerKg: Double) {
+        if (pricePerKg <= 0.5) return
+        _uiState.update { state ->
+            state.copy(
+                pricePerKgInput = Formatters.formatCurrencyForInput(pricePerKg),
+                priceManuallyEdited = true,
+                highlightPriceInput = false,
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun prefillForCustomerShortcut(sellerName: String) {
+        val cleanName = sellerName.trim().take(100)
+        resetForm()
+        _uiState.update { state ->
+            state.copy(
+                isCashNonMember = false,
+                sellerName = cleanName,
+                priceManuallyEdited = false,
+                paymentSelection = PaymentFlowSelection.UNSELECTED,
+                cashPaidInput = "",
+                bankPaidInput = "",
+                balanceOffsetInput = "",
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun addEceranExtraLine(defaultCommodity: String, defaultPricePerKg: Double?) {
+        _uiState.update { state ->
+            if (!state.isRetailSingleMode) return@update state
+            val nextCommodity = defaultCommodity.trim().ifBlank { state.commodityName.ifBlank { "Cengkeh" } }
+            val nextPrice = defaultPricePerKg?.takeIf { it > 0.5 }
+                ?.let { Formatters.formatCurrencyForInput(it) }
+                ?: ""
+            val newLine = EceranExtraLine(
+                id = "ec_${System.nanoTime()}",
+                commodityName = nextCommodity,
+                pricePerKgInput = nextPrice,
+                priceManuallyEdited = false
+            )
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines + newLine,
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun removeEceranExtraLine(lineId: String) {
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.filterNot { it.id == lineId },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLineCommodity(lineId: String, commodity: String, defaultPricePerKg: Double?) {
+        _uiState.update { state ->
+            val updated = state.eceranExtraLines.map { line ->
+                if (line.id != lineId) line
+                else {
+                    val clean = commodity.take(80)
+                    val changed = !clean.trim().equals(line.commodityName.trim(), ignoreCase = true)
+                    val autoPrice = if (changed && defaultPricePerKg != null && defaultPricePerKg > 0.5) {
+                        Formatters.formatCurrencyForInput(defaultPricePerKg)
+                    } else if (changed) {
+                        ""
+                    } else {
+                        line.pricePerKgInput
+                    }
+                    line.copy(
+                        commodityName = clean,
+                        pricePerKgInput = autoPrice,
+                        priceManuallyEdited = if (changed) false else line.priceManuallyEdited
+                    )
+                }
+            }
+            state.copy(eceranExtraLines = updated, errorMessage = null).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLineWeight(lineId: String, raw: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(raw)
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.map { if (it.id == lineId) it.copy(weightInput = sanitized) else it },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLinePackaging(lineId: String, raw: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(raw)
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.map { if (it.id == lineId) it.copy(packagingInput = sanitized) else it },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLineDeductionType(lineId: String, type: DeductionType) {
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.map { if (it.id == lineId) it.copy(deductionType = type) else it },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLineDeduction(lineId: String, raw: String) {
+        val sanitized = CommodityRules.sanitizeDecimalString(raw)
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.map { if (it.id == lineId) it.copy(deductionInput = sanitized) else it },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun updateEceranExtraLinePrice(lineId: String, raw: String) {
+        val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
+        _uiState.update { state ->
+            state.copy(
+                eceranExtraLines = state.eceranExtraLines.map {
+                    if (it.id == lineId) it.copy(pricePerKgInput = sanitized, priceManuallyEdited = true) else it
+                },
+                errorMessage = null
+            ).recomputeFinancials()
+        }
+    }
+
+    fun dismissSavedMultiDialog(resetAfter: Boolean) {
+        if (resetAfter) {
+            resetForm()
+        } else {
+            _uiState.update { it.copy(savedMultiTransactions = emptyList()) }
         }
     }
 
@@ -584,8 +897,95 @@ class NotaViewModel(
             summaryExpanded = isEceranDraft,
             activeSourceDraftId = if (isStaffEditMode) null else draft.id.ifBlank { null },
             activeSourceDraftInfo = infoLabel,
+            activeSourceDraftCreatorDeviceId = if (isStaffEditMode) "" else draft.createdByDeviceId,
+            activeSourceDraftCreatorDeviceName = if (isStaffEditMode) "" else draft.createdByDeviceName,
+            selectedBankAccountId = prev.selectedBankAccountId,
+            selectedBankAccountName = prev.selectedBankAccountName,
+            selectedBankAccount = prev.selectedBankAccount,
             editingStaffDraft = if (isStaffEditMode) draft else null
         ).recomputeAll()
+    }
+
+    fun syncDefaultAccounts(snapshot: MultiAccountFinancialSnapshot) {
+        _uiState.update { state ->
+            val allCashChoices = snapshot.cashAccounts + snapshot.staffEceranAccounts
+            val preferredStaffWallet = if (
+                state.isRetailSingleMode &&
+                (state.activeSourceDraftCreatorDeviceId.isNotBlank() || state.activeSourceDraftCreatorDeviceName.isNotBlank())
+            ) {
+                AccountBalanceCalculator.findStaffEceranAccount(
+                    accounts = snapshot.allAccountSummaries,
+                    staffIdOrDeviceId = state.activeSourceDraftCreatorDeviceId,
+                    staffName = state.activeSourceDraftCreatorDeviceName
+                )?.account
+            } else {
+                null
+            }
+
+            val existingCash = allCashChoices.firstOrNull { it.account.id == state.selectedCashAccountId }?.account
+            val resolvedCash = existingCash
+                ?: preferredStaffWallet
+                ?: snapshot.defaultCashAccount?.account
+                ?: snapshot.cashAccounts.firstOrNull()?.account
+
+            val existingBank = snapshot.bankAccounts.firstOrNull { it.account.id == state.selectedBankAccountId }?.account
+            val resolvedBank = existingBank
+                ?: snapshot.defaultBankAccount?.account
+                ?: snapshot.bankAccounts.firstOrNull()?.account
+
+            state.copy(
+                selectedCashAccountId = resolvedCash?.id.orEmpty(),
+                selectedCashAccountName = resolvedCash?.name.orEmpty(),
+                selectedBankAccountId = resolvedBank?.id.orEmpty(),
+                selectedBankAccountName = resolvedBank?.name.orEmpty(),
+                selectedBankAccount = resolvedBank
+            )
+        }
+    }
+
+    fun selectCashAccount(account: FinancialAccount) {
+        _uiState.update {
+            it.copy(
+                selectedCashAccountId = account.id,
+                selectedCashAccountName = account.name
+            )
+        }
+    }
+
+    fun selectBankAccount(account: FinancialAccount) {
+        _uiState.update {
+            it.copy(
+                selectedBankAccountId = account.id,
+                selectedBankAccountName = account.name,
+                selectedBankAccount = account
+            )
+        }
+    }
+
+    fun prefillCounterpartyBank(contact: CustomerContact?, fallbackName: String) {
+        _uiState.update { state ->
+            val holder = contact?.bankAccountHolder?.ifBlank { fallbackName.trim() }
+                ?: fallbackName.trim()
+            state.copy(
+                counterpartyBankName = contact?.bankName.orEmpty(),
+                counterpartyAccountNumber = contact?.bankAccountNumber.orEmpty(),
+                counterpartyAccountHolder = holder
+            )
+        }
+    }
+
+    fun updateCounterpartyBank(
+        bankName: String,
+        accountNumber: String,
+        accountHolder: String
+    ) {
+        _uiState.update {
+            it.copy(
+                counterpartyBankName = bankName.take(80),
+                counterpartyAccountNumber = accountNumber.take(60),
+                counterpartyAccountHolder = accountHolder.take(100)
+            )
+        }
     }
 
     fun updateCell(cellIndex: Int, rawValue: String) {
@@ -676,6 +1076,7 @@ class NotaViewModel(
         _uiState.update {
             it.copy(
                 pricePerKgInput = sanitized,
+                priceManuallyEdited = true,
                 highlightPriceInput = false,
                 errorMessage = null
             ).recomputeFinancials()
@@ -761,6 +1162,7 @@ class NotaViewModel(
         val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
         _uiState.update { state ->
             val provisional = state.copy(
+                paymentDrafts = emptyList(),
                 cashPaidInput = sanitized,
                 paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
                     PaymentFlowSelection.NOT_FULLY_PAID
@@ -787,6 +1189,7 @@ class NotaViewModel(
         val sanitized = CommodityRules.sanitizeCurrencyInput(rawValue, maxLength = 15)
         _uiState.update { state ->
             val provisional = state.copy(
+                paymentDrafts = emptyList(),
                 bankPaidInput = sanitized,
                 paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
                     PaymentFlowSelection.NOT_FULLY_PAID
@@ -813,6 +1216,7 @@ class NotaViewModel(
         _uiState.update { state ->
             state.copy(
                 paymentSelection = PaymentFlowSelection.FULL_CASH,
+                paymentDrafts = emptyList(),
                 cashPaidInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 bankPaidInput = "",
                 highlightPaymentSelection = false,
@@ -825,6 +1229,7 @@ class NotaViewModel(
         _uiState.update { state ->
             state.copy(
                 paymentSelection = PaymentFlowSelection.FULL_BANK,
+                paymentDrafts = emptyList(),
                 cashPaidInput = "",
                 bankPaidInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 highlightPaymentSelection = false,
@@ -838,6 +1243,7 @@ class NotaViewModel(
             val clearFullPaid = state.unpaidAmount <= 0.5 && state.totalPaid > 0.5
             state.copy(
                 paymentSelection = PaymentFlowSelection.NOT_FULLY_PAID,
+                paymentDrafts = if (clearFullPaid) emptyList() else state.paymentDrafts,
                 cashPaidInput = if (clearFullPaid) "" else state.cashPaidInput,
                 bankPaidInput = if (clearFullPaid) "" else state.bankPaidInput,
                 highlightPaymentSelection = false,
@@ -847,6 +1253,117 @@ class NotaViewModel(
     }
 
     fun clearPayments() = selectNotFullyPaid()
+
+    private fun NotaUiState.ensureDraftRows(allAccounts: List<FinancialAccount>): List<PaymentAllocationDraft> {
+        if (paymentDrafts.isNotEmpty()) return paymentDrafts
+        val list = mutableListOf<PaymentAllocationDraft>()
+        val cashAcc = allAccounts.firstOrNull { it.id == selectedCashAccountId }
+            ?: allAccounts.firstOrNull { !it.archived && it.resolvedType() == FinancialAccountType.CASH }
+        val bankAcc = allAccounts.firstOrNull { it.id == selectedBankAccountId }
+            ?: allAccounts.firstOrNull { !it.archived && it.resolvedType() == FinancialAccountType.BANK }
+        if (cashPaid > 0.5) {
+            list.add(PaymentAllocationHelper.buildSingleRow(cashAcc, FinancialAccountType.CASH, cashPaid, "nota_pay_1"))
+        }
+        if (bankPaid > 0.5) {
+            list.add(PaymentAllocationHelper.buildSingleRow(bankAcc, FinancialAccountType.BANK, bankPaid, "nota_pay_${list.size + 1}"))
+        }
+        if (list.isEmpty()) {
+            val defaultAcc = if (paymentSelection == PaymentFlowSelection.FULL_BANK) bankAcc else cashAcc
+            val defaultType = if (paymentSelection == PaymentFlowSelection.FULL_BANK) FinancialAccountType.BANK else FinancialAccountType.CASH
+            list.add(PaymentAllocationHelper.buildSingleRow(defaultAcc, defaultType, 0.0, "nota_pay_1"))
+        }
+        return list
+    }
+
+    private fun applyDraftsUpdate(
+        state: NotaUiState,
+        newDrafts: List<PaymentAllocationDraft>,
+        allAccounts: List<FinancialAccount>
+    ): NotaUiState {
+        val summary = PaymentAllocationHelper.summarize(newDrafts, state.remainingAfterOffset)
+        val firstBankAcc = allAccounts.firstOrNull { it.id == summary.primaryBankAccountId } ?: state.selectedBankAccount
+        val nextSelection = when {
+            summary.totalPaid > 0.5 && summary.remainingUnpaid <= 0.5 && summary.bankTotal <= 0.5 && newDrafts.size == 1 ->
+                PaymentFlowSelection.FULL_CASH
+            summary.totalPaid > 0.5 && summary.remainingUnpaid <= 0.5 && summary.cashTotal <= 0.5 && newDrafts.size == 1 ->
+                PaymentFlowSelection.FULL_BANK
+            else -> PaymentFlowSelection.NOT_FULLY_PAID
+        }
+        return state.copy(
+            paymentDrafts = newDrafts,
+            paymentSelection = nextSelection,
+            selectedCashAccountId = summary.primaryCashAccountId.ifBlank { state.selectedCashAccountId },
+            selectedCashAccountName = summary.primaryCashAccountName.ifBlank { state.selectedCashAccountName },
+            selectedBankAccountId = summary.primaryBankAccountId.ifBlank { state.selectedBankAccountId },
+            selectedBankAccountName = summary.primaryBankAccountName.ifBlank { state.selectedBankAccountName },
+            selectedBankAccount = firstBankAcc,
+            highlightPaymentSelection = false,
+            errorMessage = null
+        ).recomputeFinancials()
+    }
+
+    fun addPaymentMethodRow(allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            val summary = PaymentAllocationHelper.summarize(base, state.remainingAfterOffset)
+            val nextAcc = PaymentAllocationHelper.pickNextAccount(allAccounts, base)
+            val rowId = "nota_pay_${System.nanoTime()}"
+            base.add(
+                PaymentAllocationHelper.buildSingleRow(
+                    account = nextAcc,
+                    fallbackType = nextAcc?.resolvedType() ?: FinancialAccountType.BANK,
+                    amount = summary.remainingUnpaid,
+                    rowId = rowId
+                )
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun updatePaymentRowAccount(index: Int, account: FinancialAccount, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            base[index] = base[index].copy(
+                accountId = account.id,
+                accountName = account.name,
+                accountType = account.resolvedType()
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun updatePaymentRowAmount(index: Int, digits: String, allAccounts: List<FinancialAccount>) {
+        val sanitized = CommodityRules.sanitizeCurrencyInput(digits, maxLength = 15)
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            base[index] = base[index].copy(amountText = sanitized)
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun fillPaymentRowRemaining(index: Int, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            val otherSum = base.filterIndexed { i, _ -> i != index }.sumOf { it.amount }
+            val rem = (state.remainingAfterOffset - otherSum).coerceAtLeast(0.0)
+            base[index] = base[index].copy(
+                amountText = if (rem > 0.5) Formatters.formatCurrencyForInput(rem) else ""
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun removePaymentRow(index: Int, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (base.size <= 1 || index !in base.indices) return@update state
+            base.removeAt(index)
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
 
     fun toggleSummaryExpanded() {
         _uiState.update { it.copy(summaryExpanded = !it.summaryExpanded) }
@@ -897,17 +1414,32 @@ class NotaViewModel(
                 isVoiceActive = false,
                 isSystemSpeaking = false,
                 activeVoiceIndex = null,
-                voiceStatusText = statusText
+                voiceStatusText = statusText,
+                voiceRmsLevel = 0f,
+                voiceTranscript = ""
             )
         }
     }
 
     fun setSystemSpeaking(speaking: Boolean) {
-        _uiState.update { it.copy(isSystemSpeaking = speaking) }
+        _uiState.update {
+            it.copy(
+                isSystemSpeaking = speaking,
+                voiceRmsLevel = if (speaking) 0f else it.voiceRmsLevel
+            )
+        }
     }
 
     fun setVoiceStatus(message: String) {
         _uiState.update { it.copy(voiceStatusText = message) }
+    }
+
+    fun setVoiceRmsLevel(level: Float) {
+        _uiState.update { it.copy(voiceRmsLevel = level.coerceIn(0f, 1f)) }
+    }
+
+    fun setVoiceTranscript(transcript: String) {
+        _uiState.update { it.copy(voiceTranscript = transcript.take(90)) }
     }
 
     fun recordVoiceNumber(rawNumber: String): VoiceWriteOutcome? {
@@ -985,6 +1517,75 @@ class NotaViewModel(
         return true
     }
 
+    fun recordVoiceNumbers(rawNumbers: List<String>): MultiVoiceWriteOutcome? {
+        val cleanedList = rawNumbers.mapNotNull { raw ->
+            val sanitized = CommodityRules.sanitizeDecimalString(raw)
+            if (sanitized.isNotBlank() && CommodityRules.parseDecimalInput(sanitized) > 0.0) sanitized else null
+        }
+        if (cleanedList.isEmpty()) return null
+
+        val state = _uiState.value
+        var targetIndex = state.activeVoiceIndex ?: state.cells.indexOfFirst { it.isBlank() }
+        if (targetIndex !in 0 until state.gridCapacity) {
+            _uiState.update {
+                it.copy(
+                    isVoiceActive = false,
+                    activeVoiceIndex = null,
+                    voiceStatusText = "Selesai (${state.gridCapacity} Penuh)"
+                )
+            }
+            return null
+        }
+
+        val written = mutableListOf<String>()
+        var lastWritten = targetIndex
+        var updatedState = state
+        for (value in cleanedList) {
+            if (targetIndex !in 0 until updatedState.gridCapacity) break
+            val blockIdx = targetIndex / updatedState.cellsPerBlock
+            val nextVisibleBlocks = if (!updatedState.isCompactThirtyMode && blockIdx >= updatedState.visibleBlocks) {
+                (blockIdx + 3).coerceAtMost(updatedState.totalBlocks)
+            } else {
+                updatedState.visibleBlocks
+            }
+            updatedState = updatedState.applySingleCellChange(
+                cellIndex = targetIndex,
+                sanitizedValue = value,
+                nextVisibleBlocks = nextVisibleBlocks,
+                nextActiveVoiceIndex = targetIndex,
+                nextVoiceStatusText = "Tertulis: ${written.plus(value).joinToString(", ")}"
+            )
+            written.add(value)
+            lastWritten = targetIndex
+            targetIndex++
+        }
+
+        if (written.isEmpty()) return null
+        val isAllFull = lastWritten >= updatedState.gridCapacity - 1
+        _uiState.value = updatedState
+        return MultiVoiceWriteOutcome(
+            writtenValues = written,
+            lastWrittenCellIndex = lastWritten,
+            isAllFull = isAllFull,
+            gridCapacity = updatedState.gridCapacity
+        )
+    }
+
+    fun clearAllVoiceCells() {
+        _uiState.update { state ->
+            val emptyCells = List(state.gridCapacity) { "" }
+            val emptyWeights = List(state.gridCapacity) { 0.0 }
+            state.copy(
+                cells = emptyCells,
+                parsedWeights = emptyWeights,
+                blocks = NotaUiState.buildAllBlocks(state.gridCapacity, emptyCells, emptyWeights),
+                activeVoiceIndex = if (state.isVoiceActive) 0 else null,
+                voiceStatusText = "Semua kotak dikosongkan",
+                errorMessage = null
+            ).recomputeAll()
+        }
+    }
+
     fun undoVoiceEntry() {
         _uiState.update { state ->
             val currentIdx = state.activeVoiceIndex ?: return@update state
@@ -1019,10 +1620,103 @@ class NotaViewModel(
         }
     }
 
+    fun dismissSavedWeighingRecordDialog(resetAfter: Boolean) {
+        if (resetAfter) {
+            resetForm()
+        } else {
+            _uiState.update { it.copy(savedWeighingRecord = null) }
+        }
+    }
+
+    fun saveAsNonLedgerWeighingRecord(
+        moistureDeductionKg: Double,
+        dirtDeductionKg: Double,
+        extraNote: String,
+        sourceDeviceName: String,
+        onSave: suspend (WeighingRecord, String?) -> Result<WeighingRecord>
+    ) {
+        val current = _uiState.value
+        val party = current.sellerName.trim()
+        val commodity = current.commodityName.trim()
+
+        if (party.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Nama penyetor / pihak wajib diisi.") }
+            return
+        }
+        if (commodity.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Jenis barang wajib diisi.") }
+            return
+        }
+
+        val nonZeroWeights = mutableListOf<Double>()
+        val nonZeroIndices = mutableListOf<Long>()
+        current.parsedWeights.forEachIndexed { idx, value ->
+            if (value > 0.0) {
+                nonZeroWeights.add(value)
+                nonZeroIndices.add((idx + 1).toLong())
+            }
+        }
+        if (nonZeroWeights.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Isi minimal satu kotak timbangan lebih dari 0 kg.") }
+            return
+        }
+
+        val safeMoisture = moistureDeductionKg.coerceAtLeast(0.0)
+        val safeDirt = dirtDeductionKg.coerceAtLeast(0.0)
+        val netKg = (current.weightAfterSackKg - safeMoisture - safeDirt).coerceAtLeast(0.0)
+        val mergedNote = listOf(current.noteInput.trim(), extraNote.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
+        val record = WeighingRecord(
+            recordDateMillis = current.transactionDateMillis,
+            gridCapacity = current.gridCapacity.toLong(),
+            partyName = party,
+            commodityName = commodity,
+            weights = nonZeroWeights,
+            weightCellIndices = nonZeroIndices,
+            grossWeightKg = current.grossWeightKg,
+            sackCount = current.sackCount.toLong(),
+            sackTarePerSackKg = current.sackTarePerSackKg,
+            autoSackDeductionKg = current.autoSackDeductionKg,
+            moistureDeductionKg = safeMoisture,
+            dirtDeductionKg = safeDirt,
+            netWeightKg = netKg,
+            note = mergedNote,
+            sourceDeviceName = sourceDeviceName.ifBlank { "Admin" }
+        )
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val result = onSave(record, current.activeSourceDraftId)
+            result.onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        activeSourceDraftId = null,
+                        activeSourceDraftInfo = null,
+                        savedWeighingRecord = saved
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = err.localizedMessage ?: "Gagal menyimpan riwayat timbang."
+                    )
+                }
+            }
+        }
+    }
+
     fun resetForm() {
         val prev = _uiState.value
+        val keepCashNonMember = prev.isRetailSingleMode && prev.isCashNonMember
         _uiState.value = NotaUiState(
             gridCapacity = prev.gridCapacity,
+            isCashNonMember = keepCashNonMember,
+            sellerName = if (keepCashNonMember) CASH_NON_MEMBER_LABEL else "",
+            paymentSelection = if (keepCashNonMember) PaymentFlowSelection.FULL_CASH else PaymentFlowSelection.UNSELECTED,
             transactionDateMillis = System.currentTimeMillis(),
             commodityName = prev.commodityName.ifBlank { prev.commodityConfigs.firstOrNull()?.name ?: "Cengkeh" },
             commodityConfigs = prev.commodityConfigs,
@@ -1032,8 +1726,17 @@ class NotaViewModel(
             blocks = NotaUiState.buildInitialBlocks(prev.gridCapacity),
             visibleBlocks = initialVisibleBlocks,
             manualPackagingInput = "",
+            selectedCashAccountId = prev.selectedCashAccountId,
+            selectedCashAccountName = prev.selectedCashAccountName,
+            selectedBankAccountId = prev.selectedBankAccountId,
+            selectedBankAccountName = prev.selectedBankAccountName,
+            selectedBankAccount = prev.selectedBankAccount,
             summaryExpanded = prev.isRetailSingleMode
         ).recomputeCommodityRulesOnly()
+    }
+
+    companion object {
+        const val CASH_NON_MEMBER_LABEL = "Umum / Cash Eceran"
     }
 
     fun buildSaleDraft(): WeighingSaleDraft? {
@@ -1359,6 +2062,25 @@ class NotaViewModel(
             return
         }
 
+        if (current.isMultiItemEceran) {
+            saveMultiEceranTransactionsInternal(current, seller, onSave)
+            return
+        }
+
+        val resolvedAllocations: List<PaymentAllocation> = if (current.paymentDrafts.isNotEmpty()) {
+            current.paymentDrafts.filter { it.amount > 0.5 }.map { row ->
+                PaymentAllocation(
+                    accountId = row.accountId,
+                    accountName = row.accountName,
+                    accountType = row.accountType.name,
+                    amount = row.amount,
+                    bankTransferDetail = if (row.isBank) current.bankTransferDetail else ""
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         val tx = WeighingTransaction(
             transactionDateMillis = current.transactionDateMillis,
             sellerName = seller,
@@ -1378,6 +2100,12 @@ class NotaViewModel(
             totalPrice = current.totalPrice,
             cashPaid = current.cashPaid,
             bankPaid = current.bankPaid,
+            cashAccountId = if (current.cashPaid > 0.0) current.selectedCashAccountId else "",
+            cashAccountName = if (current.cashPaid > 0.0) current.selectedCashAccountName else "",
+            bankAccountId = if (current.bankPaid > 0.0) current.selectedBankAccountId else "",
+            bankAccountName = if (current.bankPaid > 0.0) current.selectedBankAccountName else "",
+            bankTransferDetail = if (current.bankPaid > 0.0) current.bankTransferDetail else "",
+            paymentAllocations = resolvedAllocations,
             unpaidAmount = current.unpaidAmount,
             settledAmount = current.balanceOffset
         )
@@ -1392,7 +2120,9 @@ class NotaViewModel(
                         isSaving = false,
                         savedTransaction = saved,
                         activeSourceDraftId = null,
-                        activeSourceDraftInfo = null
+                        activeSourceDraftInfo = null,
+                        activeSourceDraftCreatorDeviceId = "",
+                        activeSourceDraftCreatorDeviceName = ""
                     )
                 }
             }.onFailure { err ->
@@ -1404,5 +2134,248 @@ class NotaViewModel(
                 }
             }
         }
+    }
+
+    private fun saveMultiEceranTransactionsInternal(
+        current: NotaUiState,
+        seller: String,
+        onSave: suspend (WeighingTransaction, String?) -> Result<WeighingTransaction>
+    ) {
+        data class EceranItemBuild(
+            val commodity: String,
+            val grossKg: Double,
+            val packagingKg: Double,
+            val deductionType: DeductionType,
+            val deductionValue: Double,
+            val deductionKg: Double,
+            val netKg: Double,
+            val pricePerKg: Double,
+            val itemTotal: Double
+        )
+
+        val primaryWeight = current.parsedWeights.firstOrNull { it > 0.0 } ?: 0.0
+        val primarySubtotal = current.netWeightKg * current.pricePerKg
+        val builds = mutableListOf<EceranItemBuild>()
+
+        if (current.commodityName.trim().isEmpty() || primaryWeight <= 0.0 || current.netWeightKg <= 0.0 || current.pricePerKg <= 0.0) {
+            _uiState.update {
+                it.copy(errorMessage = "Lengkapi item #1 (barang, berat > 0, dan harga/kg) terlebih dahulu.")
+            }
+            return
+        }
+        builds.add(
+            EceranItemBuild(
+                commodity = current.commodityName.trim(),
+                grossKg = current.grossWeightKg,
+                packagingKg = current.autoSackDeductionKg,
+                deductionType = current.deductionType,
+                deductionValue = current.deductionValue,
+                deductionKg = current.deductionKg,
+                netKg = current.netWeightKg,
+                pricePerKg = current.pricePerKg,
+                itemTotal = primarySubtotal
+            )
+        )
+
+        current.eceranExtraLines.forEachIndexed { idx, line ->
+            val itemNo = idx + 2
+            if (line.commodityName.trim().isEmpty()) {
+                _uiState.update { it.copy(errorMessage = "Item #$itemNo: jenis barang wajib diisi.") }
+                return
+            }
+            if (line.grossKg <= 0.0 || line.netKg <= 0.0) {
+                _uiState.update { it.copy(errorMessage = "Item #$itemNo: berat & netto harus lebih dari 0 kg.") }
+                return
+            }
+            if (line.pricePerKg <= 0.0) {
+                _uiState.update { it.copy(errorMessage = "Item #$itemNo: harga/kg wajib diisi.") }
+                return
+            }
+            builds.add(
+                EceranItemBuild(
+                    commodity = line.commodityName.trim(),
+                    grossKg = line.grossKg,
+                    packagingKg = line.packagingKg,
+                    deductionType = line.deductionType,
+                    deductionValue = line.deductionValue,
+                    deductionKg = line.deductionKg,
+                    netKg = line.netKg,
+                    pricePerKg = line.pricePerKg,
+                    itemTotal = line.rawSubtotal
+                )
+            )
+        }
+
+        // Apply any overall rounding delta to the last item so sum of item totals == current.totalPrice
+        val sumRaw = builds.sumOf { it.itemTotal }
+        val roundingDiff = current.totalPrice - sumRaw
+        if (abs(roundingDiff) >= 0.5 && builds.isNotEmpty()) {
+            val lastIdx = builds.lastIndex
+            builds[lastIdx] = builds[lastIdx].copy(
+                itemTotal = (builds[lastIdx].itemTotal + roundingDiff).coerceAtLeast(0.0)
+            )
+        }
+
+        // Sequentially allocate settled (potong saldo), cash, bank, and unpaid across items
+        var remOffset = current.balanceOffset.coerceAtLeast(0.0)
+        var remCash = current.cashPaid.coerceAtLeast(0.0)
+        var remBank = current.bankPaid.coerceAtLeast(0.0)
+
+        val txsToSave = builds.mapIndexed { idx, item ->
+            var need = item.itemTotal.coerceAtLeast(0.0)
+            val allocOffset = minOf(need, remOffset)
+            remOffset = (remOffset - allocOffset).coerceAtLeast(0.0)
+            need = (need - allocOffset).coerceAtLeast(0.0)
+
+            val allocCash = minOf(need, remCash)
+            remCash = (remCash - allocCash).coerceAtLeast(0.0)
+            need = (need - allocCash).coerceAtLeast(0.0)
+
+            val allocBank = minOf(need, remBank)
+            remBank = (remBank - allocBank).coerceAtLeast(0.0)
+            need = (need - allocBank).coerceAtLeast(0.0)
+
+            val itemUnpaid = if (need > 0.5) need else 0.0
+            val itemAllocations = buildList {
+                if (allocCash > 0.5) {
+                    add(
+                        PaymentAllocation(
+                            accountId = current.selectedCashAccountId,
+                            accountName = current.selectedCashAccountName,
+                            accountType = FinancialAccountType.CASH.name,
+                            amount = allocCash,
+                            bankTransferDetail = ""
+                        )
+                    )
+                }
+                if (allocBank > 0.5) {
+                    add(
+                        PaymentAllocation(
+                            accountId = current.selectedBankAccountId,
+                            accountName = current.selectedBankAccountName,
+                            accountType = FinancialAccountType.BANK.name,
+                            amount = allocBank,
+                            bankTransferDetail = current.bankTransferDetail
+                        )
+                    )
+                }
+            }
+            WeighingTransaction(
+                transactionDateMillis = current.transactionDateMillis + idx,
+                sellerName = seller,
+                commodityName = item.commodity,
+                weights = listOf(item.grossKg),
+                weightCellIndices = listOf(1L),
+                grossWeightKg = item.grossKg,
+                sackCount = if (item.packagingKg > 0.0) 1L else 0L,
+                gridCapacity = NotaUiState.CAPACITY_ECERAN.toLong(),
+                sackTarePerSackKg = if (item.packagingKg in 0.0001..50.0) item.packagingKg else 0.0,
+                autoSackDeductionKg = item.packagingKg,
+                deductionType = item.deductionType.name,
+                deductionValue = item.deductionValue,
+                deductionKg = item.deductionKg,
+                netWeightKg = item.netKg,
+                pricePerKg = item.pricePerKg,
+                totalPrice = item.itemTotal,
+                cashPaid = allocCash,
+                bankPaid = allocBank,
+                cashAccountId = if (allocCash > 0.5) current.selectedCashAccountId else "",
+                cashAccountName = if (allocCash > 0.5) current.selectedCashAccountName else "",
+                bankAccountId = if (allocBank > 0.5) current.selectedBankAccountId else "",
+                bankAccountName = if (allocBank > 0.5) current.selectedBankAccountName else "",
+                bankTransferDetail = if (allocBank > 0.5) current.bankTransferDetail else "",
+                paymentAllocations = itemAllocations,
+                unpaidAmount = itemUnpaid,
+                settledAmount = allocOffset
+            )
+        }
+
+        val draftIdToDelete = current.activeSourceDraftId
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            val savedList = mutableListOf<WeighingTransaction>()
+            var failureMessage: String? = null
+            for ((index, tx) in txsToSave.withIndex()) {
+                val res = onSave(tx, if (index == 0) draftIdToDelete else null)
+                res.onSuccess { savedList.add(it) }
+                    .onFailure { err ->
+                        failureMessage = err.localizedMessage ?: "Gagal menyimpan item #${index + 1}."
+                    }
+                if (failureMessage != null) break
+            }
+            if (failureMessage != null && savedList.isEmpty()) {
+                _uiState.update {
+                    it.copy(isSaving = false, errorMessage = failureMessage)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        savedMultiTransactions = savedList,
+                        activeSourceDraftId = null,
+                        activeSourceDraftInfo = null,
+                        activeSourceDraftCreatorDeviceId = "",
+                        activeSourceDraftCreatorDeviceName = "",
+                        errorMessage = failureMessage
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Applies a parsed voice command (e.g. "Beli Cengkeh 15 kilo 145000 tunai print")
+     * onto Nota Eceran state. Returns true when enough fields are filled to auto-save.
+     */
+    fun applyVoiceEceranCommand(
+        commodityName: String,
+        weightKg: Double,
+        pricePerKg: Double?,
+        sellerName: String,
+        paymentMethod: String
+    ): Boolean {
+        val prev = _uiState.value
+        val matchedCommodity = prev.commodityConfigs.firstOrNull {
+            it.name.equals(commodityName.trim(), ignoreCase = true)
+        }?.name ?: commodityName.trim().ifBlank { prev.commodityName }
+
+        val useCashNonMember = sellerName.isBlank() && paymentMethod != "CREDIT" && paymentMethod != "BANK"
+        val resolvedSeller = if (useCashNonMember) CASH_NON_MEMBER_LABEL else sellerName.trim()
+        val flow = when (paymentMethod.uppercase()) {
+            "BANK" -> PaymentFlowSelection.FULL_BANK
+            "CREDIT" -> PaymentFlowSelection.NOT_FULLY_PAID
+            else -> PaymentFlowSelection.FULL_CASH
+        }
+        val nextCells = MutableList(prev.gridCapacity) { "" }
+        if (weightKg > 0.0 && nextCells.isNotEmpty()) {
+            nextCells[0] = Formatters.formatInputDecimal(weightKg)
+        }
+        val priceText = if (pricePerKg != null && pricePerKg > 0.0) {
+            Formatters.formatCurrencyForInput(pricePerKg)
+        } else {
+            ""
+        }
+
+        _uiState.value = NotaUiState(
+            gridCapacity = prev.gridCapacity,
+            isCashNonMember = useCashNonMember,
+            transactionDateMillis = System.currentTimeMillis(),
+            sellerName = resolvedSeller,
+            commodityName = matchedCommodity,
+            commodityConfigs = prev.commodityConfigs,
+            roundingMode = savedDefaultRoundingMode,
+            cells = nextCells,
+            visibleBlocks = initialVisibleBlocks,
+            pricePerKgInput = priceText,
+            paymentSelection = flow,
+            summaryExpanded = true,
+            selectedCashAccountId = prev.selectedCashAccountId,
+            selectedCashAccountName = prev.selectedCashAccountName,
+            selectedBankAccountId = prev.selectedBankAccountId,
+            selectedBankAccountName = prev.selectedBankAccountName,
+            selectedBankAccount = prev.selectedBankAccount
+        ).recomputeAll()
+
+        return weightKg > 0.0 && (pricePerKg ?: 0.0) > 0.0 && resolvedSeller.isNotBlank()
     }
 }

@@ -29,17 +29,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Scale
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Badge
@@ -70,7 +71,7 @@ val SIDEBAR_COLLAPSED_WIDTH = 80.dp
 enum class AdminRailSection(val title: String) {
     OPERASIONAL("OPERASIONAL"),
     KEUANGAN("KEUANGAN & DATA"),
-    PENGATURAN("PENGATURAN")
+    PENGATURAN("KOORDINASI & PENGATURAN")
 }
 
 data class AdminRailDestination(
@@ -205,7 +206,8 @@ fun AdminNavigationRail(
                     destinations.forEach { dest ->
                         val isSelected = currentRoute == dest.route ||
                             (dest.route == "customers" && (currentRoute == "debt_receivable" || currentRoute == "debt_payable")) ||
-                            (dest.route == "buku_besar" && (currentRoute == "laporan_global" || currentRoute == "cash_mutation_cash" || currentRoute == "cash_mutation_bank"))
+                            (dest.route == "buku_besar" && (currentRoute == "laporan_global" || currentRoute == "cash_mutation_cash" || currentRoute == "cash_mutation_bank")) ||
+                            (dest.route == "settings" && (currentRoute?.startsWith("settings") == true || currentRoute == "kelola_barang" || currentRoute == "devices" || currentRoute == "data_backup" || currentRoute == "upline_downline"))
 
                         if (dest.section != lastSection) {
                             if (lastSection != null) {
@@ -410,28 +412,38 @@ fun buildAdminRailDestinations(
     nota300Route: String,
     draftQueueRoute: String,
     pendingDraftCount: Int = 0,
+    weighingRecordsRoute: String = "weighing_records",
+    orderIntercomRoute: String = "order_intercom",
+    weighingOnlyMode: Boolean = false,
     salesRoute: String,
     expensesRoute: String,
+    incomeOtherRoute: String = "action_catat_pemasukan",
     bukuBesarRoute: String,
     customersRoute: String,
     riwayatRoute: String,
     historicalSummaryRoute: String,
-    commoditiesRoute: String,
-    devicesRoute: String,
-    backupRoute: String
-): List<AdminRailDestination> = listOf(
-    AdminRailDestination(dashboardRoute, "Beranda", Icons.Filled.Dashboard, "rail_dashboard", AdminRailSection.OPERASIONAL),
-    AdminRailDestination(nota30Route, "Nota 30", Icons.Filled.Speed, "rail_nota_30", AdminRailSection.OPERASIONAL),
-    AdminRailDestination(notaEceranRoute, "Eceran", Icons.Filled.ShoppingBag, "rail_nota_eceran", AdminRailSection.OPERASIONAL),
-    AdminRailDestination(nota300Route, "Nota 300", Icons.Filled.Scale, "rail_nota_300", AdminRailSection.OPERASIONAL),
-    AdminRailDestination(draftQueueRoute, "Review Karyawan", Icons.Filled.Inbox, "rail_draft_queue", AdminRailSection.OPERASIONAL, badgeCount = pendingDraftCount, shortLabel = "Review"),
-    AdminRailDestination(salesRoute, "Penjualan", Icons.Filled.PointOfSale, "rail_sales", AdminRailSection.OPERASIONAL),
-    AdminRailDestination(expensesRoute, "Beban", Icons.AutoMirrored.Filled.ReceiptLong, "rail_expenses", AdminRailSection.KEUANGAN),
-    AdminRailDestination(bukuBesarRoute, "Buku Besar", Icons.Filled.AccountBalanceWallet, "rail_buku_besar", AdminRailSection.KEUANGAN),
-    AdminRailDestination(customersRoute, "Customer", Icons.Filled.People, "rail_customers", AdminRailSection.KEUANGAN),
-    AdminRailDestination(riwayatRoute, "Riwayat", Icons.Filled.History, "rail_riwayat", AdminRailSection.KEUANGAN),
-    AdminRailDestination(historicalSummaryRoute, "Rekap Historis", Icons.Filled.Analytics, "rail_rekap_historis", AdminRailSection.KEUANGAN),
-    AdminRailDestination(commoditiesRoute, "Hasil Bumi", Icons.Filled.Inventory2, "rail_commodities", AdminRailSection.PENGATURAN),
-    AdminRailDestination(devicesRoute, "Akses & PIN", Icons.Filled.AdminPanelSettings, "rail_devices", AdminRailSection.PENGATURAN),
-    AdminRailDestination(backupRoute, "Backup & Sync", Icons.Filled.CloudUpload, "rail_data_backup", AdminRailSection.PENGATURAN)
-)
+    settingsRoute: String
+): List<AdminRailDestination> = buildList {
+    add(AdminRailDestination(dashboardRoute, "Beranda", Icons.Filled.Dashboard, "rail_dashboard", AdminRailSection.OPERASIONAL))
+    add(AdminRailDestination(nota30Route, "Nota 30", Icons.Filled.Speed, "rail_nota_30", AdminRailSection.OPERASIONAL))
+    if (!weighingOnlyMode) {
+        add(AdminRailDestination(notaEceranRoute, "Eceran", Icons.Filled.ShoppingBag, "rail_nota_eceran", AdminRailSection.OPERASIONAL))
+    }
+    add(AdminRailDestination(nota300Route, "Nota 300", Icons.Filled.Scale, "rail_nota_300", AdminRailSection.OPERASIONAL))
+    add(AdminRailDestination(draftQueueRoute, "Review Karyawan", Icons.Filled.Inbox, "rail_draft_queue", AdminRailSection.OPERASIONAL, badgeCount = pendingDraftCount, shortLabel = "Review"))
+    if (!weighingOnlyMode) {
+        add(AdminRailDestination(salesRoute, "Lapor Jualan", Icons.Filled.PointOfSale, "rail_sales", AdminRailSection.OPERASIONAL, shortLabel = "Jualan"))
+    } else {
+        add(AdminRailDestination(weighingRecordsRoute, "Riwayat Timbang", Icons.Filled.FactCheck, "rail_weighing_records", AdminRailSection.OPERASIONAL, shortLabel = "Timbang"))
+    }
+    if (!weighingOnlyMode) {
+        add(AdminRailDestination(expensesRoute, "Catat Pengeluaran", Icons.AutoMirrored.Filled.ReceiptLong, "rail_expenses", AdminRailSection.KEUANGAN, shortLabel = "Keluar"))
+        add(AdminRailDestination(incomeOtherRoute, "Catat Pemasukan", Icons.Filled.Savings, "rail_catat_pemasukan", AdminRailSection.KEUANGAN, shortLabel = "Masuk"))
+        add(AdminRailDestination(bukuBesarRoute, "Buku Besar", Icons.Filled.AccountBalanceWallet, "rail_buku_besar", AdminRailSection.KEUANGAN))
+        add(AdminRailDestination(customersRoute, "Customer", Icons.Filled.People, "rail_customers", AdminRailSection.KEUANGAN))
+        add(AdminRailDestination(riwayatRoute, "Riwayat", Icons.Filled.History, "rail_riwayat", AdminRailSection.KEUANGAN))
+        add(AdminRailDestination(historicalSummaryRoute, "Rekap Historis", Icons.Filled.Analytics, "rail_rekap_historis", AdminRailSection.KEUANGAN, shortLabel = "Rekap"))
+    }
+    add(AdminRailDestination(orderIntercomRoute, "Order & Intercom", Icons.Filled.Campaign, "rail_order_intercom", AdminRailSection.PENGATURAN, shortLabel = "Order"))
+    add(AdminRailDestination(settingsRoute, "Pengaturan", Icons.Filled.Settings, "rail_settings", AdminRailSection.PENGATURAN, shortLabel = "Atur"))
+}

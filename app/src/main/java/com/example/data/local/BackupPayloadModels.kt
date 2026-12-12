@@ -6,9 +6,18 @@ import com.example.data.model.CatalogEntry
 import com.example.data.model.CommodityConfig
 import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
+import com.example.data.model.DeliveryNote
+import com.example.data.model.DeliveryNoteItem
 import com.example.data.model.DeviceAccess
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.NoteOffsetRecord
 import com.example.data.model.SalesTransaction
+import com.example.data.model.StoreProduct
+import com.example.data.model.StorePurchase
+import com.example.data.model.StorePurchaseItem
+import com.example.data.model.StoreSale
+import com.example.data.model.StoreSaleItem
+import com.example.data.model.StoreStockAdjustment
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.squareup.moshi.JsonClass
@@ -38,6 +47,18 @@ data class CommodityConfigDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class NoteOffsetRecordDto(
+    val offsetId: String = "",
+    val dateMillis: Long = 0L,
+    val amount: Double = 0.0,
+    val counterpartModule: String = "",
+    val counterpartType: String = "",
+    val counterpartNoteId: String = "",
+    val counterpartLabel: String = "",
+    val note: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class WeighingTransactionDto(
     val id: String = "",
     val transactionDateMillis: Long = 0L,
@@ -59,7 +80,8 @@ data class WeighingTransactionDto(
     val cashPaid: Double = 0.0,
     val bankPaid: Double = 0.0,
     val unpaidAmount: Double = 0.0,
-    val settledAmount: Double = 0.0
+    val settledAmount: Double = 0.0,
+    val noteOffsets: List<NoteOffsetRecordDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -80,6 +102,7 @@ data class SalesTransactionDto(
     val bankReceived: Double = 0.0,
     val unpaidAmount: Double = 0.0,
     val settledAmount: Double = 0.0,
+    val noteOffsets: List<NoteOffsetRecordDto> = emptyList(),
     val weights: List<Double> = emptyList(),
     val weightCellIndices: List<Long> = emptyList(),
     val grossWeightKg: Double = 0.0,
@@ -211,6 +234,146 @@ data class DeviceAccessDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class StoreProductDto(
+    val id: String = "",
+    val name: String = "",
+    val unit: String = "pcs",
+    val stockQty: Double = 0.0,
+    val openingStockQty: Double = 0.0,
+    val openingUnitCost: Double = 0.0,
+    val openingStockDateMillis: Long = 0L,
+    val referenceBuyPrice: Double = 0.0,
+    val referenceSellPrice: Double = 0.0,
+    val archived: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class StorePurchaseItemDto(
+    val productId: String = "",
+    val productName: String = "",
+    val unit: String = "pcs",
+    val qty: Double = 0.0,
+    val buyPrice: Double = 0.0,
+    val subtotal: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class StorePurchaseDto(
+    val id: String = "",
+    val purchaseDateMillis: Long = 0L,
+    val voucherNumber: String = "",
+    val supplierName: String = "",
+    val items: List<StorePurchaseItemDto> = emptyList(),
+    val totalAmount: Double = 0.0,
+    val cashPaid: Double = 0.0,
+    val bankPaid: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
+    val noteOffsets: List<NoteOffsetRecordDto> = emptyList(),
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val note: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class StoreSaleItemDto(
+    val productId: String = "",
+    val productName: String = "",
+    val unit: String = "pcs",
+    val qty: Double = 0.0,
+    val unitPrice: Double = 0.0,
+    val buyPrice: Double = 0.0,
+    val subtotal: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class StoreSaleDto(
+    val id: String = "",
+    val saleDateMillis: Long = 0L,
+    val orderNumber: String = "",
+    val customerName: String = "",
+    val customerAddress: String = "",
+    val customerPhone: String = "",
+    val quickCashSale: Boolean = false,
+    val items: List<StoreSaleItemDto> = emptyList(),
+    val subtotalBeforeRounding: Double = 0.0,
+    val roundingAdjustment: Double = 0.0,
+    val totalAmount: Double = 0.0,
+    val cashReceived: Double = 0.0,
+    val bankReceived: Double = 0.0,
+    val cashTendered: Double = 0.0,
+    val cashChange: Double = 0.0,
+    val unpaidAmount: Double = 0.0,
+    val settledAmount: Double = 0.0,
+    val noteOffsets: List<NoteOffsetRecordDto> = emptyList(),
+    val fifoCostTotal: Double = 0.0,
+    val approvalStatus: String = "APPROVED",
+    val createdByName: String = "",
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val note: String = "",
+    val deferredDelivery: Boolean = false,
+    val documentationPhotoFileName: String = "",
+    val documentationPhotoDriveFileId: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class DeliveryNoteItemDto(
+    val productId: String = "",
+    val productName: String = "",
+    val unit: String = "pcs",
+    val orderedQty: Double = 0.0,
+    val deliveredQty: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class DeliveryNoteDto(
+    val id: String = "",
+    val deliveryNumber: String = "",
+    val saleId: String = "",
+    val deliveryDateMillis: Long = 0L,
+    val customerName: String = "",
+    val recipientName: String = "",
+    val destinationAddress: String = "",
+    val recipientPhone: String = "",
+    val items: List<DeliveryNoteItemDto> = emptyList(),
+    val partialDelivery: Boolean = false,
+    val deferredDeliveryOrder: Boolean = false,
+    val documentationPhotoFileName: String = "",
+    val documentationPhotoDriveFileId: String = "",
+    val createdByName: String = "",
+    val note: String = "",
+    val printCount: Long = 0L,
+    val lastPrintedAtMillis: Long = 0L,
+    val forwardedDeductionNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class StoreStockAdjustmentDto(
+    val id: String = "",
+    val adjustmentDateMillis: Long = 0L,
+    val voucherNumber: String = "",
+    val adjustmentType: String = "STOCK_LOSS",
+    val sourceProductId: String = "",
+    val sourceProductName: String = "",
+    val sourceUnit: String = "pcs",
+    val sourceQty: Double = 0.0,
+    val sourceFifoUnitCost: Double = 0.0,
+    val totalFifoCost: Double = 0.0,
+    val targetProductId: String = "",
+    val targetProductName: String = "",
+    val targetUnit: String = "",
+    val targetQty: Double = 0.0,
+    val targetDerivedUnitCost: Double = 0.0,
+    val linkedExpenseId: String = "",
+    val reason: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class FullBackupArchive(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val appName: String = "Nota Timbang & Buku Besar",
@@ -225,14 +388,21 @@ data class FullBackupArchive(
     val debtEntries: List<DebtLedgerEntryDto> = emptyList(),
     val weighingDrafts: List<WeighingDraftDto> = emptyList(),
     val expenses: List<ExpenseEntryDto> = emptyList(),
-    val cashJournals: List<CashJournalEntryDto> = emptyList()
+    val cashJournals: List<CashJournalEntryDto> = emptyList(),
+    val storeProducts: List<StoreProductDto> = emptyList(),
+    val storePurchases: List<StorePurchaseDto> = emptyList(),
+    val storeSales: List<StoreSaleDto> = emptyList(),
+    val storeDeliveryNotes: List<DeliveryNoteDto> = emptyList(),
+    val storeStockAdjustments: List<StoreStockAdjustmentDto> = emptyList()
 ) {
     val totalRecords: Int
         get() = commodities.size + contacts.size + transactions.size + sales.size +
-            debtEntries.size + weighingDrafts.size + expenses.size + cashJournals.size
+            debtEntries.size + weighingDrafts.size + expenses.size + cashJournals.size +
+            storeProducts.size + storePurchases.size + storeSales.size +
+            storeDeliveryNotes.size + storeStockAdjustments.size
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -298,6 +468,28 @@ fun CommodityConfigDto.toModel(userId: String): CommodityConfig = CommodityConfi
     autoSackTareKg = autoSackTareKg
 )
 
+fun NoteOffsetRecord.toDto(): NoteOffsetRecordDto = NoteOffsetRecordDto(
+    offsetId = offsetId,
+    dateMillis = dateMillis,
+    amount = amount,
+    counterpartModule = counterpartModule,
+    counterpartType = counterpartType,
+    counterpartNoteId = counterpartNoteId,
+    counterpartLabel = counterpartLabel,
+    note = note
+)
+
+fun NoteOffsetRecordDto.toModel(): NoteOffsetRecord = NoteOffsetRecord(
+    offsetId = offsetId,
+    dateMillis = dateMillis,
+    amount = amount,
+    counterpartModule = counterpartModule,
+    counterpartType = counterpartType,
+    counterpartNoteId = counterpartNoteId,
+    counterpartLabel = counterpartLabel,
+    note = note
+)
+
 fun WeighingTransaction.toDto(): WeighingTransactionDto = WeighingTransactionDto(
     id = id,
     transactionDateMillis = transactionDateMillis,
@@ -319,7 +511,8 @@ fun WeighingTransaction.toDto(): WeighingTransactionDto = WeighingTransactionDto
     cashPaid = cashPaid,
     bankPaid = bankPaid,
     unpaidAmount = unpaidAmount,
-    settledAmount = settledAmount
+    settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toDto() }
 )
 
 fun WeighingTransactionDto.toModel(userId: String): WeighingTransaction = WeighingTransaction(
@@ -344,7 +537,8 @@ fun WeighingTransactionDto.toModel(userId: String): WeighingTransaction = Weighi
     cashPaid = cashPaid,
     bankPaid = bankPaid,
     unpaidAmount = unpaidAmount,
-    settledAmount = settledAmount
+    settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toModel() }
 )
 
 fun SalesTransaction.toDto(): SalesTransactionDto = SalesTransactionDto(
@@ -364,6 +558,7 @@ fun SalesTransaction.toDto(): SalesTransactionDto = SalesTransactionDto(
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toDto() },
     weights = weights,
     weightCellIndices = weightCellIndices,
     grossWeightKg = grossWeightKg,
@@ -393,6 +588,7 @@ fun SalesTransactionDto.toModel(userId: String): SalesTransaction = SalesTransac
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toModel() },
     weights = weights,
     weightCellIndices = weightCellIndices,
     grossWeightKg = grossWeightKg,
@@ -633,4 +829,115 @@ fun CashJournalEntryDto.toModel(userId: String): CashJournalEntry = CashJournalE
     account = account,
     amount = amount,
     note = note
+)
+
+fun StoreProduct.toDto(): StoreProductDto = StoreProductDto(
+    id = id,
+    name = name,
+    unit = unit,
+    stockQty = stockQty,
+    openingStockQty = openingStockQty,
+    openingUnitCost = openingUnitCost,
+    openingStockDateMillis = openingStockDateMillis,
+    referenceBuyPrice = referenceBuyPrice,
+    referenceSellPrice = referenceSellPrice,
+    archived = archived
+)
+
+fun StorePurchase.toDto(): StorePurchaseDto = StorePurchaseDto(
+    id = id,
+    purchaseDateMillis = purchaseDateMillis,
+    voucherNumber = voucherNumber,
+    supplierName = supplierName,
+    items = items.map {
+        StorePurchaseItemDto(it.productId, it.productName, it.unit, it.qty, it.buyPrice, it.subtotal)
+    },
+    totalAmount = totalAmount,
+    cashPaid = cashPaid,
+    bankPaid = bankPaid,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toDto() },
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    note = note
+)
+
+fun StoreSale.toDto(): StoreSaleDto = StoreSaleDto(
+    id = id,
+    saleDateMillis = saleDateMillis,
+    orderNumber = orderNumber,
+    customerName = customerName,
+    customerAddress = customerAddress,
+    customerPhone = customerPhone,
+    quickCashSale = quickCashSale,
+    items = items.map {
+        StoreSaleItemDto(it.productId, it.productName, it.unit, it.qty, it.unitPrice, it.buyPrice, it.subtotal)
+    },
+    subtotalBeforeRounding = subtotalBeforeRounding,
+    roundingAdjustment = roundingAdjustment,
+    totalAmount = totalAmount,
+    cashReceived = cashReceived,
+    bankReceived = bankReceived,
+    cashTendered = cashTendered,
+    cashChange = cashChange,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
+    noteOffsets = noteOffsets.map { it.toDto() },
+    fifoCostTotal = fifoCostTotal,
+    approvalStatus = approvalStatus,
+    createdByName = createdByName,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    note = note,
+    deferredDelivery = deferredDelivery,
+    documentationPhotoFileName = documentationPhotoFileName,
+    documentationPhotoDriveFileId = documentationPhotoDriveFileId
+)
+
+fun DeliveryNote.toDto(): DeliveryNoteDto = DeliveryNoteDto(
+    id = id,
+    deliveryNumber = deliveryNumber,
+    saleId = saleId,
+    deliveryDateMillis = deliveryDateMillis,
+    customerName = customerName,
+    recipientName = recipientName,
+    destinationAddress = destinationAddress,
+    recipientPhone = recipientPhone,
+    items = items.map {
+        DeliveryNoteItemDto(it.productId, it.productName, it.unit, it.orderedQty, it.deliveredQty)
+    },
+    partialDelivery = partialDelivery,
+    deferredDeliveryOrder = deferredDeliveryOrder,
+    documentationPhotoFileName = documentationPhotoFileName,
+    documentationPhotoDriveFileId = documentationPhotoDriveFileId,
+    createdByName = createdByName,
+    note = note,
+    printCount = printCount.toLong(),
+    lastPrintedAtMillis = lastPrintedAtMillis,
+    forwardedDeductionNote = forwardedDeductionNote
+)
+
+fun StoreStockAdjustment.toDto(): StoreStockAdjustmentDto = StoreStockAdjustmentDto(
+    id = id,
+    adjustmentDateMillis = adjustmentDateMillis,
+    voucherNumber = voucherNumber,
+    adjustmentType = adjustmentType,
+    sourceProductId = sourceProductId,
+    sourceProductName = sourceProductName,
+    sourceUnit = sourceUnit,
+    sourceQty = sourceQty,
+    sourceFifoUnitCost = sourceFifoUnitCost,
+    totalFifoCost = totalFifoCost,
+    targetProductId = targetProductId,
+    targetProductName = targetProductName,
+    targetUnit = targetUnit,
+    targetQty = targetQty,
+    targetDerivedUnitCost = targetDerivedUnitCost,
+    linkedExpenseId = linkedExpenseId,
+    reason = reason
 )

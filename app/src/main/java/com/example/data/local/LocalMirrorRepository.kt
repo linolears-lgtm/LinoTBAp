@@ -15,6 +15,8 @@ import com.example.data.model.WeighingTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,40 +37,47 @@ data class LocalStorageStats(
 
 class LocalMirrorRepository(
     context: Context,
-    private val dao: LocalRecordDao = LocalNotaDatabase.getInstance(context).localRecordDao()
+    daoProvider: () -> LocalRecordDao = {
+        LocalNotaDatabase.getInstance(context.applicationContext).localRecordDao()
+    }
 ) {
     private val appContext = context.applicationContext
+    private val dao: LocalRecordDao by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { daoProvider() }
 
-    fun observeStorageStats(userId: String): Flow<LocalStorageStats> = combine(
-        dao.observeCollectionCounts(userId),
-        dao.observeLastUpdatedMillis(userId)
-    ) { rows, lastUpdated ->
-        val map = rows.associate { it.collectionType to it.itemCount }
-        val tx = map[LocalCollectionType.TRANSACTIONS] ?: 0
-        val sales = map[LocalCollectionType.SALES] ?: 0
-        val expenses = map[LocalCollectionType.EXPENSES] ?: 0
-        val cashJournals = map[LocalCollectionType.CASH_JOURNALS] ?: 0
-        val contacts = map[LocalCollectionType.CONTACTS] ?: 0
-        val debts = map[LocalCollectionType.DEBT_ENTRIES] ?: 0
-        val drafts = map[LocalCollectionType.WEIGHING_DRAFTS] ?: 0
-        val commodities = map[LocalCollectionType.COMMODITIES] ?: 0
-        val dbFile: File = appContext.getDatabasePath(LocalNotaDatabase.DATABASE_NAME)
-        val walFile = File(dbFile.path + "-wal")
-        val sizeBytes = (if (dbFile.exists()) dbFile.length() else 0L) +
-            (if (walFile.exists()) walFile.length() else 0L)
+    fun observeStorageStats(userId: String): Flow<LocalStorageStats> = flow {
+        emitAll(
+            combine(
+                dao.observeCollectionCounts(userId),
+                dao.observeLastUpdatedMillis(userId)
+            ) { rows, lastUpdated ->
+                val map = rows.associate { it.collectionType to it.itemCount }
+                val tx = map[LocalCollectionType.TRANSACTIONS] ?: 0
+                val sales = map[LocalCollectionType.SALES] ?: 0
+                val expenses = map[LocalCollectionType.EXPENSES] ?: 0
+                val cashJournals = map[LocalCollectionType.CASH_JOURNALS] ?: 0
+                val contacts = map[LocalCollectionType.CONTACTS] ?: 0
+                val debts = map[LocalCollectionType.DEBT_ENTRIES] ?: 0
+                val drafts = map[LocalCollectionType.WEIGHING_DRAFTS] ?: 0
+                val commodities = map[LocalCollectionType.COMMODITIES] ?: 0
+                val dbFile: File = appContext.getDatabasePath(LocalNotaDatabase.DATABASE_NAME)
+                val walFile = File(dbFile.path + "-wal")
+                val sizeBytes = (if (dbFile.exists()) dbFile.length() else 0L) +
+                    (if (walFile.exists()) walFile.length() else 0L)
 
-        LocalStorageStats(
-            transactionsCount = tx,
-            salesCount = sales,
-            expensesCount = expenses,
-            cashJournalsCount = cashJournals,
-            contactsCount = contacts,
-            debtEntriesCount = debts,
-            draftsCount = drafts,
-            commoditiesCount = commodities,
-            totalRecords = tx + sales + expenses + cashJournals + contacts + debts + drafts + commodities,
-            databaseSizeBytes = sizeBytes,
-            lastMirrorMillis = lastUpdated ?: 0L
+                LocalStorageStats(
+                    transactionsCount = tx,
+                    salesCount = sales,
+                    expensesCount = expenses,
+                    cashJournalsCount = cashJournals,
+                    contactsCount = contacts,
+                    debtEntriesCount = debts,
+                    draftsCount = drafts,
+                    commoditiesCount = commodities,
+                    totalRecords = tx + sales + expenses + cashJournals + contacts + debts + drafts + commodities,
+                    databaseSizeBytes = sizeBytes,
+                    lastMirrorMillis = lastUpdated ?: 0L
+                )
+            }
         )
     }.flowOn(Dispatchers.IO)
 

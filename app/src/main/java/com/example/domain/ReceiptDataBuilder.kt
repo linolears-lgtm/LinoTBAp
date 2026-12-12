@@ -11,6 +11,7 @@ data class ReceiptPaymentHistoryItem(
     val label: String,
     val amount: Double,
     val note: String = "",
+    val detail: String = "",
     val isInitialNotePayment: Boolean = false
 )
 
@@ -91,7 +92,8 @@ object ReceiptDataBuilder {
                 .filter { it.noteId == txId }
                 .sumOf { it.amount }
         }
-        val initialOffsetAmount = (transaction.settledAmount - subsequentAllocatedSum)
+        val crossNoteOffsetSum = transaction.totalOffsetAmount
+        val initialOffsetAmount = (transaction.settledAmount - subsequentAllocatedSum - crossNoteOffsetSum)
             .let { if (it <= 0.5) 0.0 else it }
 
         val items = mutableListOf<ReceiptPaymentHistoryItem>()
@@ -105,22 +107,47 @@ object ReceiptDataBuilder {
                 )
             )
         }
+        transaction.noteOffsets.forEach { offset ->
+            if (offset.amount > 0.5) {
+                val ref = offset.counterpartLabel.ifBlank { "Nota Lain" }
+                items.add(
+                    ReceiptPaymentHistoryItem(
+                        dateMillis = offset.dateMillis.takeIf { it > 0L } ?: transaction.transactionDateMillis,
+                        label = "Potong Nota ($ref)",
+                        amount = offset.amount,
+                        note = offset.note.trim(),
+                        isInitialNotePayment = false
+                    )
+                )
+            }
+        }
         if (transaction.cashPaid > 0.5) {
+            val cashLabel = if (transaction.cashAccountName.isNotBlank()) {
+                "Bayar Tunai (${transaction.cashAccountName})"
+            } else {
+                "Bayar Tunai"
+            }
             items.add(
                 ReceiptPaymentHistoryItem(
                     dateMillis = transaction.transactionDateMillis,
-                    label = "Bayar Tunai",
+                    label = cashLabel,
                     amount = transaction.cashPaid,
                     isInitialNotePayment = true
                 )
             )
         }
         if (transaction.bankPaid > 0.5) {
+            val bankLabel = if (transaction.bankAccountName.isNotBlank()) {
+                "Bayar Bank (${transaction.bankAccountName})"
+            } else {
+                "Bayar Bank"
+            }
             items.add(
                 ReceiptPaymentHistoryItem(
                     dateMillis = transaction.transactionDateMillis,
-                    label = "Bayar Bank",
+                    label = bankLabel,
                     amount = transaction.bankPaid,
+                    detail = transaction.bankTransferDetail.trim(),
                     isInitialNotePayment = true
                 )
             )
@@ -131,12 +158,14 @@ object ReceiptDataBuilder {
                 .filter { it.noteId == txId }
                 .sumOf { it.amount }
             if (allocated > 0.5) {
+                val methodOrAccount = entry.accountName.ifBlank { entry.resolvedPaymentMethod().label }
                 items.add(
                     ReceiptPaymentHistoryItem(
                         dateMillis = entry.entryDateMillis,
-                        label = "Pelunasan (${entry.resolvedPaymentMethod().label})",
+                        label = "Pelunasan ($methodOrAccount)",
                         amount = allocated,
                         note = entry.note.trim(),
+                        detail = entry.bankTransferDetail.trim(),
                         isInitialNotePayment = false
                     )
                 )
@@ -164,7 +193,8 @@ object ReceiptDataBuilder {
                 .filter { it.noteId == saleId }
                 .sumOf { it.amount }
         }
-        val initialOffsetAmount = (sale.settledAmount - subsequentAllocatedSum)
+        val crossNoteOffsetSum = sale.totalOffsetAmount
+        val initialOffsetAmount = (sale.settledAmount - subsequentAllocatedSum - crossNoteOffsetSum)
             .let { if (it <= 0.5) 0.0 else it }
 
         val items = mutableListOf<ReceiptPaymentHistoryItem>()
@@ -178,22 +208,47 @@ object ReceiptDataBuilder {
                 )
             )
         }
+        sale.noteOffsets.forEach { offset ->
+            if (offset.amount > 0.5) {
+                val ref = offset.counterpartLabel.ifBlank { "Nota Lain" }
+                items.add(
+                    ReceiptPaymentHistoryItem(
+                        dateMillis = offset.dateMillis.takeIf { it > 0L } ?: sale.saleDateMillis,
+                        label = "Potong Nota ($ref)",
+                        amount = offset.amount,
+                        note = offset.note.trim(),
+                        isInitialNotePayment = false
+                    )
+                )
+            }
+        }
         if (sale.cashReceived > 0.5) {
+            val cashLabel = if (sale.cashAccountName.isNotBlank()) {
+                "Terima Tunai (${sale.cashAccountName})"
+            } else {
+                "Terima Tunai"
+            }
             items.add(
                 ReceiptPaymentHistoryItem(
                     dateMillis = sale.saleDateMillis,
-                    label = "Terima Tunai",
+                    label = cashLabel,
                     amount = sale.cashReceived,
                     isInitialNotePayment = true
                 )
             )
         }
         if (sale.bankReceived > 0.5) {
+            val bankLabel = if (sale.bankAccountName.isNotBlank()) {
+                "Terima Bank (${sale.bankAccountName})"
+            } else {
+                "Terima Bank"
+            }
             items.add(
                 ReceiptPaymentHistoryItem(
                     dateMillis = sale.saleDateMillis,
-                    label = "Terima Bank",
+                    label = bankLabel,
                     amount = sale.bankReceived,
+                    detail = sale.bankTransferDetail.trim(),
                     isInitialNotePayment = true
                 )
             )
@@ -204,12 +259,14 @@ object ReceiptDataBuilder {
                 .filter { it.noteId == saleId }
                 .sumOf { it.amount }
             if (allocated > 0.5) {
+                val methodOrAccount = entry.accountName.ifBlank { entry.resolvedPaymentMethod().label }
                 items.add(
                     ReceiptPaymentHistoryItem(
                         dateMillis = entry.entryDateMillis,
-                        label = "Pelunasan (${entry.resolvedPaymentMethod().label})",
+                        label = "Pelunasan ($methodOrAccount)",
                         amount = allocated,
                         note = entry.note.trim(),
+                        detail = entry.bankTransferDetail.trim(),
                         isInitialNotePayment = false
                     )
                 )

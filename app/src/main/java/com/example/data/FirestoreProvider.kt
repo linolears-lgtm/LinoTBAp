@@ -25,7 +25,7 @@ object FirestoreProvider {
                     db.firestoreSettings = firestoreSettings {
                         setLocalCacheSettings(
                             PersistentCacheSettings.newBuilder()
-                                .setSizeBytes(40L * 1024L * 1024L)
+                                .setSizeBytes(10L * 1024L * 1024L)
                                 .build()
                         )
                     }

@@ -50,13 +50,22 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.RichTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -71,8 +80,10 @@ import com.example.data.model.PaymentMethod
 import com.example.data.model.UiState
 import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
+import com.example.ui.screens.ledger.CommodityStockHistoryDialog
 import com.example.ui.screens.ledger.LedgerFinanceTab
 import com.example.ui.screens.ledger.LedgerProfitTab
+import com.example.ui.screens.ledger.NonOperationalTab
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
@@ -95,7 +106,9 @@ fun BukuBesarScreen(
     onNavigateBack: () -> Unit,
     onNavigateToExpenses: () -> Unit = {},
     onNavigateToCashMutation: (PaymentMethod) -> Unit = {},
-    initialTab: Int = 0
+    initialTab: Int = 0,
+    canWrite: Boolean = true,
+    onRequireUpgrade: (String) -> Unit = {}
 ) {
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val contacts by appViewModel.contacts.collectAsStateWithLifecycle()
@@ -104,7 +117,14 @@ fun BukuBesarScreen(
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val expensesState by appViewModel.expensesState.collectAsStateWithLifecycle()
     val cashJournalsState by appViewModel.cashJournalsState.collectAsStateWithLifecycle()
+    val nonOperationalEntries by appViewModel.nonOperationalEntries.collectAsStateWithLifecycle()
+    val storeProducts by appViewModel.storeProductsMirror.collectAsStateWithLifecycle()
+    val storeSales by appViewModel.storeSalesMirror.collectAsStateWithLifecycle()
+    val storePurchases by appViewModel.storePurchasesMirror.collectAsStateWithLifecycle()
+    val storeStockAdjustments by appViewModel.storeAdjustmentsMirror.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
+    val financialAccounts by appViewModel.financialAccounts.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
     val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
@@ -116,14 +136,25 @@ fun BukuBesarScreen(
         appViewModel.clearStatusBanner()
     }
 
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
-    val tabTitles = listOf("Pembelian & Stok", "Keuangan", "Laporan Global")
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    val tabTitles = listOf("Stok", "Keuangan", "Laporan", "Non-Ops")
+    val tabDescriptions = remember {
+        listOf(
+            "Stok & Pembelian: Pantau sisa stok komoditas Hasil Bumi (FIFO), akumulasi selisih susut, dan filter riwayat beli per penjual/barang.",
+            "Keuangan & Kas: Cek saldo Kas Tunai & Bank per akun, atur saldo awal, pindah saldo antar rekening, serta catat pemasukan lain.",
+            "Laporan Global: Laporan Laba Rugi dan Posisi Neraca menyeluruh (gabungan Hasil Bumi, Mode Toko, Pengeluaran & Kerugian Stok).",
+            "Keuangan Non-Operasional: Catat Investasi Aset (CAPEX), Tarik Keuntungan (Prive) & Pengeluaran Pribadi — tercermin di Neraca tanpa memotong Laba Bersih usaha."
+        )
+    }
+    var showTabTooltipBanner by remember { mutableStateOf(false) }
+    val tooltipScope = rememberCoroutineScope()
 
     var selectedSeller by remember { mutableStateOf<String?>(null) }
     var selectedCommodity by remember { mutableStateOf<String?>(null) }
     var dateRangeStartMillis by remember { mutableStateOf<Long?>(null) }
     var dateRangeEndMillis by remember { mutableStateOf<Long?>(null) }
     var showDateRangeDialog by remember { mutableStateOf(false) }
+    var inspectedStockCommodity by remember { mutableStateOf<String?>(null) }
 
     val allTransactions = remember(transactionsState) {
         (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
@@ -230,6 +261,24 @@ fun BukuBesarScreen(
                             }
                         }
                     },
+                    actions = {
+                        IconButton(
+                            onClick = { showTabTooltipBanner = !showTabTooltipBanner },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("buku_besar_tab_help_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.HelpOutline,
+                                contentDescription = "Penjelasan Fungsi Tab Buku Besar",
+                                tint = if (showTabTooltipBanner) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface
                     )
@@ -239,18 +288,99 @@ fun BukuBesarScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     tabTitles.forEachIndexed { idx, title ->
-                        Tab(
-                            selected = selectedTab == idx,
-                            onClick = { selectedTab = idx },
-                            text = {
-                                Text(
-                                    text = title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        val tooltipState = rememberTooltipState(isPersistent = false)
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberRichTooltipPositionProvider(),
+                            tooltip = {
+                                RichTooltip(
+                                    title = { Text("Tab $title", fontWeight = FontWeight.Bold) },
+                                    action = {
+                                        TextButton(onClick = { tooltipState.dismiss() }) {
+                                            Text("Tutup")
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = tabDescriptions[idx],
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
                             },
-                            modifier = Modifier.testTag("buku_besar_tab_$idx")
-                        )
+                            state = tooltipState
+                        ) {
+                            Tab(
+                                selected = selectedTab == idx,
+                                onClick = {
+                                    if (selectedTab == idx) {
+                                        tooltipScope.launch { tooltipState.show() }
+                                    } else {
+                                        selectedTab = idx
+                                    }
+                                },
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.Info,
+                                            contentDescription = "Info Tab $title",
+                                            modifier = Modifier.size(13.dp),
+                                            tint = if (selectedTab == idx) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("buku_besar_tab_$idx")
+                            )
+                        }
+                    }
+                }
+                AnimatedVisibility(visible = showTabTooltipBanner) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("buku_besar_tab_tooltip_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = tabDescriptions[selectedTab],
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { showTabTooltipBanner = false },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Tutup Penjelasan",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -272,16 +402,19 @@ fun BukuBesarScreen(
                 selectedTab == 1 -> {
                     LedgerFinanceTab(
                         summary = financialSummary,
+                        accountSnapshot = multiAccountSnapshot,
                         purchases = allTransactions,
                         sales = allSales,
                         cashJournals = allCashJournals,
                         onSaveInitialBalances = { cash, bank ->
-                            appViewModel.saveInitialBalances(cash, bank)
+                            if (canWrite) appViewModel.saveInitialBalances(cash, bank)
+                            else onRequireUpgrade("Mode Read-Only aktif. Berlangganan untuk mengubah saldo awal.")
                         },
                         onOpenExpenseBook = onNavigateToExpenses,
                         onOpenCashMutation = onNavigateToCashMutation,
                         onSaveCashJournal = { entry ->
-                            appViewModel.saveCashJournal(entry)
+                            if (canWrite) appViewModel.saveCashJournal(entry)
+                            else onRequireUpgrade("Mode Read-Only aktif. Berlangganan untuk mencatat jurnal kas.")
                         }
                     )
                 }
@@ -295,8 +428,26 @@ fun BukuBesarScreen(
                         debtEntries = debtEntries,
                         expenses = allExpenses,
                         cashJournals = allCashJournals,
+                        financialAccounts = financialAccounts,
+                        nonOperationalEntries = nonOperationalEntries,
+                        storeProducts = storeProducts,
+                        storeSales = storeSales,
+                        storePurchases = storePurchases,
+                        storeStockAdjustments = storeStockAdjustments,
+                        hasStaffEceranAccounts = multiAccountSnapshot.staffEceranAccounts.isNotEmpty(),
                         availableCommodities = savedCommodities,
                         onOpenExpenseBook = onNavigateToExpenses
+                    )
+                }
+
+                selectedTab == 3 -> {
+                    NonOperationalTab(
+                        entries = nonOperationalEntries,
+                        multiAccountSnapshot = multiAccountSnapshot,
+                        canWrite = canWrite,
+                        onRequireUpgrade = onRequireUpgrade,
+                        onSaveEntry = { entry -> appViewModel.saveNonOperationalEntry(entry) },
+                        onDeleteEntry = { entry -> appViewModel.deleteNonOperationalEntry(entry.id) }
                     )
                 }
 
@@ -323,11 +474,21 @@ fun BukuBesarScreen(
                         onClearDateRange = {
                             dateRangeStartMillis = null
                             dateRangeEndMillis = null
-                        }
+                        },
+                        onClickCommodityStock = { stockName -> inspectedStockCommodity = stockName }
                     )
                 }
             }
         }
+    }
+
+    inspectedStockCommodity?.let { commodity ->
+        CommodityStockHistoryDialog(
+            commodityName = commodity,
+            purchases = allTransactions,
+            sales = allSales,
+            onDismiss = { inspectedStockCommodity = null }
+        )
     }
 
     if (showDateRangeDialog) {
@@ -385,7 +546,8 @@ private fun PurchasesAndStockTab(
     onSelectCommodity: (String) -> Unit,
     onClearCommodity: () -> Unit,
     onOpenDateRange: () -> Unit,
-    onClearDateRange: () -> Unit
+    onClearDateRange: () -> Unit,
+    onClickCommodityStock: (String) -> Unit
 ) {
     val adaptive = LocalAdaptiveLayout.current
     LazyColumn(
@@ -628,7 +790,12 @@ private fun PurchasesAndStockTab(
                         verticalAlignment = Alignment.Top
                     ) {
                         group.forEach { stock ->
-                            Box(modifier = Modifier.weight(1f)) { CommodityStockCard(stock = stock) }
+                            Box(modifier = Modifier.weight(1f)) {
+                                CommodityStockCard(
+                                    stock = stock,
+                                    onClick = { onClickCommodityStock(stock.commodityName) }
+                                )
+                            }
                         }
                         repeat(stockCols - group.size) {
                             Spacer(modifier = Modifier.weight(1f))
@@ -641,7 +808,10 @@ private fun PurchasesAndStockTab(
                     key = { "stock_${it.commodityName}" },
                     contentType = { "stock_card" }
                 ) { stock ->
-                    CommodityStockCard(stock = stock)
+                    CommodityStockCard(
+                        stock = stock,
+                        onClick = { onClickCommodityStock(stock.commodityName) }
+                    )
                 }
             }
         }
@@ -720,13 +890,18 @@ private fun PurchasesAndStockTab(
 }
 
 @Composable
-private fun CommodityStockCard(stock: CommodityStockSummary) {
+private fun CommodityStockCard(
+    stock: CommodityStockSummary,
+    onClick: () -> Unit
+) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+            .testTag("buku_besar_stock_card_${stock.commodityName}")
     ) {
         Row(
             modifier = Modifier
@@ -752,6 +927,11 @@ private fun CommodityStockCard(stock: CommodityStockSummary) {
                         color = if (stock.totalVarianceKg < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 }
+                Text(
+                    text = "Ketuk untuk histori stok lengkap →",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(

@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.data.local.FullBackupArchive
+import com.example.data.local.toModel
 import com.example.data.model.BusinessProfile
 import com.example.data.model.CashJournalAccount
 import com.example.data.model.CashJournalType
@@ -30,7 +31,12 @@ data class RestoreExistingIds(
     val debtEntryIds: Set<String>,
     val draftIds: Set<String>,
     val expenseIds: Set<String>,
-    val cashJournalIds: Set<String> = emptySet()
+    val cashJournalIds: Set<String> = emptySet(),
+    val storeProductIds: Set<String> = emptySet(),
+    val storePurchaseIds: Set<String> = emptySet(),
+    val storeSaleIds: Set<String> = emptySet(),
+    val storeDeliveryNoteIds: Set<String> = emptySet(),
+    val storeAdjustmentIds: Set<String> = emptySet()
 )
 
 data class RestoreResultSummary(
@@ -270,6 +276,7 @@ class FirestoreBackupRestorer(
                         "bankPaid" to tx.bankPaid.coerceAtLeast(0.0),
                         "unpaidAmount" to tx.unpaidAmount.coerceAtLeast(0.0),
                         "settledAmount" to tx.settledAmount.coerceAtLeast(0.0),
+                        "noteOffsets" to tx.noteOffsets.take(50).map { it.toModel().toFirestoreMap() },
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     if (docId in existingIds.transactionIds) {
@@ -320,6 +327,7 @@ class FirestoreBackupRestorer(
                         "bankReceived" to sale.bankReceived.coerceAtLeast(0.0),
                         "unpaidAmount" to sale.unpaidAmount.coerceAtLeast(0.0),
                         "settledAmount" to sale.settledAmount.coerceAtLeast(0.0),
+                        "noteOffsets" to sale.noteOffsets.take(50).map { it.toModel().toFirestoreMap() },
                         "weights" to cleanWeights,
                         "weightCellIndices" to cleanIndices,
                         "grossWeightKg" to sale.grossWeightKg.coerceAtLeast(0.0),
@@ -517,6 +525,220 @@ class FirestoreBackupRestorer(
                                 )
                             )
                         )
+                    }
+                }
+            }
+
+            // 11. Mode Toko: Store Products
+            val storeProdCol = userDoc.collection("storeProducts")
+            archive.storeProducts.forEachIndexed { idx, p ->
+                val name = p.name.trim().take(120)
+                if (name.isEmpty()) {
+                    skipped++
+                } else {
+                    val docId = sanitizeDocId(p.id, "restored_sp_$idx")
+                    val ref = storeProdCol.document(docId)
+                    val common = mapOf(
+                        "name" to name,
+                        "unit" to p.unit.trim().take(30).ifBlank { "pcs" },
+                        "stockQty" to p.stockQty,
+                        "openingStockQty" to p.openingStockQty,
+                        "openingUnitCost" to p.openingUnitCost.coerceAtLeast(0.0),
+                        "openingStockDateMillis" to p.openingStockDateMillis.coerceAtLeast(0L),
+                        "referenceBuyPrice" to p.referenceBuyPrice.coerceAtLeast(0.0),
+                        "referenceSellPrice" to p.referenceSellPrice.coerceAtLeast(0.0),
+                        "archived" to p.archived,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docId in existingIds.storeProductIds) {
+                        ops.add(BatchOp.UpdateOp(ref, common))
+                    } else {
+                        ops.add(BatchOp.SetOp(ref, common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())))
+                    }
+                }
+            }
+
+            // 12. Mode Toko: Store Purchases
+            val storePurchCol = userDoc.collection("storePurchases")
+            archive.storePurchases.forEachIndexed { idx, p ->
+                val sup = p.supplierName.trim().take(120)
+                if (sup.isEmpty() || p.items.isEmpty()) {
+                    skipped++
+                } else {
+                    val docId = sanitizeDocId(p.id, "restored_spurch_${p.purchaseDateMillis}_$idx")
+                    val ref = storePurchCol.document(docId)
+                    val common = mapOf(
+                        "purchaseDateMillis" to p.purchaseDateMillis.coerceAtLeast(0L),
+                        "voucherNumber" to p.voucherNumber.trim().take(40),
+                        "supplierName" to sup,
+                        "items" to p.items.take(100).map { it ->
+                            mapOf(
+                                "productId" to it.productId.take(120),
+                                "productName" to it.productName.take(120),
+                                "unit" to it.unit.take(30),
+                                "qty" to it.qty.coerceAtLeast(0.0),
+                                "buyPrice" to it.buyPrice.coerceAtLeast(0.0),
+                                "subtotal" to it.subtotal.coerceAtLeast(0.0)
+                            )
+                        },
+                        "totalAmount" to p.totalAmount.coerceAtLeast(0.0),
+                        "cashPaid" to p.cashPaid.coerceAtLeast(0.0),
+                        "bankPaid" to p.bankPaid.coerceAtLeast(0.0),
+                        "unpaidAmount" to p.unpaidAmount.coerceAtLeast(0.0),
+                        "settledAmount" to p.settledAmount.coerceAtLeast(0.0),
+                        "noteOffsets" to p.noteOffsets.take(50).map { it.toModel().toFirestoreMap() },
+                        "cashAccountId" to p.cashAccountId.take(120),
+                        "cashAccountName" to p.cashAccountName.take(80),
+                        "bankAccountId" to p.bankAccountId.take(120),
+                        "bankAccountName" to p.bankAccountName.take(80),
+                        "note" to p.note.trim().take(240),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docId in existingIds.storePurchaseIds) {
+                        ops.add(BatchOp.UpdateOp(ref, common))
+                    } else {
+                        ops.add(BatchOp.SetOp(ref, common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())))
+                    }
+                }
+            }
+
+            // 13. Mode Toko: Store Sales (including Tunda Antar D/O + Drive photo refs)
+            val storeSaleCol = userDoc.collection("storeSales")
+            archive.storeSales.forEachIndexed { idx, s ->
+                val cust = s.customerName.trim().take(120)
+                if (cust.isEmpty() || s.items.isEmpty()) {
+                    skipped++
+                } else {
+                    val docId = sanitizeDocId(s.id, "restored_ssale_${s.saleDateMillis}_$idx")
+                    val ref = storeSaleCol.document(docId)
+                    val safeStatus = if (s.approvalStatus in setOf("APPROVED", "PENDING", "REJECTED")) s.approvalStatus else "APPROVED"
+                    val common = mapOf(
+                        "saleDateMillis" to s.saleDateMillis.coerceAtLeast(0L),
+                        "orderNumber" to s.orderNumber.trim().take(40),
+                        "customerName" to cust,
+                        "customerAddress" to s.customerAddress.trim().take(200),
+                        "customerPhone" to s.customerPhone.trim().take(40),
+                        "quickCashSale" to s.quickCashSale,
+                        "items" to s.items.take(100).map { it ->
+                            mapOf(
+                                "productId" to it.productId.take(120),
+                                "productName" to it.productName.take(120),
+                                "unit" to it.unit.take(30),
+                                "qty" to it.qty.coerceAtLeast(0.0),
+                                "unitPrice" to it.unitPrice.coerceAtLeast(0.0),
+                                "buyPrice" to it.buyPrice.coerceAtLeast(0.0),
+                                "subtotal" to it.subtotal.coerceAtLeast(0.0)
+                            )
+                        },
+                        "subtotalBeforeRounding" to s.subtotalBeforeRounding.coerceAtLeast(0.0),
+                        "roundingAdjustment" to s.roundingAdjustment,
+                        "totalAmount" to s.totalAmount.coerceAtLeast(0.0),
+                        "cashReceived" to s.cashReceived.coerceAtLeast(0.0),
+                        "bankReceived" to s.bankReceived.coerceAtLeast(0.0),
+                        "cashTendered" to s.cashTendered.coerceAtLeast(0.0),
+                        "cashChange" to s.cashChange.coerceAtLeast(0.0),
+                        "unpaidAmount" to s.unpaidAmount.coerceAtLeast(0.0),
+                        "settledAmount" to s.settledAmount.coerceAtLeast(0.0),
+                        "noteOffsets" to s.noteOffsets.take(50).map { it.toModel().toFirestoreMap() },
+                        "fifoCostTotal" to s.fifoCostTotal.coerceAtLeast(0.0),
+                        "approvalStatus" to safeStatus,
+                        "createdByUid" to uid,
+                        "createdByName" to s.createdByName.trim().take(80),
+                        "cashAccountId" to s.cashAccountId.take(120),
+                        "cashAccountName" to s.cashAccountName.take(80),
+                        "bankAccountId" to s.bankAccountId.take(120),
+                        "bankAccountName" to s.bankAccountName.take(80),
+                        "note" to s.note.trim().take(240),
+                        "deferredDelivery" to s.deferredDelivery,
+                        "documentationPhotoFileName" to s.documentationPhotoFileName.trim().take(120),
+                        "documentationPhotoDriveFileId" to s.documentationPhotoDriveFileId.trim().take(160),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docId in existingIds.storeSaleIds) {
+                        ops.add(BatchOp.UpdateOp(ref, common))
+                    } else {
+                        ops.add(BatchOp.SetOp(ref, common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())))
+                    }
+                }
+            }
+
+            // 14. Mode Toko: Delivery Notes (including Nota Antaran D/O + Drive photo refs)
+            val dnCol = userDoc.collection("deliveryNotes")
+            archive.storeDeliveryNotes.forEachIndexed { idx, dn ->
+                val cust = dn.customerName.trim().take(120)
+                if (cust.isEmpty() || dn.items.isEmpty()) {
+                    skipped++
+                } else {
+                    val docId = sanitizeDocId(dn.id, "restored_dn_${dn.deliveryDateMillis}_$idx")
+                    val ref = dnCol.document(docId)
+                    val common = mapOf(
+                        "deliveryNumber" to dn.deliveryNumber.trim().take(40),
+                        "saleId" to dn.saleId.trim().take(120),
+                        "deliveryDateMillis" to dn.deliveryDateMillis.coerceAtLeast(0L),
+                        "customerName" to cust,
+                        "recipientName" to dn.recipientName.trim().take(120),
+                        "destinationAddress" to dn.destinationAddress.trim().take(240),
+                        "recipientPhone" to dn.recipientPhone.trim().take(40),
+                        "items" to dn.items.take(100).map { it ->
+                            mapOf(
+                                "productId" to it.productId.take(120),
+                                "productName" to it.productName.take(120),
+                                "unit" to it.unit.take(30),
+                                "orderedQty" to it.orderedQty.coerceAtLeast(0.0),
+                                "deliveredQty" to it.deliveredQty.coerceAtLeast(0.0)
+                            )
+                        },
+                        "partialDelivery" to dn.partialDelivery,
+                        "deferredDeliveryOrder" to dn.deferredDeliveryOrder,
+                        "documentationPhotoFileName" to dn.documentationPhotoFileName.trim().take(120),
+                        "documentationPhotoDriveFileId" to dn.documentationPhotoDriveFileId.trim().take(160),
+                        "createdByName" to dn.createdByName.trim().take(80),
+                        "note" to dn.note.trim().take(240),
+                        "printCount" to dn.printCount.coerceAtLeast(0L),
+                        "lastPrintedAtMillis" to dn.lastPrintedAtMillis.coerceAtLeast(0L),
+                        "forwardedDeductionNote" to dn.forwardedDeductionNote.trim().take(320),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docId in existingIds.storeDeliveryNoteIds) {
+                        ops.add(BatchOp.UpdateOp(ref, common))
+                    } else {
+                        ops.add(BatchOp.SetOp(ref, common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())))
+                    }
+                }
+            }
+
+            // 15. Mode Toko: Store Stock Adjustments
+            val adjCol = userDoc.collection("storeStockAdjustments")
+            archive.storeStockAdjustments.forEachIndexed { idx, adj ->
+                if (adj.sourceProductId.isBlank() || adj.sourceQty <= 0.0) {
+                    skipped++
+                } else {
+                    val docId = sanitizeDocId(adj.id, "restored_adj_${adj.adjustmentDateMillis}_$idx")
+                    val ref = adjCol.document(docId)
+                    val safeType = if (adj.adjustmentType in setOf("STOCK_LOSS", "MANUFACTURE")) adj.adjustmentType else "STOCK_LOSS"
+                    val common = mapOf(
+                        "adjustmentDateMillis" to adj.adjustmentDateMillis.coerceAtLeast(0L),
+                        "voucherNumber" to adj.voucherNumber.trim().take(40),
+                        "adjustmentType" to safeType,
+                        "sourceProductId" to adj.sourceProductId.take(120),
+                        "sourceProductName" to adj.sourceProductName.take(120),
+                        "sourceUnit" to adj.sourceUnit.take(30),
+                        "sourceQty" to adj.sourceQty.coerceAtLeast(0.0),
+                        "sourceFifoUnitCost" to adj.sourceFifoUnitCost.coerceAtLeast(0.0),
+                        "totalFifoCost" to adj.totalFifoCost.coerceAtLeast(0.0),
+                        "targetProductId" to adj.targetProductId.take(120),
+                        "targetProductName" to adj.targetProductName.take(120),
+                        "targetUnit" to adj.targetUnit.take(30),
+                        "targetQty" to adj.targetQty.coerceAtLeast(0.0),
+                        "targetDerivedUnitCost" to adj.targetDerivedUnitCost.coerceAtLeast(0.0),
+                        "linkedExpenseId" to adj.linkedExpenseId.take(120),
+                        "reason" to adj.reason.trim().take(240),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (docId in existingIds.storeAdjustmentIds) {
+                        ops.add(BatchOp.UpdateOp(ref, common))
+                    } else {
+                        ops.add(BatchOp.SetOp(ref, common + mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp())))
                     }
                 }
             }

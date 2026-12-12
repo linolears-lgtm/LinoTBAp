@@ -17,8 +17,10 @@ import com.example.data.model.DeductionType
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
+import com.example.domain.CompactWeighingReceiptFormatter
 import com.example.domain.Formatters
 import com.example.domain.LinkedNoteAllocationDetail
+import com.example.domain.MergedWeighingReceiptData
 import com.example.domain.ReceiptDataBuilder
 import com.example.domain.ReceiptPaymentHistoryItem
 import java.io.File
@@ -86,20 +88,42 @@ object ReceiptExporter {
             paymentHistory.forEach { item ->
                 sb.appendLine("• ${Formatters.formatDateTime(item.dateMillis)}")
                 sb.appendLine("  ${item.label} : ${Formatters.formatRupiah(item.amount)}")
+                if (item.detail.isNotBlank()) {
+                    sb.appendLine("  Transfer : ${item.detail}")
+                }
             }
             if (transaction.unpaidAmount > 0.5) {
                 sb.appendLine("Sisa Belum Bayar : *${Formatters.formatRupiah(transaction.unpaidAmount)}*")
             }
         } else if (transaction.settledAmount > 0.5 || transaction.cashPaid > 0.0 || transaction.bankPaid > 0.0 || transaction.unpaidAmount > 0.0) {
             sb.appendLine("------------------------------")
-            if (transaction.settledAmount > 0.5) {
-                sb.appendLine("Potong Saldo : ${Formatters.formatRupiah(transaction.settledAmount)}")
+            val nonOffsetSettled = (transaction.settledAmount - transaction.totalOffsetAmount).coerceAtLeast(0.0)
+            if (nonOffsetSettled > 0.5) {
+                sb.appendLine("Potong Saldo : ${Formatters.formatRupiah(nonOffsetSettled)}")
+            }
+            transaction.noteOffsets.forEach { off ->
+                if (off.amount > 0.5) {
+                    sb.appendLine("Potong Nota (${off.counterpartLabel.ifBlank { "Nota Lain" }}) : ${Formatters.formatRupiah(off.amount)}")
+                }
             }
             if (transaction.cashPaid > 0.0) {
-                sb.appendLine("Bayar Tunai  : ${Formatters.formatRupiah(transaction.cashPaid)}")
+                val cashLabel = if (transaction.cashAccountName.isNotBlank()) {
+                    "Bayar Tunai (${transaction.cashAccountName})"
+                } else {
+                    "Bayar Tunai"
+                }
+                sb.appendLine("$cashLabel : ${Formatters.formatRupiah(transaction.cashPaid)}")
             }
             if (transaction.bankPaid > 0.0) {
-                sb.appendLine("Bayar Bank   : ${Formatters.formatRupiah(transaction.bankPaid)}")
+                val bankLabel = if (transaction.bankAccountName.isNotBlank()) {
+                    "Bayar Bank (${transaction.bankAccountName})"
+                } else {
+                    "Bayar Bank"
+                }
+                sb.appendLine("$bankLabel : ${Formatters.formatRupiah(transaction.bankPaid)}")
+                if (transaction.bankTransferDetail.isNotBlank()) {
+                    sb.appendLine("Transfer Bank: ${transaction.bankTransferDetail}")
+                }
             }
             if (transaction.unpaidAmount > 0.0) {
                 sb.appendLine("Sisa Belum Bayar : *${Formatters.formatRupiah(transaction.unpaidAmount)}*")
@@ -205,6 +229,87 @@ object ReceiptExporter {
         }
     }
 
+    fun shareMergedCompactTextToWhatsApp(
+        context: Context,
+        merged: MergedWeighingReceiptData,
+        profile: BusinessProfile,
+        partyNetBalance: Double? = null
+    ) {
+        val text = CompactWeighingReceiptFormatter.buildWhatsAppText(merged, profile, partyNetBalance)
+        val waPackage = resolveWhatsAppPackage(context)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            if (waPackage != null) setPackage(waPackage)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            if (waPackage != null) {
+                context.startActivity(sendIntent)
+            } else {
+                context.startActivity(Intent.createChooser(sendIntent, "Kirim Nota Gabungan"))
+            }
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(fallback, "Kirim Nota Gabungan"))
+        }
+    }
+
+    fun shareMergedCompactPngToWhatsApp(
+        context: Context,
+        merged: MergedWeighingReceiptData,
+        profile: BusinessProfile,
+        partyNetBalance: Double? = null
+    ): Result<Unit> {
+        return try {
+            val bitmap = ThermalReceiptPrinter.renderMergedCompactThermalBitmap(merged, profile, partyNetBalance)
+            val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
+            val file = File(receiptsDir, "nota_gabungan_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bitmap.recycle()
+
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val caption = "${merged.title} - ${merged.sellerName} (${merged.lines.size} item) | Total: ${Formatters.formatRupiah(merged.grandTotal)}"
+            val waPackage = resolveWhatsAppPackage(context)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (waPackage != null) setPackage(waPackage)
+            }
+            try {
+                if (waPackage != null) {
+                    context.startActivity(shareIntent)
+                } else {
+                    val chooser = Intent.createChooser(shareIntent, "Bagikan Gambar Nota Gabungan")
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(chooser)
+                }
+            } catch (_: Exception) {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, caption)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(fallback, "Bagikan Gambar Nota Gabungan"))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun buildFinancialReceiptText(
         entry: DebtLedgerEntry,
         profile: BusinessProfile,
@@ -228,7 +333,11 @@ object ReceiptExporter {
         sb.appendLine("*$docTitle*")
         sb.appendLine("Waktu   : ${Formatters.formatDateTime(entry.entryDateMillis)}")
         sb.appendLine("${if (isBayar) "Kepada" else "Dari"}  : ${entry.contactName}")
-        sb.appendLine("Metode  : ${entry.resolvedPaymentMethod().label}")
+        val methodLabel = entry.accountName.ifBlank { entry.resolvedPaymentMethod().label }
+        sb.appendLine("Metode  : $methodLabel")
+        if (entry.bankTransferDetail.isNotBlank()) {
+            sb.appendLine("Transfer: ${entry.bankTransferDetail}")
+        }
         sb.appendLine("Nominal : *${Formatters.formatRupiah(entry.amount)}*")
         if (entry.note.isNotBlank()) {
             sb.appendLine("Catatan : ${entry.note}")
@@ -511,6 +620,30 @@ object ReceiptExporter {
         canvas.drawText(text, x, y, fitted)
     }
 
+    private fun wrapTextLines(
+        text: String,
+        paint: Paint,
+        maxWidth: Float
+    ): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (maxWidth <= 20f || paint.measureText(clean) <= maxWidth) return listOf(clean)
+        val words = clean.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = ""
+        words.forEach { word ->
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = candidate
+            } else {
+                if (current.isNotEmpty()) lines.add(current)
+                current = word
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current)
+        return lines
+    }
+
     private data class ColonSummaryRow(
         val label: String,
         val value: String,
@@ -611,7 +744,12 @@ object ReceiptExporter {
             (if (transaction.cashPaid > 0.0) 1 else 0) +
             (if (transaction.bankPaid > 0.0) 1 else 0) +
             (if (transaction.unpaidAmount > 0.0) 1 else 0)
-        val historyExtraHeight = if (paymentHistory.isNotEmpty()) 110 + paymentHistory.size * 92 else 0
+        val historyDetailExtra = paymentHistory.count { it.detail.isNotBlank() } * 110
+        val historyExtraHeight = if (paymentHistory.isNotEmpty()) {
+            110 + paymentHistory.size * 92 + historyDetailExtra
+        } else {
+            if (transaction.bankTransferDetail.isNotBlank()) 130 else 0
+        }
         val balanceFooter = ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance)
         val balanceExtraHeight = if (balanceFooter != null) 140 else 0
         val estimatedHeight = (
@@ -860,6 +998,11 @@ object ReceiptExporter {
         )
 
         y += totalBoxHeight + 36f
+        val transferDetailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F3D2E")
+            textSize = 25f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
         if (paymentHistory.isNotEmpty()) {
             canvas.drawText("RIWAYAT PEMBAYARAN", pad, y, sectionTitlePaint)
             y += 38f
@@ -871,20 +1014,55 @@ object ReceiptExporter {
                 canvas.drawText(Formatters.formatDateTime(item.dateMillis), pad, y, timeSmallPaint)
                 y += 34f
                 drawSummaryRow(item.label, Formatters.formatRupiah(item.amount), boldHighlight = false)
+                if (item.detail.isNotBlank()) {
+                    val detailLines = wrapTextLines("Transfer: ${item.detail}", transferDetailPaint, usableWidth - 16f)
+                    detailLines.forEach { line ->
+                        canvas.drawText(line, pad + 12f, y - 10f, transferDetailPaint)
+                        y += 32f
+                    }
+                    y += 4f
+                }
             }
             if (transaction.unpaidAmount > 0.5) {
                 drawSummaryRow("Sisa Belum Bayar", Formatters.formatRupiah(transaction.unpaidAmount), true)
             }
             y += 8f
         } else if (transaction.settledAmount > 0.5 || transaction.cashPaid > 0.0 || transaction.bankPaid > 0.0 || transaction.unpaidAmount > 0.0) {
-            if (transaction.settledAmount > 0.5) {
-                drawSummaryRow("Potong Saldo", Formatters.formatRupiah(transaction.settledAmount))
+            val nonOffsetSettled = (transaction.settledAmount - transaction.totalOffsetAmount).coerceAtLeast(0.0)
+            if (nonOffsetSettled > 0.5) {
+                drawSummaryRow("Potong Saldo", Formatters.formatRupiah(nonOffsetSettled))
+            }
+            transaction.noteOffsets.forEach { off ->
+                if (off.amount > 0.5) {
+                    drawSummaryRow(
+                        "Potong Nota (${off.counterpartLabel.ifBlank { "Nota Lain" }})".take(38),
+                        Formatters.formatRupiah(off.amount)
+                    )
+                }
             }
             if (transaction.cashPaid > 0.0) {
-                drawSummaryRow("Dibayar Kas Tunai", Formatters.formatRupiah(transaction.cashPaid))
+                val cashLabel = if (transaction.cashAccountName.isNotBlank()) {
+                    "Tunai (${transaction.cashAccountName})"
+                } else {
+                    "Dibayar Kas Tunai"
+                }
+                drawSummaryRow(cashLabel, Formatters.formatRupiah(transaction.cashPaid))
             }
             if (transaction.bankPaid > 0.0) {
-                drawSummaryRow("Dibayar Kas Bank", Formatters.formatRupiah(transaction.bankPaid))
+                val bankLabel = if (transaction.bankAccountName.isNotBlank()) {
+                    "Bank (${transaction.bankAccountName})"
+                } else {
+                    "Dibayar Kas Bank"
+                }
+                drawSummaryRow(bankLabel, Formatters.formatRupiah(transaction.bankPaid))
+                if (transaction.bankTransferDetail.isNotBlank()) {
+                    val detailLines = wrapTextLines("Transfer: ${transaction.bankTransferDetail}", transferDetailPaint, usableWidth - 16f)
+                    detailLines.forEach { line ->
+                        canvas.drawText(line, pad + 12f, y - 10f, transferDetailPaint)
+                        y += 32f
+                    }
+                    y += 4f
+                }
             }
             if (transaction.unpaidAmount > 0.0) {
                 drawSummaryRow("Sisa Belum Bayar", Formatters.formatRupiah(transaction.unpaidAmount), true)
@@ -963,9 +1141,11 @@ object ReceiptExporter {
         val headerExtraLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
             (if (profile.businessPhone.isNotBlank()) 1 else 0)
         val balanceFooter = ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance)
+        val transferExtraHeight = if (entry.bankTransferDetail.isNotBlank()) 130 else 0
         val estimatedHeight = (
             980 +
                 headerExtraLines * 42 +
+                transferExtraHeight +
                 (if (hasLinked) 140 + linkedNotes.size * 310 else 80) +
                 (if (balanceFooter != null) 140 else 0)
             ).coerceAtLeast(1080)
@@ -1054,7 +1234,20 @@ object ReceiptExporter {
         drawMetaRow("Waktu", Formatters.formatDateTime(entry.entryDateMillis))
         drawMetaRow(if (isBayar) "Kepada" else "Dari", entry.contactName)
         drawMetaRow("Jenis", if (isBayar) "Bayar (Uang Keluar)" else "Terima (Uang Masuk)")
-        drawMetaRow("Metode", entry.resolvedPaymentMethod().label)
+        drawMetaRow("Metode", entry.accountName.ifBlank { entry.resolvedPaymentMethod().label })
+        if (entry.bankTransferDetail.isNotBlank()) {
+            val transferPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#0F3D2E")
+                textSize = 26f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val lines = wrapTextLines("Transfer: ${entry.bankTransferDetail}", transferPaint, usableWidth)
+            lines.forEach { line ->
+                canvas.drawText(line, pad, y, transferPaint)
+                y += 34f
+            }
+            y += 6f
+        }
         if (entry.note.isNotBlank()) {
             drawMetaRow("Catatan", entry.note.take(48))
         }

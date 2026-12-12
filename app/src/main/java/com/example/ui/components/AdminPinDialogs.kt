@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.auth.reauthenticateOwnerGoogleAccount
+import com.example.util.PinSecurityHelper
 import com.example.viewmodel.AppViewModel
 
 @Composable
@@ -80,7 +81,7 @@ fun AdminPinUnlockDialog(
                 Text("Batal")
             }
             Button(
-                enabled = !isVerifying && pin.length in 4..6,
+                enabled = !isVerifying && PinSecurityHelper.isValidPinFormat(pin),
                 onClick = {
                     isVerifying = true
                     errorMessage = null
@@ -118,24 +119,24 @@ fun AdminPinUnlockDialog(
         }
     ) {
         Text(
-            text = "Masukkan PIN Admin 4 angka untuk membuka akses penuh Dashboard, Buku Besar, Penjualan, dan Pengaturan di perangkat ini.",
+            text = "Masukkan PIN Admin (4–8 karakter angka/huruf) untuk membuka akses penuh Dashboard, Buku Besar, Penjualan, dan Pengaturan di perangkat ini.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedTextField(
             value = pin,
             onValueChange = { input ->
-                pin = input.filter(Char::isDigit).take(6)
+                pin = PinSecurityHelper.sanitizePinInput(input)
                 errorMessage = null
             },
-            label = { Text("PIN Admin") },
-            placeholder = { Text("4 angka") },
+            label = { Text("PIN Admin (4-8 karakter)") },
+            placeholder = { Text("Angka / huruf (4-8 karakter)") },
             singleLine = true,
             enabled = !isVerifying,
             isError = errorMessage != null,
             visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.NumberPassword,
+                keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done
             ),
             trailingIcon = {
@@ -199,7 +200,7 @@ fun SetAdminPinDialog(
 
     KeyboardAwareFormDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        title = if (hasExistingPin) "Ubah PIN Admin (4 Angka)" else "Buat PIN Admin (4 Angka)",
+        title = if (hasExistingPin) "Ubah PIN Admin (4–8 Karakter)" else "Buat PIN Admin (4–8 Karakter)",
         headerLeading = {
             Icon(
                 imageVector = Icons.Filled.AdminPanelSettings,
@@ -218,11 +219,11 @@ fun SetAdminPinDialog(
                 enabled = !isSaving,
                 onClick = {
                     when {
-                        hasExistingPin && oldPin.length !in 4..6 -> {
+                        hasExistingPin && !PinSecurityHelper.isValidPinFormat(oldPin) -> {
                             errorMessage = "Masukkan PIN Admin lama terlebih dahulu."
                         }
-                        newPin.length != 4 -> {
-                            errorMessage = "PIN Admin baru harus tepat 4 angka."
+                        !PinSecurityHelper.isValidNewAdminPinFormat(newPin) -> {
+                            errorMessage = "PIN Admin baru harus 4–8 karakter (angka atau huruf kecil/besar)."
                         }
                         newPin != confirmPin -> {
                             errorMessage = "Konfirmasi PIN tidak sama dengan PIN baru."
@@ -267,9 +268,9 @@ fun SetAdminPinDialog(
     ) {
         Text(
             text = if (hasExistingPin) {
-                "Masukkan PIN Admin lama lalu tentukan PIN baru tepat 4 angka. PIN ini juga melindungi penghapusan riwayat transaksi."
+                "Masukkan PIN Admin lama lalu tentukan PIN baru 4–8 karakter (boleh angka dan huruf kecil/besar). PIN ini juga melindungi penghapusan riwayat transaksi."
             } else {
-                "PIN Admin 4 angka melindungi penghapusan riwayat transaksi, menu Keuangan, Penjualan, & penguncian HP Karyawan."
+                "PIN Admin (4–8 karakter: angka/huruf) melindungi penghapusan riwayat transaksi, Stok Awal, menu Keuangan, Penjualan, & pairing HP Karyawan."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -279,7 +280,7 @@ fun SetAdminPinDialog(
             OutlinedTextField(
                 value = oldPin,
                 onValueChange = { input ->
-                    oldPin = input.filter(Char::isDigit).take(6)
+                    oldPin = PinSecurityHelper.sanitizePinInput(input)
                     errorMessage = null
                 },
                 label = { Text("PIN Admin Lama") },
@@ -287,7 +288,7 @@ fun SetAdminPinDialog(
                 enabled = !isSaving,
                 visualTransformation = visual,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.NumberPassword,
+                    keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Next
                 ),
                 modifier = Modifier
@@ -300,16 +301,16 @@ fun SetAdminPinDialog(
         OutlinedTextField(
             value = newPin,
             onValueChange = { input ->
-                newPin = input.filter(Char::isDigit).take(4)
+                newPin = PinSecurityHelper.sanitizePinInput(input)
                 errorMessage = null
             },
-            label = { Text(if (hasExistingPin) "PIN Admin Baru (4 angka)" else "PIN Admin (4 angka)") },
-            placeholder = { Text("Contoh: 1234") },
+            label = { Text(if (hasExistingPin) "PIN Admin Baru (4-8 karakter)" else "PIN Admin (4-8 karakter)") },
+            placeholder = { Text("Contoh: 1234 atau Bos99") },
             singleLine = true,
             enabled = !isSaving,
             visualTransformation = visual,
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.NumberPassword,
+                keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Next
             ),
             trailingIcon = {
@@ -329,15 +330,15 @@ fun SetAdminPinDialog(
         OutlinedTextField(
             value = confirmPin,
             onValueChange = { input ->
-                confirmPin = input.filter(Char::isDigit).take(4)
+                confirmPin = PinSecurityHelper.sanitizePinInput(input)
                 errorMessage = null
             },
-            label = { Text("Konfirmasi PIN Admin (4 angka)") },
+            label = { Text("Konfirmasi PIN Admin (4-8 karakter)") },
             singleLine = true,
             enabled = !isSaving,
             visualTransformation = visual,
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.NumberPassword,
+                keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done
             ),
             modifier = Modifier
@@ -436,15 +437,15 @@ fun AdminPinDeleteConfirmDialog(
                     tint = MaterialTheme.colorScheme.primary
                 )
             },
-            title = { Text("PIN Admin 4 Angka Diperlukan") },
+            title = { Text("PIN Admin Diperlukan") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Untuk keamanan data pembukuan, penghapusan \"$itemTitle\" memerlukan PIN Admin 4 angka.",
+                        text = "Untuk keamanan data pembukuan, penghapusan \"$itemTitle\" memerlukan PIN Admin (4–8 karakter).",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "Anda belum mengatur PIN Admin. Buat PIN 4 angka sekarang agar riwayat transaksi terlindungi.",
+                        text = "Anda belum mengatur PIN Admin. Buat PIN 4–8 karakter sekarang agar riwayat transaksi terlindungi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -455,7 +456,7 @@ fun AdminPinDeleteConfirmDialog(
                     onClick = { showCreatePinDialog = true },
                     modifier = Modifier.testTag("delete_guard_create_pin_button")
                 ) {
-                    Text("Buat PIN 4 Angka", fontWeight = FontWeight.Bold)
+                    Text("Buat PIN Admin", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -480,7 +481,7 @@ fun AdminPinDeleteConfirmDialog(
                 Text("Batal")
             }
             Button(
-                enabled = pin.length in 4..6,
+                enabled = PinSecurityHelper.isValidPinFormat(pin),
                 onClick = {
                     appViewModel.verifyAdminPinForAction(
                         enteredPin = pin,
@@ -529,16 +530,16 @@ fun AdminPinDeleteConfirmDialog(
         OutlinedTextField(
             value = pin,
             onValueChange = { input ->
-                pin = input.filter(Char::isDigit).take(6)
+                pin = PinSecurityHelper.sanitizePinInput(input)
                 errorMessage = null
             },
-            label = { Text("Masukkan PIN Admin (4 angka)") },
-            placeholder = { Text("••••") },
+            label = { Text("Masukkan PIN Admin (4-8 karakter)") },
+            placeholder = { Text("Angka / huruf") },
             singleLine = true,
             isError = errorMessage != null,
             visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.NumberPassword,
+                keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done
             ),
             trailingIcon = {
@@ -661,7 +662,7 @@ fun ForgotAdminPinResetDialog(
                     enabled = !isSaving,
                     onClick = {
                         when {
-                            newPin.length != 4 -> errorMessage = "PIN Admin baru harus tepat 4 angka."
+                            !PinSecurityHelper.isValidNewAdminPinFormat(newPin) -> errorMessage = "PIN Admin baru harus 4–8 karakter (angka/huruf)."
                             newPin != confirmPin -> errorMessage = "Konfirmasi PIN tidak sama."
                             else -> {
                                 isSaving = true
@@ -729,7 +730,7 @@ fun ForgotAdminPinResetDialog(
                 }
             }
             Text(
-                text = "Setelah verifikasi Google berhasil, Anda dapat langsung membuat PIN Admin 4 angka yang baru.",
+                text = "Setelah verifikasi Google berhasil, Anda dapat langsung membuat PIN Admin (4–8 karakter) yang baru.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -761,16 +762,16 @@ fun ForgotAdminPinResetDialog(
             OutlinedTextField(
                 value = newPin,
                 onValueChange = { input ->
-                    newPin = input.filter(Char::isDigit).take(4)
+                    newPin = PinSecurityHelper.sanitizePinInput(input)
                     errorMessage = null
                 },
-                label = { Text("PIN Admin Baru (4 angka)") },
-                placeholder = { Text("Contoh: 1234") },
+                label = { Text("PIN Admin Baru (4-8 karakter)") },
+                placeholder = { Text("Contoh: 1234 atau Bos99") },
                 singleLine = true,
                 enabled = !isSaving,
                 visualTransformation = visual,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.NumberPassword,
+                    keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Next
                 ),
                 trailingIcon = {
@@ -789,15 +790,15 @@ fun ForgotAdminPinResetDialog(
             OutlinedTextField(
                 value = confirmPin,
                 onValueChange = { input ->
-                    confirmPin = input.filter(Char::isDigit).take(4)
+                    confirmPin = PinSecurityHelper.sanitizePinInput(input)
                     errorMessage = null
                 },
-                label = { Text("Konfirmasi PIN Baru (4 angka)") },
+                label = { Text("Konfirmasi PIN Baru (4-8 karakter)") },
                 singleLine = true,
                 enabled = !isSaving,
                 visualTransformation = visual,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.NumberPassword,
+                    keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done
                 ),
                 modifier = Modifier
@@ -818,7 +819,7 @@ fun ForgotAdminPinResetDialog(
 }
 
 /**
- * Startup reminder shown every time the Admin opens the app if 4-digit Admin PIN has never been configured.
+ * Startup reminder shown every time the Admin opens the app if Admin PIN has never been configured.
  */
 @Composable
 fun AdminPinSetupReminderDialog(
@@ -836,14 +837,14 @@ fun AdminPinSetupReminderDialog(
         },
         title = {
             Text(
-                text = "Atur PIN Admin 4 Angka",
+                text = "Atur PIN Admin (4–8 Karakter)",
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "PIN Admin 4 angka belum pernah diatur pada akun usaha ini.",
+                    text = "PIN Admin belum pernah diatur pada akun usaha ini. Anda dapat menggunakan 4–8 karakter (angka dan/atau huruf).",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(

@@ -16,14 +16,22 @@ object PinSecurityHelper {
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_BYTES = 16
 
-    /** Strictly 4 digits for newly created or updated Admin PINs. */
+    /** 4 to 8 alphanumeric characters (digits 0-9, lowercase a-z, uppercase A-Z) for Admin PINs. */
     fun isValidNewAdminPinFormat(pin: String): Boolean {
-        return pin.length == 4 && pin.all { it.isDigit() }
+        return pin.length in 4..8 && pin.all { it.isAsciiAlphaNumeric() }
     }
 
-    /** Backward-compatible check for verifying existing 4..6 digit Admin PIN hashes. */
+    /** Validates both legacy 4..6 digit PINs and new 4..8 alphanumeric PINs. */
     fun isValidPinFormat(pin: String): Boolean {
-        return pin.length in 4..6 && pin.all { it.isDigit() }
+        return pin.length in 4..8 && pin.all { it.isAsciiAlphaNumeric() }
+    }
+
+    fun sanitizePinInput(raw: String): String {
+        return raw.filter { it.isAsciiAlphaNumeric() }.take(8)
+    }
+
+    private fun Char.isAsciiAlphaNumeric(): Boolean {
+        return this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z'
     }
 
     fun generateSaltHex(): String {
@@ -51,6 +59,24 @@ object PinSecurityHelper {
             val expected = expectedHashHex.hexToBytes()
             MessageDigest.isEqual(computed, expected)
         }.getOrDefault(false)
+    }
+
+    fun normalizeEmailKey(email: String): String {
+        return email.trim().lowercase(java.util.Locale.US)
+    }
+
+    fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+        return digest.toHexString()
+    }
+
+    /**
+     * Deterministic salted SHA-256 hash used exclusively for server-side Firestore Rules
+     * verification during personal-email Staff pairing (`security/pinVerifier`).
+     */
+    fun computeTeamPairingHash(saltHex: String, pin: String): String {
+        return sha256Hex("${saltHex.trim()}:${pin.trim()}")
     }
 
     private fun ByteArray.toHexString(): String {

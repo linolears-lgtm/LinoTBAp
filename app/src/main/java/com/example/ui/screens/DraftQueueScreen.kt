@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
@@ -83,7 +84,9 @@ import com.example.data.model.StaffDraftKind
 import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
 import com.example.data.model.WeighingDraft
+import com.example.domain.AccountBalanceCalculator
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
 import com.example.domain.StaffEditAuditCalculator
 import com.example.domain.StaffEditDiffReport
 import com.example.domain.StaffFieldChange
@@ -96,6 +99,7 @@ import com.example.ui.theme.WhatsAppGreen
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
+import kotlinx.coroutines.launch
 
 private enum class ReviewQueueFilter(val label: String) {
     ALL("Semua"),
@@ -118,14 +122,18 @@ fun DraftQueueScreen(
     val adaptive = LocalAdaptiveLayout.current
     val draftsState by appViewModel.weighingDraftsState.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
+    val weighingOnlyMode by appViewModel.weighingOnlyMode.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var activeFilter by remember { mutableStateOf(ReviewQueueFilter.ALL) }
     var selectedDraftKey by remember { mutableStateOf<String?>(null) }
     var dialogDraftKey by remember { mutableStateOf<String?>(null) }
     var pendingPrintDraft by remember { mutableStateOf<WeighingDraft?>(null) }
     var pendingDeleteDraft by remember { mutableStateOf<WeighingDraft?>(null) }
+    var pendingSaveRecordDraft by remember { mutableStateOf<WeighingDraft?>(null) }
     var isApprovingEceran by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusBanner) {
@@ -151,13 +159,16 @@ fun DraftQueueScreen(
         }
     }
 
-    val approveEceranAndAdvance: (WeighingDraft) -> Unit = { draft ->
+    val approveEceranAndAdvance: (WeighingDraft, String?) -> Unit = { draft, overrideCashAccountId ->
         if (!isApprovingEceran) {
             isApprovingEceran = true
             val currentIdx = filteredDrafts.indexOfFirst { it.draft.id == draft.id }
             val nextCandidateKey = filteredDrafts.getOrNull(currentIdx + 1)?.let(::draftKey)
                 ?: filteredDrafts.getOrNull(currentIdx - 1)?.let(::draftKey)
-            appViewModel.approveEceranDraftToTransaction(draft) {
+            appViewModel.approveEceranDraftToTransaction(
+                draft = draft,
+                overrideCashAccountId = overrideCashAccountId
+            ) {
                 isApprovingEceran = false
                 selectedDraftKey = nextCandidateKey
                 if (dialogDraftKey != null) {
@@ -360,6 +371,7 @@ fun DraftQueueScreen(
                                         AdminReviewDetailPane(
                                             item = activeDraft,
                                             profile = businessProfile,
+                                            accountSnapshot = multiAccountSnapshot,
                                             currentIndex = activeIndex,
                                             totalCount = filteredDrafts.size,
                                             isApprovingEceran = isApprovingEceran,
@@ -371,11 +383,15 @@ fun DraftQueueScreen(
                                                 val next = filteredDrafts.getOrNull(activeIndex + 1)
                                                 if (next != null) selectedDraftKey = draftKey(next)
                                             },
-                                            onApproveEceran = { approveEceranAndAdvance(activeDraft.draft) },
+                                            onApproveEceran = { chosenAccountId ->
+                                                approveEceranAndAdvance(activeDraft.draft, chosenAccountId)
+                                            },
                                             onEditEceranInForm = { onEditEceranInForm(activeDraft.draft) },
                                             onProcessNota30Purchase = { onProcessNota30Purchase(activeDraft.draft) },
                                             onProcessNota300Purchase = { onProcessNota300Purchase(activeDraft.draft) },
                                             onProcessAsSale = { onProcessAsSale(activeDraft.draft) },
+                                            onSaveToWeighingRecords = { pendingSaveRecordDraft = activeDraft.draft },
+                                            weighingOnlyMode = weighingOnlyMode,
                                             onPrintSlip = { pendingPrintDraft = activeDraft.draft },
                                             onSharePng = { shareAdminReviewPng(context, activeDraft.draft, businessProfile) },
                                             onDeleteDraft = { pendingDeleteDraft = activeDraft.draft }
@@ -466,8 +482,11 @@ fun DraftQueueScreen(
                     AdminReviewDetailContent(
                         item = activeDialogDraft,
                         profile = businessProfile,
+                        accountSnapshot = multiAccountSnapshot,
                         isApprovingEceran = isApprovingEceran,
-                        onApproveEceran = { approveEceranAndAdvance(activeDialogDraft.draft) },
+                        onApproveEceran = { chosenAccountId ->
+                            approveEceranAndAdvance(activeDialogDraft.draft, chosenAccountId)
+                        },
                         onEditEceranInForm = {
                             dialogDraftKey = null
                             onEditEceranInForm(activeDialogDraft.draft)
@@ -484,6 +503,11 @@ fun DraftQueueScreen(
                             dialogDraftKey = null
                             onProcessAsSale(activeDialogDraft.draft)
                         },
+                        onSaveToWeighingRecords = {
+                            dialogDraftKey = null
+                            pendingSaveRecordDraft = activeDialogDraft.draft
+                        },
+                        weighingOnlyMode = weighingOnlyMode,
                         onPrintSlip = { pendingPrintDraft = activeDialogDraft.draft },
                         onSharePng = { shareAdminReviewPng(context, activeDialogDraft.draft, businessProfile) },
                         onDeleteDraft = {
@@ -565,6 +589,48 @@ fun DraftQueueScreen(
             dismissButton = {
                 TextButton(onClick = { pendingDeleteDraft = null }) {
                     Text("Batal")
+                }
+            }
+        )
+    }
+
+    val recordDraft = pendingSaveRecordDraft
+    if (recordDraft != null) {
+        NonLedgerWeighingSaveDialog(
+            partyName = recordDraft.partyName,
+            commodityName = recordDraft.commodityName,
+            weightAfterSackKg = recordDraft.netAfterSackKg,
+            sackCount = recordDraft.sackCount.toInt(),
+            onDismiss = { pendingSaveRecordDraft = null },
+            onConfirmSave = { moistureKg, dirtKg, extraNote ->
+                val targetDraft = recordDraft
+                pendingSaveRecordDraft = null
+                val currentIdx = filteredDrafts.indexOfFirst { it.draft.id == targetDraft.id }
+                val nextCandidateKey = filteredDrafts.getOrNull(currentIdx + 1)?.let(::draftKey)
+                    ?: filteredDrafts.getOrNull(currentIdx - 1)?.let(::draftKey)
+                val mergedNote = listOf(targetDraft.note.trim(), extraNote.trim())
+                    .filter { it.isNotBlank() }
+                    .joinToString(" • ")
+                val record = com.example.data.model.WeighingRecord(
+                    recordDateMillis = targetDraft.weighingDateMillis,
+                    gridCapacity = targetDraft.effectiveGridCapacity(),
+                    partyName = targetDraft.partyName,
+                    commodityName = targetDraft.commodityName,
+                    weights = targetDraft.weights,
+                    weightCellIndices = targetDraft.weightCellIndices,
+                    grossWeightKg = targetDraft.grossWeightKg,
+                    sackCount = targetDraft.sackCount,
+                    sackTarePerSackKg = targetDraft.sackTarePerSackKg,
+                    autoSackDeductionKg = targetDraft.autoSackDeductionKg,
+                    moistureDeductionKg = moistureKg,
+                    dirtDeductionKg = dirtKg,
+                    netWeightKg = (targetDraft.netAfterSackKg - moistureKg - dirtKg).coerceAtLeast(0.0),
+                    note = mergedNote,
+                    sourceDeviceName = targetDraft.createdByDeviceName.ifBlank { "Karyawan" }
+                )
+                scope.launch {
+                    appViewModel.saveWeighingRecord(record, sourceDraftId = targetDraft.id)
+                    selectedDraftKey = nextCandidateKey
                 }
             }
         )
@@ -903,16 +969,19 @@ private fun ReviewStepperBar(
 private fun AdminReviewDetailPane(
     item: SyncedWeighingDraft,
     profile: BusinessProfile,
+    accountSnapshot: MultiAccountFinancialSnapshot,
     currentIndex: Int,
     totalCount: Int,
     isApprovingEceran: Boolean,
     onPrevItem: () -> Unit,
     onNextItem: () -> Unit,
-    onApproveEceran: () -> Unit,
+    onApproveEceran: (String?) -> Unit,
     onEditEceranInForm: () -> Unit,
     onProcessNota30Purchase: () -> Unit,
     onProcessNota300Purchase: () -> Unit,
     onProcessAsSale: () -> Unit,
+    onSaveToWeighingRecords: () -> Unit,
+    weighingOnlyMode: Boolean,
     onPrintSlip: () -> Unit,
     onSharePng: () -> Unit,
     onDeleteDraft: () -> Unit
@@ -946,12 +1015,15 @@ private fun AdminReviewDetailPane(
                 AdminReviewDetailContent(
                     item = item,
                     profile = profile,
+                    accountSnapshot = accountSnapshot,
                     isApprovingEceran = isApprovingEceran,
                     onApproveEceran = onApproveEceran,
                     onEditEceranInForm = onEditEceranInForm,
                     onProcessNota30Purchase = onProcessNota30Purchase,
                     onProcessNota300Purchase = onProcessNota300Purchase,
                     onProcessAsSale = onProcessAsSale,
+                    onSaveToWeighingRecords = onSaveToWeighingRecords,
+                    weighingOnlyMode = weighingOnlyMode,
                     onPrintSlip = onPrintSlip,
                     onSharePng = onSharePng,
                     onDeleteDraft = onDeleteDraft
@@ -965,12 +1037,15 @@ private fun AdminReviewDetailPane(
 private fun AdminReviewDetailContent(
     item: SyncedWeighingDraft,
     profile: BusinessProfile,
+    accountSnapshot: MultiAccountFinancialSnapshot,
     isApprovingEceran: Boolean,
-    onApproveEceran: () -> Unit,
+    onApproveEceran: (String?) -> Unit,
     onEditEceranInForm: () -> Unit,
     onProcessNota30Purchase: () -> Unit,
     onProcessNota300Purchase: () -> Unit,
     onProcessAsSale: () -> Unit,
+    onSaveToWeighingRecords: () -> Unit,
+    weighingOnlyMode: Boolean,
     onPrintSlip: () -> Unit,
     onSharePng: () -> Unit,
     onDeleteDraft: () -> Unit
@@ -978,6 +1053,17 @@ private fun AdminReviewDetailContent(
     val draft = item.draft
     val kind = draft.resolvedDraftKind()
     val diffReport = remember(draft) { StaffEditAuditCalculator.computeDiff(draft) }
+    val staffWallet = remember(accountSnapshot, draft.createdByDeviceId, draft.createdByDeviceName) {
+        AccountBalanceCalculator.findStaffEceranAccount(
+            accounts = accountSnapshot.allAccountSummaries,
+            staffIdOrDeviceId = draft.createdByDeviceId,
+            staffName = draft.createdByDeviceName
+        )
+    }
+    val defaultCashAccount = accountSnapshot.defaultCashAccount
+    var deductFromStaffWallet by remember(draft.id, staffWallet?.account?.id) {
+        mutableStateOf(staffWallet != null)
+    }
 
     // ADMIN-ONLY SILENT EDIT COMPARISON CARD
     if (diffReport.wasEdited) {
@@ -1172,8 +1258,110 @@ private fun AdminReviewDetailContent(
 
     when (kind) {
         StaffDraftKind.ECERAN -> {
+            if (staffWallet != null) {
+                val projectedRemaining = staffWallet.currentBalance - draft.cashPaid
+                val isShort = projectedRemaining < -0.5
+                val walletAccent = if (isShort) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.tertiary
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = walletAccent.copy(alpha = 0.11f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, walletAccent.copy(alpha = 0.45f), MaterialTheme.shapes.medium)
+                        .testTag("review_staff_eceran_reconciliation_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AccountBalanceWallet,
+                                contentDescription = "Kas Eceran Karyawan",
+                                tint = walletAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "COCOKKAN KAS ECERAN KARYAWAN",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = walletAccent
+                            )
+                        }
+                        DraftMetricLine(
+                            label = staffWallet.account.displayTitle(),
+                            value = Formatters.formatRupiah(staffWallet.currentBalance),
+                            bold = true
+                        )
+                        if (draft.cashPaid > 0.5) {
+                            DraftMetricLine(
+                                label = "Tunai Draf Eceran Ini",
+                                value = "- ${Formatters.formatRupiah(draft.cashPaid)}",
+                                valueColor = MaterialTheme.colorScheme.error
+                            )
+                            HorizontalDivider(color = walletAccent.copy(alpha = 0.25f))
+                            DraftMetricLine(
+                                label = "Estimasi Sisa Pegangan",
+                                value = Formatters.formatRupiah(projectedRemaining),
+                                bold = true,
+                                valueColor = walletAccent
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = deductFromStaffWallet,
+                                    onClick = { deductFromStaffWallet = true },
+                                    label = {
+                                        Text(
+                                            text = "Potong Kas Karyawan",
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("review_payout_staff_wallet_chip")
+                                )
+                                FilterChip(
+                                    selected = !deductFromStaffWallet,
+                                    onClick = { deductFromStaffWallet = false },
+                                    label = {
+                                        Text(
+                                            text = "Potong ${defaultCashAccount?.account?.name ?: "Kas Admin"}",
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("review_payout_admin_cash_chip")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Button(
-                onClick = onApproveEceran,
+                onClick = {
+                    val chosenCashId = when {
+                        draft.cashPaid <= 0.5 -> null
+                        deductFromStaffWallet && staffWallet != null -> staffWallet.account.id
+                        else -> defaultCashAccount?.account?.id
+                    }
+                    onApproveEceran(chosenCashId)
+                },
                 enabled = !isApprovingEceran,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1216,61 +1404,127 @@ private fun AdminReviewDetailContent(
         }
 
         StaffDraftKind.NOTA_30 -> {
-            Button(
-                onClick = onProcessNota30Purchase,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("draft_process_nota30_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Speed,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Proses ke Nota Beli 30", fontWeight = FontWeight.Bold)
+            if (weighingOnlyMode) {
+                Button(
+                    onClick = onSaveToWeighingRecords,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("draft_save_weighing_record_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simpan ke Riwayat Timbang (Tanpa Buku Besar)", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = onProcessNota30Purchase,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("draft_process_nota30_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Speed,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Proses ke Nota Beli 30", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onSaveToWeighingRecords,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("draft_save_weighing_record_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simpan ke Riwayat Timbang (Tanpa Buku Besar)", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
         StaffDraftKind.NOTA_300 -> {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            if (weighingOnlyMode) {
                 Button(
-                    onClick = onProcessNota300Purchase,
+                    onClick = onSaveToWeighingRecords,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("draft_process_purchase_button")
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("draft_save_weighing_record_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Scale,
+                        imageVector = Icons.Filled.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ke Pembelian", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simpan ke Riwayat Timbang (Tanpa Buku Besar)", fontWeight = FontWeight.Bold)
                 }
-                Button(
-                    onClick = onProcessAsSale,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary
-                    ),
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onProcessNota300Purchase,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("draft_process_purchase_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Scale,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Ke Pembelian", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = onProcessAsSale,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("draft_process_sale_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PointOfSale,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Ke Penjualan", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onSaveToWeighingRecords,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("draft_process_sale_button")
+                        .testTag("draft_save_weighing_record_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PointOfSale,
+                        imageVector = Icons.Filled.CheckCircle,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ke Penjualan", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Simpan ke Riwayat Timbang (Tanpa Buku Besar)", fontWeight = FontWeight.SemiBold)
                 }
             }
         }

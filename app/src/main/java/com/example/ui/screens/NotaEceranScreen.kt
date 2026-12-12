@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,11 +27,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -72,20 +76,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.mutableIntStateOf
 import com.example.data.model.ContactType
 import com.example.data.model.DeductionType
+import com.example.data.model.UiState
+import com.example.domain.CompactWeighingReceiptFormatter
 import com.example.domain.Formatters
 import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
+import com.example.domain.PriceMemoryEngine
 import com.example.domain.ReceiptDataBuilder
 import com.example.domain.ThousandRoundingMode
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.MergedCompactReceiptDialog
+import com.example.ui.components.MultiAccountPaymentSection
 import com.example.ui.components.PartyBalanceNotaBanner
+import com.example.ui.components.PriceChangeReminderBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.QuickAddHasilBumiCustomerDialog
+import com.example.ui.components.SellerComboBoxWithQuickAdd
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.ledger.CompactAccountChipRow
+import com.example.ui.screens.ledger.CounterpartyBankTransferCard
 import com.example.ui.screens.nota.SaveDraftSuccessDialog
 import com.example.ui.screens.nota.SaveSuccessDialog
 import com.example.ui.theme.LocalAdaptiveLayout
@@ -94,6 +110,7 @@ import com.example.util.AppPreferencesStore
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
+import com.example.viewmodel.EceranExtraLine
 import com.example.viewmodel.NotaViewModel
 import java.util.Calendar
 import kotlin.math.abs
@@ -107,7 +124,10 @@ fun NotaEceranScreen(
     isStaffLockedMode: Boolean = false,
     staffModeSwitcher: (@Composable () -> Unit)? = null,
     onOpenStaffTodayHistory: (() -> Unit)? = null,
-    onRequestAdminUnlock: (() -> Unit)? = null
+    onRequestAdminUnlock: (() -> Unit)? = null,
+    voiceAutoPrintPending: Boolean = false,
+    onConsumeVoiceAutoPrint: () -> Unit = {},
+    onReturnAfterSave: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
@@ -120,6 +140,42 @@ fun NotaEceranScreen(
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
+    val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val allPurchaseTransactions = remember(transactionsState) {
+        (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
+    }
+
+    var reminderAckTick by remember { mutableIntStateOf(0) }
+    var showQuickAddCustomerDialog by remember { mutableStateOf(false) }
+
+    val priceLookup = remember(
+        state.sellerName,
+        state.isCashNonMember,
+        state.commodityName,
+        allPurchaseTransactions,
+        reminderAckTick
+    ) {
+        PriceMemoryEngine.resolveDefaultPriceAndReminder(
+            sellerName = state.sellerName,
+            isCashNonMember = state.isCashNonMember,
+            commodityName = state.commodityName,
+            transactions = allPurchaseTransactions,
+            prefs = appPrefs
+        )
+    }
+
+    LaunchedEffect(
+        priceLookup.suggestedPricePerKg,
+        state.commodityName,
+        state.sellerName,
+        state.isCashNonMember,
+        state.priceManuallyEdited
+    ) {
+        if (!state.priceManuallyEdited && state.editingStaffDraft == null && state.activeSourceDraftId == null) {
+            notaViewModel.applyDefaultPriceIfNotManuallyEdited(priceLookup.suggestedPricePerKg)
+        }
+    }
 
     val matchedSellerSummary = remember(partySummaries, state.sellerName, isStaffLockedMode) {
         if (isStaffLockedMode || state.sellerName.isBlank()) {
@@ -136,6 +192,12 @@ fun NotaEceranScreen(
     }
     LaunchedEffect(commodityConfigs) {
         notaViewModel.syncCommodityConfigs(commodityConfigs)
+    }
+    LaunchedEffect(multiAccountSnapshot, state.activeSourceDraftId) {
+        notaViewModel.syncDefaultAccounts(multiAccountSnapshot)
+    }
+    LaunchedEffect(matchedSellerSummary?.key, matchedSellerSummary?.savedContact, state.sellerName) {
+        notaViewModel.prefillCounterpartyBank(matchedSellerSummary?.savedContact, state.sellerName)
     }
 
     val useSplitPane = adaptive.useSplitPane
@@ -155,6 +217,40 @@ fun NotaEceranScreen(
     var showResetConfirm by remember { mutableStateOf(false) }
     var showPrintOptionsForSaved by remember { mutableStateOf(false) }
     var showPrintOptionsForSavedDraft by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.savedTransaction) {
+        val tx = state.savedTransaction ?: return@LaunchedEffect
+        PriceMemoryEngine.recordSavedTransactionPriceMemory(tx, allPurchaseTransactions, appPrefs)
+        reminderAckTick++
+    }
+    LaunchedEffect(state.savedMultiTransactions) {
+        if (state.savedMultiTransactions.isNotEmpty()) {
+            state.savedMultiTransactions.forEach { tx ->
+                PriceMemoryEngine.recordSavedTransactionPriceMemory(tx, allPurchaseTransactions, appPrefs)
+            }
+            reminderAckTick++
+        }
+    }
+
+    LaunchedEffect(state.savedTransaction, voiceAutoPrintPending) {
+        val tx = state.savedTransaction
+        if (tx != null && voiceAutoPrintPending) {
+            onConsumeVoiceAutoPrint()
+            val hist = ReceiptDataBuilder.buildPurchasePaymentHistory(tx, debtEntries)
+            val netBal = ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                tx.sellerName,
+                partySummaries
+            )
+            ThermalReceiptPrinter.exportPurchaseImageToSystem(
+                context = context,
+                transaction = tx,
+                profile = businessProfile,
+                paymentHistory = hist,
+                partyNetBalance = netBal
+            )
+        }
+    }
 
     val singleWeightText = state.cells.firstOrNull().orEmpty()
     val isStaffEditing = isStaffLockedMode && state.editingStaffDraft != null
@@ -303,7 +399,11 @@ fun NotaEceranScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "NETTO ${Formatters.formatKg(state.netWeightKg)}",
+                                    text = if (state.isMultiItemEceran) {
+                                        "NETTO ${Formatters.formatKg(state.combinedNetWeightKg)} (${state.totalEceranItemCount} item)"
+                                    } else {
+                                        "NETTO ${Formatters.formatKg(state.netWeightKg)}"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color = MaterialTheme.colorScheme.secondary,
                                     maxLines = 1,
@@ -464,44 +564,134 @@ fun NotaEceranScreen(
 
             // 1. Data Penjual & Barang
             EceranSectionCard(title = "DATA TRANSAKSI") {
-                EditableComboBox(
-                    label = "Nama Penjual / Customer",
-                    value = state.sellerName,
-                    suggestions = savedSellers,
-                    onValueChange = notaViewModel::updateSellerName,
-                    placeholder = "Pilih atau ketik nama penjual",
-                    testTagPrefix = "eceran_seller_combobox"
-                )
-
-                if (matchedSellerSummary != null && abs(matchedSellerSummary.netBalance) > 0.5) {
-                    val canOffset = matchedSellerSummary.netBalance > 0.5
-                    val maxApply = if (state.totalPrice > 0.5) {
-                        minOf(sellerAvailableOffset, state.totalPrice)
-                    } else {
-                        sellerAvailableOffset
-                    }
-                    PartyBalanceNotaBanner(
-                        partyName = matchedSellerSummary.name,
-                        netBalance = matchedSellerSummary.netBalance,
-                        unpaidNoteCount = matchedSellerSummary.unpaidNoteCount,
-                        canOffsetCurrentNote = canOffset,
-                        appliedOffsetAmount = state.balanceOffset,
-                        maxApplicableOffset = maxApply,
-                        onApplyFullOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
-                        onClearOffset = notaViewModel::clearBalanceOffset,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("eceran_party_balance_banner")
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = !state.isCashNonMember,
+                        onClick = { notaViewModel.setCashNonMemberMode(false) },
+                        label = { Text("Nasabah / Langganan", fontSize = 12.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("eceran_mode_member_chip")
+                    )
+                    FilterChip(
+                        selected = state.isCashNonMember,
+                        onClick = { notaViewModel.setCashNonMemberMode(true) },
+                        label = { Text("Cash Non-Langganan (Umum)", fontSize = 12.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Payments,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("eceran_mode_cash_non_member_chip")
                     )
                 }
 
+                if (state.isCashNonMember) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("eceran_cash_non_member_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Payments,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Pembelian Tunai Umum (Non-Langganan)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Otomatis Lunas Tunai atas nama \"${NotaViewModel.CASH_NON_MEMBER_LABEL}\" tanpa input nasabah/kasbon.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    SellerComboBoxWithQuickAdd(
+                        label = "Nama Penjual / Customer",
+                        value = state.sellerName,
+                        suggestions = savedSellers,
+                        onValueChange = notaViewModel::updateSellerName,
+                        placeholder = "Pilih atau ketik nama penjual",
+                        testTagPrefix = "eceran_seller_combobox",
+                        onQuickAddClick = { showQuickAddCustomerDialog = true },
+                        showQuickAdd = !isStaffLockedMode
+                    )
+
+                    if (matchedSellerSummary != null && abs(matchedSellerSummary.netBalance) > 0.5) {
+                        val canOffset = matchedSellerSummary.netBalance > 0.5
+                        val maxApply = if (state.totalPrice > 0.5) {
+                            minOf(sellerAvailableOffset, state.totalPrice)
+                        } else {
+                            sellerAvailableOffset
+                        }
+                        PartyBalanceNotaBanner(
+                            partyName = matchedSellerSummary.name,
+                            netBalance = matchedSellerSummary.netBalance,
+                            unpaidNoteCount = matchedSellerSummary.unpaidNoteCount,
+                            canOffsetCurrentNote = canOffset,
+                            appliedOffsetAmount = state.balanceOffset,
+                            maxApplicableOffset = maxApply,
+                            onApplyFullOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
+                            onClearOffset = notaViewModel::clearBalanceOffset,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("eceran_party_balance_banner")
+                        )
+                    }
+                }
+
                 EditableComboBox(
-                    label = "Jenis Barang",
+                    label = if (state.isMultiItemEceran) "Jenis Barang (#1)" else "Jenis Barang",
                     value = state.commodityName,
                     suggestions = savedCommodities,
                     onValueChange = notaViewModel::updateCommodityName,
                     placeholder = "Pilih atau ketik komoditas",
                     testTagPrefix = "eceran_commodity_combobox"
+                )
+
+                PriceChangeReminderBanner(
+                    reminder = priceLookup.reminder,
+                    onUseLatestCashPrice = { rem ->
+                        appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                        notaViewModel.applyReminderPrice(rem.latestCashPrice)
+                        reminderAckTick++
+                    },
+                    onUseCustomerLastPrice = { rem ->
+                        appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                        notaViewModel.applyReminderPrice(rem.customerLastPrice)
+                        reminderAckTick++
+                    },
+                    onDismiss = { rem ->
+                        appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                        reminderAckTick++
+                    }
                 )
             }
 
@@ -634,6 +824,69 @@ fun NotaEceranScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                }
+            }
+
+            // 2b. Multi-Item / Tambah Timbang Eceran (mirip gaya tambah Jual Toko, compact)
+            if (!isStaffLockedMode) {
+                if (state.eceranExtraLines.isNotEmpty()) {
+                    state.eceranExtraLines.forEachIndexed { idx, extraLine ->
+                        CompactExtraEceranItemCard(
+                            itemNumber = idx + 2,
+                            line = extraLine,
+                            savedCommodities = savedCommodities,
+                            onCommodityChange = { nextComm ->
+                                val lookup = PriceMemoryEngine.resolveDefaultPriceAndReminder(
+                                    sellerName = state.sellerName,
+                                    isCashNonMember = state.isCashNonMember,
+                                    commodityName = nextComm,
+                                    transactions = allPurchaseTransactions,
+                                    prefs = appPrefs
+                                )
+                                notaViewModel.updateEceranExtraLineCommodity(extraLine.id, nextComm, lookup.suggestedPricePerKg)
+                            },
+                            onWeightChange = { notaViewModel.updateEceranExtraLineWeight(extraLine.id, it) },
+                            onPackagingChange = { notaViewModel.updateEceranExtraLinePackaging(extraLine.id, it) },
+                            onDeductionTypeChange = { notaViewModel.updateEceranExtraLineDeductionType(extraLine.id, it) },
+                            onDeductionChange = { notaViewModel.updateEceranExtraLineDeduction(extraLine.id, it) },
+                            onPriceChange = { notaViewModel.updateEceranExtraLinePrice(extraLine.id, it) },
+                            onRemove = { notaViewModel.removeEceranExtraLine(extraLine.id) }
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val defaultComm = state.commodityName.ifBlank { savedCommodities.firstOrNull() ?: "Cengkeh" }
+                        val lookup = PriceMemoryEngine.resolveDefaultPriceAndReminder(
+                            sellerName = state.sellerName,
+                            isCashNonMember = state.isCashNonMember,
+                            commodityName = defaultComm,
+                            transactions = allPurchaseTransactions,
+                            prefs = appPrefs
+                        )
+                        notaViewModel.addEceranExtraLine(defaultComm, lookup.suggestedPricePerKg)
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("eceran_add_extra_item_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Tambah Timbang / Hasil Bumi",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (state.eceranExtraLines.isEmpty()) {
+                            "Tambah Timbang / Hasil Bumi Lain"
+                        } else {
+                            "Tambah Item #${state.totalEceranItemCount + 1}"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -917,83 +1170,55 @@ fun NotaEceranScreen(
                             )
                         }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            FilterChip(
-                                selected = state.paymentSelection == PaymentFlowSelection.FULL_CASH,
-                                onClick = notaViewModel::payFullCash,
-                                label = { Text("Lunas Tunai", fontSize = 12.sp) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Payments,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("eceran_pay_full_cash_chip")
-                            )
-                            FilterChip(
-                                selected = state.paymentSelection == PaymentFlowSelection.FULL_BANK,
-                                onClick = notaViewModel::payFullBank,
-                                label = { Text("Lunas Bank", fontSize = 12.sp) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.AccountBalance,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("eceran_pay_full_bank_chip")
-                            )
-                            FilterChip(
-                                selected = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID,
-                                onClick = notaViewModel::selectNotFullyPaid,
-                                label = { Text("Belum Bayar Penuh", fontSize = 12.sp) },
-                                modifier = Modifier.testTag("eceran_pay_unpaid_chip")
-                            )
-                        }
+                        val eceranAccounts = (multiAccountSnapshot.cashAccounts + multiAccountSnapshot.staffEceranAccounts + multiAccountSnapshot.bankAccounts).map { it.account }
+                        val eceranDrafts = PaymentAllocationHelper.deriveDisplayDrafts(
+                            explicitDrafts = state.paymentDrafts,
+                            cashAmount = state.cashPaid,
+                            bankAmount = state.bankPaid,
+                            selectedCashAccountId = state.selectedCashAccountId,
+                            selectedBankAccountId = state.selectedBankAccountId,
+                            paymentSelection = state.paymentSelection,
+                            allAccounts = eceranAccounts,
+                            idPrefix = "eceran"
+                        )
+                        val eceranPaySummary = PaymentAllocationHelper.summarize(eceranDrafts, state.remainingAfterOffset)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = state.cashPaidInput,
-                                onValueChange = notaViewModel::updateCashPaidInput,
-                                label = { Text("Kas Tunai") },
-                                prefix = { Text("Rp ") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Next
-                                ),
-                                visualTransformation = CurrencyVisualTransformation,
-                                textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bringIntoViewOnFocus()
-                                    .testTag("eceran_cash_paid_input")
-                            )
-                            OutlinedTextField(
-                                value = state.bankPaidInput,
-                                onValueChange = notaViewModel::updateBankPaidInput,
-                                label = { Text("Kas Bank") },
-                                prefix = { Text("Rp ") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Done
-                                ),
-                                visualTransformation = CurrencyVisualTransformation,
-                                textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bringIntoViewOnFocus()
-                                    .testTag("eceran_bank_paid_input")
-                            )
-                        }
+                        MultiAccountPaymentSection(
+                            drafts = eceranDrafts,
+                            summary = eceranPaySummary,
+                            targetInvoiceAmount = state.remainingAfterOffset,
+                            availableAccounts = eceranAccounts,
+                            isOutgoingPayment = true,
+                            allowUnpaid = !state.isCashNonMember,
+                            unpaidLabel = "Belum Bayar Penuh (Sisa Utang)",
+                            creditChipLabel = "Belum Bayar Penuh",
+                            counterpartyBankTitle = "Rekening Tujuan Penjual (Bisa Diubah)",
+                            counterpartyBankName = state.counterpartyBankName,
+                            counterpartyAccountNumber = state.counterpartyAccountNumber,
+                            counterpartyAccountHolder = state.counterpartyAccountHolder,
+                            transferPreview = state.bankTransferDetail,
+                            onCounterpartyBankChange = if (isStaffLockedMode) null else notaViewModel::updateCounterpartyBank,
+                            onSelectFullCash = notaViewModel::payFullCash,
+                            onSelectFullBank = notaViewModel::payFullBank,
+                            onSelectUnpaid = notaViewModel::selectNotFullyPaid,
+                            onUpdateRowAccount = { idx, acc ->
+                                notaViewModel.updatePaymentRowAccount(idx, acc, eceranAccounts)
+                            },
+                            onUpdateRowAmount = { idx, digits ->
+                                notaViewModel.updatePaymentRowAmount(idx, digits, eceranAccounts)
+                            },
+                            onFillRowRemaining = { idx ->
+                                notaViewModel.fillPaymentRowRemaining(idx, eceranAccounts)
+                            },
+                            onAddPaymentRow = { notaViewModel.addPaymentMethodRow(eceranAccounts) },
+                            onRemovePaymentRow = { idx ->
+                                notaViewModel.removePaymentRow(idx, eceranAccounts)
+                            },
+                            explicitUnpaidSelected = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID,
+                            isSelectionPending = state.paymentSelection == PaymentFlowSelection.UNSELECTED,
+                            hideAccountPickerForStaff = isStaffLockedMode,
+                            testTagPrefix = "eceran_multi_pay"
+                        )
 
                         if (state.totalPrice > 0.0) {
                             val offsetNote = if (state.balanceOffset > 0.5) {
@@ -1040,10 +1265,21 @@ fun NotaEceranScreen(
                 }
         }
 
+        val bodyInsetsModifier = if (useSplitPane) {
+            Modifier.scaffoldImeContentPadding(innerPadding)
+        } else {
+            // bottomBar already applies imePadding() and navigationBarsPadding();
+            // consuming innerPadding without a second imePadding prevents the viewport from
+            // collapsing to 0dp (black screen) when the soft keyboard opens.
+            Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .scaffoldImeContentPadding(innerPadding),
+                .then(bodyInsetsModifier),
             contentAlignment = Alignment.TopCenter
         ) {
             if (useSplitPane) {
@@ -1114,7 +1350,11 @@ fun NotaEceranScreen(
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Text(
-                                            text = "Netto ${Formatters.formatKg(state.netWeightKg)}",
+                                            text = if (state.isMultiItemEceran) {
+                                                "Netto ${Formatters.formatKg(state.combinedNetWeightKg)} • ${state.totalEceranItemCount} item"
+                                            } else {
+                                                "Netto ${Formatters.formatKg(state.netWeightKg)}"
+                                            },
                                             style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.secondary
                                         )
@@ -1292,6 +1532,7 @@ fun NotaEceranScreen(
             onFinishAndClear = {
                 showPrintOptionsForSaved = false
                 notaViewModel.dismissSavedDialog(resetAfter = true)
+                onReturnAfterSave?.invoke()
             },
             onKeepEditing = {
                 showPrintOptionsForSaved = false
@@ -1323,6 +1564,45 @@ fun NotaEceranScreen(
                 onDismiss = { showPrintOptionsForSaved = false }
             )
         }
+    }
+
+    if (state.savedMultiTransactions.isNotEmpty()) {
+        val mergedData = remember(state.savedMultiTransactions) {
+            CompactWeighingReceiptFormatter.buildMergedData(
+                transactions = state.savedMultiTransactions,
+                title = "NOTA TIMBANG ECERAN"
+            )
+        }
+        val savedPartyNetBalance = remember(mergedData.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                mergedData.sellerName,
+                partySummaries
+            )
+        }
+        MergedCompactReceiptDialog(
+            merged = mergedData,
+            profile = businessProfile,
+            partyNetBalance = savedPartyNetBalance,
+            primaryCloseLabel = if (onReturnAfterSave != null) "Selesai & Kembali" else "Selesai & Nota Baru",
+            onDismiss = {
+                notaViewModel.dismissSavedMultiDialog(resetAfter = true)
+                onReturnAfterSave?.invoke()
+            }
+        )
+    }
+
+    if (showQuickAddCustomerDialog) {
+        QuickAddHasilBumiCustomerDialog(
+            initialName = state.sellerName,
+            onDismiss = { showQuickAddCustomerDialog = false },
+            onSave = { newContact ->
+                appViewModel.saveContact(newContact) {
+                    notaViewModel.updateSellerName(newContact.name)
+                    showQuickAddCustomerDialog = false
+                }
+            }
+        )
     }
 
     val savedDraft = state.savedDraft
@@ -1377,6 +1657,190 @@ fun NotaEceranScreen(
                 },
                 onDismiss = { showPrintOptionsForSavedDraft = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun CompactExtraEceranItemCard(
+    itemNumber: Int,
+    line: EceranExtraLine,
+    savedCommodities: List<String>,
+    onCommodityChange: (String) -> Unit,
+    onWeightChange: (String) -> Unit,
+    onPackagingChange: (String) -> Unit,
+    onDeductionTypeChange: (DeductionType) -> Unit,
+    onDeductionChange: (String) -> Unit,
+    onPriceChange: (String) -> Unit,
+    onRemove: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val compactFormula = remember(line.grossKg, line.packagingKg, line.deductionKg, line.netKg, line.pricePerKg, line.rawSubtotal) {
+        val g = CompactWeighingReceiptFormatter.formatCompactKg(line.grossKg)
+        val n = CompactWeighingReceiptFormatter.formatCompactKg(line.netKg)
+        val expr = buildString {
+            append(g)
+            if (line.packagingKg > 0.0005) append("-${CompactWeighingReceiptFormatter.formatCompactKg(line.packagingKg)}")
+            if (line.deductionKg > 0.0005) append("-${CompactWeighingReceiptFormatter.formatCompactKg(line.deductionKg)}")
+            if (line.packagingKg > 0.0005 || line.deductionKg > 0.0005) append("=$n") else append("kg")
+        }
+        "$expr x ${CompactWeighingReceiptFormatter.formatCompactNumber(line.pricePerKg)} = ${CompactWeighingReceiptFormatter.formatCompactNumber(line.rawSubtotal)}"
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = cs.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cs.primary.copy(alpha = 0.35f), MaterialTheme.shapes.medium)
+            .testTag("eceran_extra_item_card_$itemNumber")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = cs.primaryContainer
+                ) {
+                    Text(
+                        text = "#$itemNumber",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = cs.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    EditableComboBox(
+                        label = "Hasil Bumi #$itemNumber",
+                        value = line.commodityName,
+                        suggestions = savedCommodities,
+                        onValueChange = onCommodityChange,
+                        placeholder = "Pilih komoditas",
+                        testTagPrefix = "eceran_extra_commodity_$itemNumber"
+                    )
+                }
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("eceran_extra_remove_$itemNumber")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = "Hapus Item #$itemNumber",
+                        tint = cs.error
+                    )
+                }
+            }
+
+            // Compact 3-field row: Berat | Karung | Rafaksi + toggle %/kg
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = line.weightInput,
+                    onValueChange = onWeightChange,
+                    label = { Text("Berat", fontSize = 11.sp) },
+                    suffix = { Text("kg", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                    modifier = Modifier
+                        .weight(1f)
+                        .bringIntoViewOnFocus()
+                        .testTag("eceran_extra_weight_$itemNumber")
+                )
+                OutlinedTextField(
+                    value = line.packagingInput,
+                    onValueChange = onPackagingChange,
+                    label = { Text("Karung", fontSize = 11.sp) },
+                    suffix = { Text("kg", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .bringIntoViewOnFocus()
+                        .testTag("eceran_extra_packaging_$itemNumber")
+                )
+                OutlinedTextField(
+                    value = line.deductionInput,
+                    onValueChange = onDeductionChange,
+                    label = { Text("Rafaksi", fontSize = 11.sp) },
+                    suffix = { Text(if (line.deductionType == DeductionType.PERCENT) "%" else "kg", fontSize = 11.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .bringIntoViewOnFocus()
+                        .testTag("eceran_extra_rafaksi_$itemNumber")
+                )
+                FilterChip(
+                    selected = line.deductionType == DeductionType.KG,
+                    onClick = {
+                        onDeductionTypeChange(
+                            if (line.deductionType == DeductionType.PERCENT) DeductionType.KG else DeductionType.PERCENT
+                        )
+                    },
+                    label = { Text(if (line.deductionType == DeductionType.PERCENT) "%" else "Kg", fontSize = 11.sp) },
+                    modifier = Modifier.testTag("eceran_extra_ded_type_$itemNumber")
+                )
+            }
+
+            // Compact Harga/Kg + live compact print preview
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = line.pricePerKgInput,
+                    onValueChange = onPriceChange,
+                    label = { Text("Harga / Kg (Rp)", fontSize = 11.sp) },
+                    prefix = { Text("Rp ", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = CurrencyVisualTransformation,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .bringIntoViewOnFocus()
+                        .testTag("eceran_extra_price_$itemNumber")
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Text(
+                            text = compactFormula,
+                            style = TabularNumericStyle.copy(fontSize = 11.sp),
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = Formatters.formatRupiah(line.rawSubtotal),
+                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                            color = cs.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
     }
 }

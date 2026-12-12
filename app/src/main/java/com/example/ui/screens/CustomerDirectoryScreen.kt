@@ -20,7 +20,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,32 +66,48 @@ import com.example.data.model.ContactType
 import com.example.data.model.CustomerContact
 import com.example.data.model.DebtActionMode
 import com.example.data.model.DebtLedgerEntry
+import com.example.data.model.DeliveryNote
+import com.example.data.model.StoreSale
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.UiState
-import com.example.domain.PartyBalanceCalculator
+import com.example.data.model.WeighingTransaction
+import com.example.domain.CompactWeighingReceiptFormatter
+import com.example.domain.CrossNoteOffsetEngine
 import com.example.domain.Formatters
+import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
 import com.example.domain.ReceiptDataBuilder
+import com.example.domain.UnifiedCustomerHistoryBuilder
+import com.example.domain.UnifiedCustomerHistoryEntry
+import com.example.ui.components.AdminPinDeleteConfirmDialog
+import com.example.ui.components.MergedCompactReceiptDialog
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.customers.CrossNoteOffsetDialog
 import com.example.ui.screens.customers.CustomerCreateDialog
-import com.example.ui.screens.customers.CustomerDetailDialog
-import com.example.ui.screens.customers.CustomerDetailPane
-import com.example.ui.components.AdminPinDeleteConfirmDialog
+import com.example.ui.screens.customers.CustomerEditProfileDialog
 import com.example.ui.screens.customers.DebtMovementDialog
 import com.example.ui.screens.customers.FinancialMutationReceiptDialog
 import com.example.ui.screens.customers.PartyHighlightMode
 import com.example.ui.screens.customers.PartySummaryCard
+import com.example.ui.screens.customers.UnifiedCustomerHistoryContent
+import com.example.ui.screens.customers.UnifiedCustomerHistoryDialog
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.screens.riwayat.SaleDetailDialog
 import com.example.ui.screens.riwayat.TransactionDetailDialog
+import com.example.ui.screens.store.PartialDeliveryDialog
+import com.example.ui.screens.store.StoreInvoiceDetailDialog
+import com.example.ui.screens.store.StoreInvoiceInspectTarget
+import com.example.ui.screens.store.StoreMonochromePreviewDialog
 import com.example.ui.theme.LocalAdaptiveLayout
+import com.example.ui.theme.StoreBrightTheme
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
+import com.example.viewmodel.StoreViewModel
 import java.util.Locale
 
 private enum class DirectorySortMode(val label: String) {
@@ -97,16 +120,32 @@ private enum class DirectorySortMode(val label: String) {
 @Composable
 fun CustomerDirectoryScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    storeViewModel: StoreViewModel? = null,
+    onNavigateBack: () -> Unit,
+    initialOpenPartyName: String? = null,
+    onConsumeInitialOpenParty: () -> Unit = {},
+    onShortcutTimbangEceran: ((sellerName: String) -> Unit)? = null,
+    onShortcutNota30: ((sellerName: String) -> Unit)? = null,
+    onNavigateToHasilBumiRiwayatDelete: ((tabIndex: Int, targetId: String) -> Unit)? = null,
+    onNavigateToStoreHistoryDelete: ((isSale: Boolean, targetId: String, searchHint: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val adaptive = LocalAdaptiveLayout.current
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
+    val contacts by appViewModel.contacts.collectAsStateWithLifecycle()
     val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
+
+    val storeSalesState = storeViewModel?.sales?.collectAsStateWithLifecycle()
+    val storePurchasesState = storeViewModel?.purchases?.collectAsStateWithLifecycle()
+    val storeDeliveryNotesState = storeViewModel?.deliveryNotes?.collectAsStateWithLifecycle()
+    val storeSales = storeSalesState?.value.orEmpty()
+    val storePurchases = storePurchasesState?.value.orEmpty()
+    val storeDeliveryNotes = storeDeliveryNotesState?.value.orEmpty()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -122,18 +161,43 @@ fun CustomerDirectoryScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var selectedPartyKey by remember { mutableStateOf<String?>(null) }
     var dialogPartyKey by remember { mutableStateOf<String?>(null) }
+    var editingProfileParty by remember { mutableStateOf<PartyLedgerSummary?>(null) }
     var movementTargetParty by remember { mutableStateOf<PartyLedgerSummary?>(null) }
+    var crossOffsetTargetPartyName by remember { mutableStateOf<String?>(null) }
     var pendingDeleteContact by remember { mutableStateOf<CustomerContact?>(null) }
 
     var previewPurchaseDetail by remember { mutableStateOf<SyncedTransaction?>(null) }
     var previewSaleDetail by remember { mutableStateOf<SyncedSale?>(null) }
     var previewDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
+    var previewStoreInvoice by remember { mutableStateOf<StoreInvoiceInspectTarget?>(null) }
+    var previewStoreReceiptSale by remember { mutableStateOf<StoreSale?>(null) }
+    var previewStoreDeliverySale by remember { mutableStateOf<StoreSale?>(null) }
+    var previewStoreDeliveryNote by remember { mutableStateOf<DeliveryNote?>(null) }
+
     var pendingDeletePurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingDeleteSale by remember { mutableStateOf<SyncedSale?>(null) }
     var pendingDeleteDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
     var pendingPrintPurchase by remember { mutableStateOf<SyncedTransaction?>(null) }
     var pendingPrintSale by remember { mutableStateOf<SyncedSale?>(null) }
     var pendingPrintDebtEntry by remember { mutableStateOf<DebtLedgerEntry?>(null) }
+    var mergedPrintTransactions by remember { mutableStateOf<List<WeighingTransaction>?>(null) }
+
+    LaunchedEffect(initialOpenPartyName, partySummaries) {
+        val targetName = initialOpenPartyName?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        val matched = partySummaries.firstOrNull {
+            it.contactType == ContactType.SUPPLIER && it.name.trim().equals(targetName, ignoreCase = true)
+        } ?: partySummaries.firstOrNull {
+            it.name.trim().equals(targetName, ignoreCase = true)
+        }
+        if (matched != null) {
+            selectedTab = if (matched.contactType == ContactType.SUPPLIER) 0 else 1
+            selectedPartyKey = matched.key
+            if (!adaptive.useListDetail) {
+                dialogPartyKey = matched.key
+            }
+            onConsumeInitialOpenParty()
+        }
+    }
 
     val activeType = if (selectedTab == 0) ContactType.SUPPLIER else ContactType.BUYER
     val idLocale = remember { Locale("id", "ID") }
@@ -152,7 +216,9 @@ fun CustomerDirectoryScreen(
                 q.isEmpty() ||
                     party.name.lowercase(idLocale).contains(q) ||
                     party.address.lowercase(idLocale).contains(q) ||
-                    party.phone.lowercase(idLocale).contains(q)
+                    party.phone.lowercase(idLocale).contains(q) ||
+                    party.savedContact?.bankName?.lowercase(idLocale)?.contains(q) == true ||
+                    party.savedContact?.bankAccountNumber?.lowercase(idLocale)?.contains(q) == true
                 )
         }
         when (sortMode) {
@@ -180,6 +246,56 @@ fun CustomerDirectoryScreen(
     }
     val allSales = remember(salesState) {
         (salesState as? UiState.Success)?.data.orEmpty()
+    }
+
+    val handleDeleteHistoryEntry: (UnifiedCustomerHistoryEntry) -> Unit = { entry ->
+        when (entry) {
+            is UnifiedCustomerHistoryEntry.HasilBumiPurchase -> {
+                val txId = entry.synced.transaction.id
+                if (onNavigateToHasilBumiRiwayatDelete != null && txId.isNotBlank()) {
+                    dialogPartyKey = null
+                    onNavigateToHasilBumiRiwayatDelete(0, txId)
+                } else {
+                    pendingDeletePurchase = entry.synced
+                }
+            }
+            is UnifiedCustomerHistoryEntry.HasilBumiSale -> {
+                val saleId = entry.synced.sale.id
+                if (onNavigateToHasilBumiRiwayatDelete != null && saleId.isNotBlank()) {
+                    dialogPartyKey = null
+                    onNavigateToHasilBumiRiwayatDelete(1, saleId)
+                } else {
+                    pendingDeleteSale = entry.synced
+                }
+            }
+            is UnifiedCustomerHistoryEntry.StoreSaleEntry -> {
+                if (onNavigateToStoreHistoryDelete != null && entry.sale.id.isNotBlank()) {
+                    dialogPartyKey = null
+                    onNavigateToStoreHistoryDelete(
+                        true,
+                        entry.sale.id,
+                        entry.sale.orderNumber.ifBlank { entry.sale.customerName }
+                    )
+                } else {
+                    previewStoreInvoice = StoreInvoiceInspectTarget.Sale(entry.sale)
+                }
+            }
+            is UnifiedCustomerHistoryEntry.StorePurchaseEntry -> {
+                if (onNavigateToStoreHistoryDelete != null && entry.purchase.id.isNotBlank()) {
+                    dialogPartyKey = null
+                    onNavigateToStoreHistoryDelete(
+                        false,
+                        entry.purchase.id,
+                        entry.purchase.voucherNumber.ifBlank { entry.purchase.supplierName }
+                    )
+                } else {
+                    previewStoreInvoice = StoreInvoiceInspectTarget.Purchase(entry.purchase)
+                }
+            }
+            is UnifiedCustomerHistoryEntry.DebtMutation -> {
+                pendingDeleteDebtEntry = entry.entry
+            }
+        }
     }
 
     Scaffold(
@@ -284,13 +400,37 @@ fun CustomerDirectoryScreen(
                             }
                         } else {
                             items(filteredList, key = { it.key }) { party ->
+                                val combined = remember(
+                                    party.name,
+                                    party.contactType,
+                                    contacts,
+                                    allPurchases,
+                                    allSales,
+                                    storeSales,
+                                    storePurchases,
+                                    debtEntries
+                                ) {
+                                    UnifiedCustomerHistoryBuilder.computeCombinedBalance(
+                                        partyName = party.name,
+                                        contactType = party.contactType,
+                                        contacts = contacts,
+                                        hasilBumiPurchases = allPurchases.map { it.transaction },
+                                        hasilBumiSales = allSales.map { it.sale },
+                                        storeSales = storeSales,
+                                        storePurchases = storePurchases,
+                                        debtEntries = debtEntries
+                                    )
+                                }
                                 PartySummaryCard(
                                     party = party,
                                     showRoleBadge = false,
                                     highlightMode = PartyHighlightMode.BOTH,
                                     isSelected = party.key == activePaneParty?.key,
+                                    overrideNetBalance = combined.totalNet,
+                                    overrideEntryCount = combined.totalEntryCount,
                                     onCardClick = { selectedPartyKey = party.key },
-                                    onRecordMovementClick = { movementTargetParty = party }
+                                    onRecordMovementClick = { movementTargetParty = party },
+                                    onEditProfileClick = { editingProfileParty = party }
                                 )
                             }
                         }
@@ -304,49 +444,96 @@ fun CustomerDirectoryScreen(
                     ) {
                         val paneParty = activePaneParty
                         if (paneParty != null) {
-                            val partyNormalized = PartyBalanceCalculator.normalizeName(paneParty.name)
-                            val filteredPurchases = remember(allPurchases, paneParty.contactType, partyNormalized) {
-                                if (paneParty.contactType == ContactType.SUPPLIER) {
-                                    allPurchases.filter {
-                                        PartyBalanceCalculator.normalizeName(it.transaction.sellerName) == partyNormalized
-                                    }
-                                } else emptyList()
+                            val combinedBalance = remember(
+                                paneParty.name,
+                                paneParty.contactType,
+                                contacts,
+                                allPurchases,
+                                allSales,
+                                storeSales,
+                                storePurchases,
+                                debtEntries
+                            ) {
+                                UnifiedCustomerHistoryBuilder.computeCombinedBalance(
+                                    partyName = paneParty.name,
+                                    contactType = paneParty.contactType,
+                                    contacts = contacts,
+                                    hasilBumiPurchases = allPurchases.map { it.transaction },
+                                    hasilBumiSales = allSales.map { it.sale },
+                                    storeSales = storeSales,
+                                    storePurchases = storePurchases,
+                                    debtEntries = debtEntries
+                                )
                             }
-                            val filteredSales = remember(allSales, paneParty.contactType, partyNormalized) {
-                                if (paneParty.contactType == ContactType.BUYER) {
-                                    allSales.filter {
-                                        PartyBalanceCalculator.normalizeName(it.sale.buyerName) == partyNormalized
-                                    }
-                                } else emptyList()
-                            }
-                            val filteredDebts = remember(debtEntries, paneParty.contactType, partyNormalized) {
-                                debtEntries.filter {
-                                    it.resolvedContactType() == paneParty.contactType &&
-                                        PartyBalanceCalculator.normalizeName(it.contactName) == partyNormalized
-                                }
+                            val unifiedEntries = remember(
+                                paneParty.name,
+                                allPurchases,
+                                allSales,
+                                storeSales,
+                                storePurchases,
+                                debtEntries
+                            ) {
+                                UnifiedCustomerHistoryBuilder.buildUnifiedHistory(
+                                    partyName = paneParty.name,
+                                    hasilBumiPurchases = allPurchases,
+                                    hasilBumiSales = allSales,
+                                    storeSales = storeSales,
+                                    storePurchases = storePurchases,
+                                    debtEntries = debtEntries
+                                )
                             }
 
-                            CustomerDetailPane(
-                                party = paneParty,
-                                partyPurchases = filteredPurchases,
-                                partySales = filteredSales,
-                                partyDebtEntries = filteredDebts,
-                                onSaveProfile = { updated ->
-                                    appViewModel.saveContact(updated) {}
-                                },
-                                onDeleteProfile = { contact ->
-                                    pendingDeleteContact = contact
-                                },
+                            val panePayables = remember(paneParty.name, allPurchases, storePurchases) {
+                                CrossNoteOffsetEngine.buildPayableCandidates(
+                                    partyName = paneParty.name,
+                                    hasilBumiPurchases = allPurchases.map { it.transaction },
+                                    storePurchases = storePurchases
+                                )
+                            }
+                            val paneReceivables = remember(paneParty.name, allSales, storeSales) {
+                                CrossNoteOffsetEngine.buildReceivableCandidates(
+                                    partyName = paneParty.name,
+                                    hasilBumiSales = allSales.map { it.sale },
+                                    storeSales = storeSales
+                                )
+                            }
+
+                            UnifiedCustomerHistoryContent(
+                                partyName = paneParty.name,
+                                contactType = paneParty.contactType,
+                                combinedBalance = combinedBalance,
+                                entries = unifiedEntries,
+                                onEditProfileClick = { editingProfileParty = paneParty },
                                 onOpenDebtMovement = { movementTargetParty = paneParty },
-                                onOpenPurchaseDetail = { tx -> previewPurchaseDetail = tx },
-                                onOpenSaleDetail = { sale -> previewSaleDetail = sale },
-                                onOpenDebtEntryDetail = { entry -> previewDebtEntry = entry },
-                                onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry }
+                                canCrossNoteOffset = panePayables.isNotEmpty() && paneReceivables.isNotEmpty(),
+                                onOpenCrossNoteOffset = { crossOffsetTargetPartyName = paneParty.name },
+                                onOpenHasilBumiPurchase = { tx -> previewPurchaseDetail = tx },
+                                onOpenHasilBumiSale = { sale -> previewSaleDetail = sale },
+                                onOpenStoreSale = { s -> previewStoreInvoice = StoreInvoiceInspectTarget.Sale(s) },
+                                onOpenStorePurchase = { p -> previewStoreInvoice = StoreInvoiceInspectTarget.Purchase(p) },
+                                onOpenDebtEntry = { entry -> previewDebtEntry = entry },
+                                onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry },
+                                onRequestDeleteHistoryEntry = handleDeleteHistoryEntry,
+                                onMergePrintPurchases = { selectedTxs ->
+                                    mergedPrintTransactions = selectedTxs
+                                },
+                                floatingShortcuts = if (onShortcutTimbangEceran != null || onShortcutNota30 != null) {
+                                    {
+                                        HasilBumiHistoryFloatingShortcuts(
+                                            onTimbangEceran = onShortcutTimbangEceran?.let { cb ->
+                                                { cb(paneParty.name) }
+                                            },
+                                            onNota30 = onShortcutNota30?.let { cb ->
+                                                { cb(paneParty.name) }
+                                            }
+                                        )
+                                    }
+                                } else null
                             )
                         } else {
                             EmptyDetailPanePlaceholder(
                                 title = "Pilih Langganan",
-                                subtitle = "Ketuk salah satu nama di daftar kiri untuk melihat saldo, edit profil, atau buka riwayat nota."
+                                subtitle = "Ketuk salah satu nama di daftar kiri untuk melihat riwayat transaksi Hasil Bumi & Toko POS."
                             )
                         }
                     }
@@ -374,16 +561,40 @@ fun CustomerDirectoryScreen(
                         }
                     } else {
                         items(filteredList, key = { it.key }) { party ->
+                            val combined = remember(
+                                party.name,
+                                party.contactType,
+                                contacts,
+                                allPurchases,
+                                allSales,
+                                storeSales,
+                                storePurchases,
+                                debtEntries
+                            ) {
+                                UnifiedCustomerHistoryBuilder.computeCombinedBalance(
+                                    partyName = party.name,
+                                    contactType = party.contactType,
+                                    contacts = contacts,
+                                    hasilBumiPurchases = allPurchases.map { it.transaction },
+                                    hasilBumiSales = allSales.map { it.sale },
+                                    storeSales = storeSales,
+                                    storePurchases = storePurchases,
+                                    debtEntries = debtEntries
+                                )
+                            }
                             PartySummaryCard(
                                 party = party,
                                 showRoleBadge = false,
                                 highlightMode = PartyHighlightMode.BOTH,
                                 isSelected = false,
+                                overrideNetBalance = combined.totalNet,
+                                overrideEntryCount = combined.totalEntryCount,
                                 onCardClick = {
                                     selectedPartyKey = party.key
                                     dialogPartyKey = party.key
                                 },
-                                onRecordMovementClick = { movementTargetParty = party }
+                                onRecordMovementClick = { movementTargetParty = party },
+                                onEditProfileClick = { editingProfileParty = party }
                             )
                         }
                     }
@@ -393,8 +604,19 @@ fun CustomerDirectoryScreen(
     }
 
     if (showCreateDialog) {
+        val existingContactsForGuard = remember(partySummaries) {
+            partySummaries.map { p ->
+                p.savedContact ?: com.example.data.model.CustomerContact(
+                    contactType = p.contactType.name,
+                    name = p.name,
+                    address = p.address,
+                    phone = p.phone
+                )
+            }
+        }
         CustomerCreateDialog(
             initialType = activeType,
+            existingContacts = existingContactsForGuard,
             onDismiss = { showCreateDialog = false },
             onSave = { contact ->
                 appViewModel.saveContact(contact) {
@@ -406,51 +628,207 @@ fun CustomerDirectoryScreen(
 
     val modalParty = if (!adaptive.useListDetail) dialogParty else null
     if (modalParty != null) {
-        val partyNormalized = PartyBalanceCalculator.normalizeName(modalParty.name)
-        val filteredPurchases = remember(allPurchases, modalParty.contactType, partyNormalized) {
-            if (modalParty.contactType == ContactType.SUPPLIER) {
-                allPurchases.filter {
-                    PartyBalanceCalculator.normalizeName(it.transaction.sellerName) == partyNormalized
-                }
-            } else emptyList()
+        val combinedBalance = remember(
+            modalParty.name,
+            modalParty.contactType,
+            contacts,
+            allPurchases,
+            allSales,
+            storeSales,
+            storePurchases,
+            debtEntries
+        ) {
+            UnifiedCustomerHistoryBuilder.computeCombinedBalance(
+                partyName = modalParty.name,
+                contactType = modalParty.contactType,
+                contacts = contacts,
+                hasilBumiPurchases = allPurchases.map { it.transaction },
+                hasilBumiSales = allSales.map { it.sale },
+                storeSales = storeSales,
+                storePurchases = storePurchases,
+                debtEntries = debtEntries
+            )
         }
-        val filteredSales = remember(allSales, modalParty.contactType, partyNormalized) {
-            if (modalParty.contactType == ContactType.BUYER) {
-                allSales.filter {
-                    PartyBalanceCalculator.normalizeName(it.sale.buyerName) == partyNormalized
-                }
-            } else emptyList()
-        }
-        val filteredDebts = remember(debtEntries, modalParty.contactType, partyNormalized) {
-            debtEntries.filter {
-                it.resolvedContactType() == modalParty.contactType &&
-                    PartyBalanceCalculator.normalizeName(it.contactName) == partyNormalized
-            }
+        val unifiedEntries = remember(
+            modalParty.name,
+            allPurchases,
+            allSales,
+            storeSales,
+            storePurchases,
+            debtEntries
+        ) {
+            UnifiedCustomerHistoryBuilder.buildUnifiedHistory(
+                partyName = modalParty.name,
+                hasilBumiPurchases = allPurchases,
+                hasilBumiSales = allSales,
+                storeSales = storeSales,
+                storePurchases = storePurchases,
+                debtEntries = debtEntries
+            )
         }
 
-        CustomerDetailDialog(
-            party = modalParty,
-            partyPurchases = filteredPurchases,
-            partySales = filteredSales,
-            partyDebtEntries = filteredDebts,
+        val modalPayables = remember(modalParty.name, allPurchases, storePurchases) {
+            CrossNoteOffsetEngine.buildPayableCandidates(
+                partyName = modalParty.name,
+                hasilBumiPurchases = allPurchases.map { it.transaction },
+                storePurchases = storePurchases
+            )
+        }
+        val modalReceivables = remember(modalParty.name, allSales, storeSales) {
+            CrossNoteOffsetEngine.buildReceivableCandidates(
+                partyName = modalParty.name,
+                hasilBumiSales = allSales.map { it.sale },
+                storeSales = storeSales
+            )
+        }
+
+        UnifiedCustomerHistoryDialog(
+            partyName = modalParty.name,
+            contactType = modalParty.contactType,
+            combinedBalance = combinedBalance,
+            entries = unifiedEntries,
             onDismiss = { dialogPartyKey = null },
-            onSaveProfile = { updated ->
+            onEditProfileClick = { editingProfileParty = modalParty },
+            onOpenDebtMovement = { movementTargetParty = modalParty },
+            canCrossNoteOffset = modalPayables.isNotEmpty() && modalReceivables.isNotEmpty(),
+            onOpenCrossNoteOffset = { crossOffsetTargetPartyName = modalParty.name },
+            onOpenHasilBumiPurchase = { tx -> previewPurchaseDetail = tx },
+            onOpenHasilBumiSale = { sale -> previewSaleDetail = sale },
+            onOpenStoreSale = { s -> previewStoreInvoice = StoreInvoiceInspectTarget.Sale(s) },
+            onOpenStorePurchase = { p -> previewStoreInvoice = StoreInvoiceInspectTarget.Purchase(p) },
+            onOpenDebtEntry = { entry -> previewDebtEntry = entry },
+            onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry },
+            onRequestDeleteHistoryEntry = handleDeleteHistoryEntry,
+            onMergePrintPurchases = { selectedTxs ->
+                mergedPrintTransactions = selectedTxs
+            },
+            floatingShortcuts = if (onShortcutTimbangEceran != null || onShortcutNota30 != null) {
+                {
+                    HasilBumiHistoryFloatingShortcuts(
+                        onTimbangEceran = onShortcutTimbangEceran?.let { cb ->
+                            {
+                                dialogPartyKey = null
+                                cb(modalParty.name)
+                            }
+                        },
+                        onNota30 = onShortcutNota30?.let { cb ->
+                            {
+                                dialogPartyKey = null
+                                cb(modalParty.name)
+                            }
+                        }
+                    )
+                }
+            } else null
+        )
+    }
+
+    editingProfileParty?.let { targetParty ->
+        CustomerEditProfileDialog(
+            initialContact = targetParty.savedContact,
+            fallbackName = targetParty.name,
+            fallbackContactType = targetParty.contactType,
+            onDismiss = { editingProfileParty = null },
+            onSave = { updated ->
                 appViewModel.saveContact(updated) {
-                    dialogPartyKey = null
+                    editingProfileParty = null
                 }
             },
-            onDeleteProfile = { contact ->
+            onDelete = { contact ->
+                editingProfileParty = null
                 dialogPartyKey = null
                 pendingDeleteContact = contact
-            },
-            onOpenDebtMovement = {
-                movementTargetParty = modalParty
-            },
-            onOpenPurchaseDetail = { tx -> previewPurchaseDetail = tx },
-            onOpenSaleDetail = { sale -> previewSaleDetail = sale },
-            onOpenDebtEntryDetail = { entry -> previewDebtEntry = entry },
-            onDeleteDebtEntry = { entry -> pendingDeleteDebtEntry = entry }
+            }
         )
+    }
+
+    previewStoreInvoice?.let { target ->
+        StoreBrightTheme {
+            StoreInvoiceDetailDialog(
+                target = target,
+                isStaffRole = false,
+                canAdminWrite = true,
+                deliveryNotes = storeDeliveryNotes,
+                teamOrders = emptyList(),
+                onDismiss = { previewStoreInvoice = null },
+                onPrintSaleReceipt = { previewStoreReceiptSale = it },
+                onOpenDeliveryNote = { previewStoreDeliverySale = it },
+                onForwardSaleToStaff = null,
+                onDeleteSale = { storeViewModel?.rejectSale(it.id) },
+                onDeletePurchase = { storeViewModel?.deletePurchase(it.id) },
+                onDeleteAdjustment = { storeViewModel?.deleteStockAdjustment(it) },
+                onUpdateSalePhoto = { saleId, fileName ->
+                    storeViewModel?.updateSaleDocumentationPhoto(saleId, fileName)
+                },
+                onReprintDeliveryNote = { dn -> previewStoreDeliveryNote = dn },
+                onDownloadDoPhoto = { fileName, driveId ->
+                    appViewModel.downloadDoPhotoFromDrive(fileName, driveId)
+                },
+                onRequireUpgrade = {}
+            )
+        }
+    }
+
+    previewStoreReceiptSale?.let { sale ->
+        StoreBrightTheme {
+            StoreMonochromePreviewDialog(
+                title = "Nota Penjualan Toko",
+                profile = businessProfile,
+                sale = sale,
+                recipientPhone = sale.customerPhone,
+                onDismiss = { previewStoreReceiptSale = null }
+            )
+        }
+    }
+
+    previewStoreDeliverySale?.let { sale ->
+        val matchedContact = contacts.firstOrNull {
+            it.name.trim().equals(sale.customerName.trim(), ignoreCase = true)
+        }
+        StoreBrightTheme {
+            PartialDeliveryDialog(
+                sale = sale,
+                customerContact = matchedContact,
+                createdByName = "Admin",
+                existingDeliveryNotes = storeDeliveryNotes,
+                forwardedOrders = emptyList(),
+                onReprintExistingDeliveryNote = { existing ->
+                    previewStoreDeliverySale = null
+                    previewStoreDeliveryNote = existing
+                },
+                onDownloadDoPhoto = { fileName, driveId ->
+                    appViewModel.downloadDoPhotoFromDrive(fileName, driveId)
+                },
+                onDismiss = { previewStoreDeliverySale = null },
+                onSaveExtraAddress = { c, extra ->
+                    storeViewModel?.appendExtraAddressToContact(c, extra)
+                },
+                onConfirmDeliveryNote = { note ->
+                    storeViewModel?.saveDeliveryNote(note) { res ->
+                        res.onSuccess { saved ->
+                            previewStoreDeliverySale = null
+                            previewStoreDeliveryNote = saved
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    previewStoreDeliveryNote?.let { dn ->
+        val liveNote = storeDeliveryNotes.firstOrNull { it.id == dn.id && dn.id.isNotBlank() } ?: dn
+        StoreBrightTheme {
+            StoreMonochromePreviewDialog(
+                title = if (liveNote.deferredDeliveryOrder) "Nota Antaran D/O (Tanpa Harga)" else "Surat Jalan (Tanpa Harga)",
+                profile = businessProfile,
+                deliveryNote = liveNote,
+                recipientPhone = liveNote.recipientPhone,
+                onRecordDeliveryNotePrinted = { noteId ->
+                    storeViewModel?.recordDeliveryNotePrinted(noteId)
+                },
+                onDismiss = { previewStoreDeliveryNote = null }
+            )
+        }
     }
 
     val moveTarget = movementTargetParty
@@ -466,10 +844,43 @@ fun CustomerDirectoryScreen(
             allPurchases = allPurchases.map { it.transaction },
             allSales = allSales.map { it.sale },
             defaultActionMode = defaultAction,
+            accountSnapshot = multiAccountSnapshot,
+            allStorePurchases = storePurchases,
+            allStoreSales = storeSales,
+            defaultSourceModule = "HASIL_BUMI",
             onDismiss = { movementTargetParty = null },
             onSave = { entry, allocations ->
                 appViewModel.saveDebtEntry(entry, allocations) {
                     movementTargetParty = null
+                }
+            }
+        )
+    }
+
+    val offsetPartyName = crossOffsetTargetPartyName
+    if (offsetPartyName != null) {
+        val payables = remember(offsetPartyName, allPurchases, storePurchases) {
+            CrossNoteOffsetEngine.buildPayableCandidates(
+                partyName = offsetPartyName,
+                hasilBumiPurchases = allPurchases.map { it.transaction },
+                storePurchases = storePurchases
+            )
+        }
+        val receivables = remember(offsetPartyName, allSales, storeSales) {
+            CrossNoteOffsetEngine.buildReceivableCandidates(
+                partyName = offsetPartyName,
+                hasilBumiSales = allSales.map { it.sale },
+                storeSales = storeSales
+            )
+        }
+        CrossNoteOffsetDialog(
+            partyName = offsetPartyName,
+            payableCandidates = payables,
+            receivableCandidates = receivables,
+            onDismiss = { crossOffsetTargetPartyName = null },
+            onConfirmOffset = { plan ->
+                appViewModel.applyCrossNoteOffset(plan) {
+                    crossOffsetTargetPartyName = null
                 }
             }
         )
@@ -636,7 +1047,7 @@ fun CustomerDirectoryScreen(
             itemDescription = "${delDebt.contactName} • ${Formatters.formatRupiah(delDebt.amount)} (${delDebt.note.ifBlank { delDebt.resolvedEntryType().name }})",
             onDismiss = { pendingDeleteDebtEntry = null },
             onDeleteAuthorized = {
-                appViewModel.deleteDebtEntry(delDebt)
+                appViewModel.deleteDebtEntry(delDebt, storePurchases, storeSales)
                 pendingDeleteDebtEntry = null
             }
         )
@@ -752,6 +1163,88 @@ fun CustomerDirectoryScreen(
             },
             onDismiss = { pendingPrintDebtEntry = null }
         )
+    }
+
+    val mergeList = mergedPrintTransactions
+    if (!mergeList.isNullOrEmpty()) {
+        val mergedData = remember(mergeList) {
+            CompactWeighingReceiptFormatter.buildMergedData(
+                transactions = mergeList,
+                title = "NOTA GABUNGAN TIMBANG"
+            )
+        }
+        val mergedBalance = remember(mergedData.sellerName, partySummaries) {
+            ReceiptDataBuilder.resolvePartyNetBalance(
+                ContactType.SUPPLIER,
+                mergedData.sellerName,
+                partySummaries
+            )
+        }
+        MergedCompactReceiptDialog(
+            merged = mergedData,
+            profile = businessProfile,
+            partyNetBalance = mergedBalance,
+            onDismiss = { mergedPrintTransactions = null }
+        )
+    }
+}
+
+@Composable
+private fun HasilBumiHistoryFloatingShortcuts(
+    onTimbangEceran: (() -> Unit)?,
+    onNota30: (() -> Unit)?
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onTimbangEceran != null) {
+            Button(
+                onClick = onTimbangEceran,
+                shape = RoundedCornerShape(50),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("history_shortcut_timbang_eceran_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Scale,
+                    contentDescription = "Timbang Eceran",
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Eceran", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+        if (onNota30 != null) {
+            Button(
+                onClick = onNota30,
+                shape = RoundedCornerShape(50),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.secondary,
+                    contentColor = cs.onSecondary
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("history_shortcut_nota30_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ReceiptLong,
+                    contentDescription = "Nota 30",
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Nota 30", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
     }
 }
 

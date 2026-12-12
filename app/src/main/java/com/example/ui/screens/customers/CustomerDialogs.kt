@@ -19,7 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -81,8 +83,11 @@ fun PartySummaryCard(
     showRoleBadge: Boolean,
     highlightMode: PartyHighlightMode,
     isSelected: Boolean = false,
+    overrideNetBalance: Double? = null,
+    overrideEntryCount: Int? = null,
     onCardClick: () -> Unit,
-    onRecordMovementClick: () -> Unit
+    onRecordMovementClick: () -> Unit,
+    onEditProfileClick: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val borderColor = if (isSelected) cs.primary else cs.outlineVariant
@@ -108,7 +113,7 @@ fun PartySummaryCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
@@ -123,6 +128,7 @@ fun PartySummaryCard(
                         Text(
                             text = party.name,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                             color = cs.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -148,69 +154,26 @@ fun PartySummaryCard(
                         }
                     }
 
-                    if (party.address.isNotBlank() || party.phone.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (party.address.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.LocationOn,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = party.address,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            if (party.phone.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Phone,
-                                        contentDescription = null,
-                                        tint = cs.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = party.phone,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = if (party.savedContact == null) {
-                                "Dari transaksi • Ketuk untuk lengkapi profil"
-                            } else {
-                                "${party.transactionCount} nota tercatat"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
+                    val displayCount = overrideEntryCount ?: (party.transactionCount + party.debtEntryCount)
+                    Text(
+                        text = if (displayCount > 0) {
+                            "$displayCount riwayat • Ketuk nama untuk lihat riwayat"
+                        } else {
+                            "Ketuk nama untuk lihat riwayat transaksi"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 // Single high-contrast signed balance pill (+ green Piutang, − red Utang Kita, neutral Lunas)
-                val displayNet = when (highlightMode) {
-                    PartyHighlightMode.RECEIVABLE_ONLY -> party.currentReceivable
-                    PartyHighlightMode.PAYABLE_ONLY -> -party.currentPayable
-                    PartyHighlightMode.BOTH -> party.netBalance
+                val displayNet = when {
+                    overrideNetBalance != null -> overrideNetBalance
+                    highlightMode == PartyHighlightMode.RECEIVABLE_ONLY -> party.currentReceivable
+                    highlightMode == PartyHighlightMode.PAYABLE_ONLY -> -party.currentPayable
+                    else -> party.netBalance
                 }
                 NetBalancePill(
                     netBalance = displayNet,
@@ -219,29 +182,36 @@ fun PartySummaryCard(
                 )
             }
 
-            if (party.unpaidNoteCount > 0) {
-                Text(
-                    text = "${party.unpaidNoteCount} nota belum lunas (${Formatters.formatRupiah(party.openUnpaidNoteTotal)})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.secondary
-                )
-            }
-
             HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.55f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${party.transactionCount} nota • ${party.debtEntryCount} mutasi",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant
-                )
+                if (onEditProfileClick != null) {
+                    OutlinedButton(
+                        onClick = onEditProfileClick,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("party_edit_profile_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit Profil",
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit Profil", fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
 
                 OutlinedButton(
                     onClick = onRecordMovementClick,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .height(36.dp)
                         .testTag("party_quick_debt_button")
@@ -252,7 +222,7 @@ fun PartySummaryCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Bayar / Terima", fontSize = 11.sp)
+                    Text("Bayar / Terima", fontSize = 11.sp, maxLines = 1)
                 }
             }
         }
@@ -347,18 +317,124 @@ private fun InitialSignedBalanceEditor(
 }
 
 @Composable
+private fun CustomerBankEditorSection(
+    bankName: String,
+    accountNumber: String,
+    accountHolder: String,
+    onBankNameChange: (String) -> Unit,
+    onAccountNumberChange: (String) -> Unit,
+    onAccountHolderChange: (String) -> Unit,
+    testTagPrefix: String
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.8f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AccountBalance,
+                    contentDescription = null,
+                    tint = cs.tertiary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "REKENING BANK UTAMA (OPSIONAL)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.tertiary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = "Otomatis tampil di keterangan transfer nota saat pembayaran metode Bank (tetap bisa diubah saat buat nota).",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = cs.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = bankName,
+                onValueChange = { onBankNameChange(it.take(80)) },
+                label = { Text("Nama Bank") },
+                placeholder = { Text("Contoh: BANK BRI / BANK BNI / MANDIRI") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewOnFocus()
+                    .testTag("${testTagPrefix}_bank_name_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = accountNumber,
+                    onValueChange = { onAccountNumberChange(it.take(60)) },
+                    label = { Text("No. Rekening") },
+                    placeholder = { Text("2139128") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .bringIntoViewOnFocus()
+                        .testTag("${testTagPrefix}_bank_number_input")
+                )
+                OutlinedTextField(
+                    value = accountHolder,
+                    onValueChange = { onAccountHolderChange(it.take(100)) },
+                    label = { Text("Atas Nama") },
+                    placeholder = { Text("BUDI") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .bringIntoViewOnFocus()
+                        .testTag("${testTagPrefix}_bank_holder_input")
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun CustomerCreateDialog(
     initialType: ContactType,
+    existingContacts: List<CustomerContact> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (CustomerContact) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isVoiceEnabled = remember(context) {
+        com.example.util.SecureKeyStore(context).isVoiceAssistantEnabled()
+    }
     var selectedType by remember(initialType) { mutableStateOf(initialType) }
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var bankName by remember { mutableStateOf("") }
+    var bankAccountNumber by remember { mutableStateOf("") }
+    var bankAccountHolder by remember { mutableStateOf("") }
+    var voiceAlias by remember { mutableStateOf("") }
+    var voiceSignature by remember { mutableStateOf("") }
     var isPositiveInitial by remember { mutableStateOf(true) }
     var initialAmountInput by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    val similarityWarning = remember(name, voiceAlias, voiceSignature, existingContacts) {
+        com.example.domain.CustomerSimilarityGuard.checkSimilarity(
+            candidateName = name,
+            candidateVoiceAlias = voiceAlias,
+            candidateAcousticVector = com.example.domain.CustomerSimilarityGuard.parseAcousticSignature(voiceSignature),
+            existingContacts = existingContacts
+        )
+    }
 
     KeyboardAwareFormDialog(
         onDismissRequest = onDismiss,
@@ -372,6 +448,14 @@ fun CustomerCreateDialog(
                         errorText = "Nama langganan wajib diisi."
                         return@Button
                     }
+                    if (isVoiceEnabled && voiceSignature.isBlank()) {
+                        errorText = "Mode Suara aktif: wajib menekan 'Rekam Panggilan Suara Nasabah' terlebih dahulu."
+                        return@Button
+                    }
+                    if (isVoiceEnabled && similarityWarning != null) {
+                        errorText = similarityWarning.message
+                        return@Button
+                    }
                     val parsedInitial = CommodityRules.parseDecimalInput(initialAmountInput)
                     onSave(
                         CustomerContact(
@@ -379,6 +463,11 @@ fun CustomerCreateDialog(
                             name = trimmed,
                             address = address.trim(),
                             phone = phone.trim(),
+                            bankName = bankName.trim(),
+                            bankAccountNumber = bankAccountNumber.trim(),
+                            bankAccountHolder = bankAccountHolder.trim(),
+                            voiceAlias = voiceAlias.trim(),
+                            voiceSignature = voiceSignature.trim(),
                             initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
                             initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                         )
@@ -456,6 +545,32 @@ fun CustomerCreateDialog(
                     .fillMaxWidth()
                     .bringIntoViewOnFocus()
                     .testTag("contact_phone_input")
+            )
+
+            CustomerVoiceCalibrationSection(
+                isVoiceFeatureEnabled = isVoiceEnabled,
+                voiceAlias = voiceAlias,
+                voiceSignature = voiceSignature,
+                similarityWarning = similarityWarning,
+                onVoiceAliasChange = {
+                    voiceAlias = it
+                    errorText = null
+                },
+                onVoiceSignatureCaptured = {
+                    voiceSignature = it
+                    errorText = null
+                },
+                testTagPrefix = "contact"
+            )
+
+            CustomerBankEditorSection(
+                bankName = bankName,
+                accountNumber = bankAccountNumber,
+                accountHolder = bankAccountHolder,
+                onBankNameChange = { bankName = it },
+                onAccountNumberChange = { bankAccountNumber = it },
+                onAccountHolderChange = { bankAccountHolder = it },
+                testTagPrefix = "contact"
             )
 
             InitialSignedBalanceEditor(
@@ -815,9 +930,11 @@ private fun PartyHistoryTabContent(
                         ) {
                             MutationDirectionBadge(isBayar = type.isBayar)
                             Text(
-                                text = method.label,
+                                text = entry.accountName.ifBlank { method.label },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -830,6 +947,15 @@ private fun PartyHistoryTabContent(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
+                        }
+                        if (entry.bankTransferDetail.isNotBlank()) {
+                            Text(
+                                text = entry.bankTransferDetail,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = cs.tertiary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Text(
                             text = buildString {
@@ -890,6 +1016,15 @@ fun CustomerDetailDialog(
     var name by remember(party.key, party.name) { mutableStateOf(party.name) }
     var address by remember(party.key, party.address) { mutableStateOf(party.address) }
     var phone by remember(party.key, party.phone) { mutableStateOf(party.phone) }
+    var bankName by remember(party.key, party.savedContact?.bankName) {
+        mutableStateOf(party.savedContact?.bankName.orEmpty())
+    }
+    var bankAccountNumber by remember(party.key, party.savedContact?.bankAccountNumber) {
+        mutableStateOf(party.savedContact?.bankAccountNumber.orEmpty())
+    }
+    var bankAccountHolder by remember(party.key, party.savedContact?.bankAccountHolder) {
+        mutableStateOf(party.savedContact?.bankAccountHolder.orEmpty())
+    }
     var isPositiveInitial by remember(party.key, initialNet) { mutableStateOf(initialNet >= 0.0) }
     var initialAmountInput by remember(party.key, initialNet) {
         mutableStateOf(Formatters.formatCurrencyForInput(abs(initialNet)))
@@ -959,6 +1094,9 @@ fun CustomerDetailDialog(
                             name = trimmed,
                             address = address.trim(),
                             phone = phone.trim(),
+                            bankName = bankName.trim(),
+                            bankAccountNumber = bankAccountNumber.trim(),
+                            bankAccountHolder = bankAccountHolder.trim(),
                             initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
                             initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                         )
@@ -1030,6 +1168,15 @@ fun CustomerDetailDialog(
                         .bringIntoViewOnFocus()
                         .testTag("edit_contact_phone_input")
                 )
+                CustomerBankEditorSection(
+                    bankName = bankName,
+                    accountNumber = bankAccountNumber,
+                    accountHolder = bankAccountHolder,
+                    onBankNameChange = { bankName = it },
+                    onAccountNumberChange = { bankAccountNumber = it },
+                    onAccountHolderChange = { bankAccountHolder = it },
+                    testTagPrefix = "edit_contact"
+                )
                 InitialSignedBalanceEditor(
                     isPositiveInitial = isPositiveInitial,
                     amountInput = initialAmountInput,
@@ -1074,6 +1221,15 @@ fun CustomerDetailPane(
     var name by remember(party.key, party.name) { mutableStateOf(party.name) }
     var address by remember(party.key, party.address) { mutableStateOf(party.address) }
     var phone by remember(party.key, party.phone) { mutableStateOf(party.phone) }
+    var bankName by remember(party.key, party.savedContact?.bankName) {
+        mutableStateOf(party.savedContact?.bankName.orEmpty())
+    }
+    var bankAccountNumber by remember(party.key, party.savedContact?.bankAccountNumber) {
+        mutableStateOf(party.savedContact?.bankAccountNumber.orEmpty())
+    }
+    var bankAccountHolder by remember(party.key, party.savedContact?.bankAccountHolder) {
+        mutableStateOf(party.savedContact?.bankAccountHolder.orEmpty())
+    }
     var isPositiveInitial by remember(party.key, initialNet) { mutableStateOf(initialNet >= 0.0) }
     var initialAmountInput by remember(party.key, initialNet) {
         mutableStateOf(Formatters.formatCurrencyForInput(abs(initialNet)))
@@ -1215,6 +1371,16 @@ fun CustomerDetailPane(
                         )
                     }
 
+                    CustomerBankEditorSection(
+                        bankName = bankName,
+                        accountNumber = bankAccountNumber,
+                        accountHolder = bankAccountHolder,
+                        onBankNameChange = { bankName = it },
+                        onAccountNumberChange = { bankAccountNumber = it },
+                        onAccountHolderChange = { bankAccountHolder = it },
+                        testTagPrefix = "pane_edit_contact"
+                    )
+
                     InitialSignedBalanceEditor(
                         isPositiveInitial = isPositiveInitial,
                         amountInput = initialAmountInput,
@@ -1237,6 +1403,9 @@ fun CustomerDetailPane(
                                 name = trimmed,
                                 address = address.trim(),
                                 phone = phone.trim(),
+                                bankName = bankName.trim(),
+                                bankAccountNumber = bankAccountNumber.trim(),
+                                bankAccountHolder = bankAccountHolder.trim(),
                                 initialReceivable = if (isPositiveInitial) parsedInitial else 0.0,
                                 initialPayable = if (!isPositiveInitial) parsedInitial else 0.0
                             )

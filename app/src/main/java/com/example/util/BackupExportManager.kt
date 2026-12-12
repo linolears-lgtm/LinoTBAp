@@ -16,12 +16,14 @@ import com.example.domain.Formatters
 import com.example.domain.PartyLedgerSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object BackupExportManager {
@@ -82,18 +84,55 @@ object BackupExportManager {
         runCatching {
             val input = context.contentResolver.openInputStream(uri)
                 ?: error("Gagal membaca file backup yang dipilih.")
-            val raw = input.use { it.bufferedReader(Charsets.UTF_8).readText() }
-            if (raw.isBlank()) error("File backup kosong.")
-            val cleaned = raw.removePrefix(UTF8_BOM).trim()
-            BackupJsonCodec.decodeArchive(cleaned)
-                ?: error("Format file JSON tidak dikenali sebagai backup Nota Timbang.")
+            val bytes = input.use { it.readBytes() }
+            if (bytes.isEmpty()) error("File backup kosong.")
+
+            // Support restoring directly from either a .zip full archive (extracting photos/ too) or .json file
+            if (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+                var backupJson: String? = null
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name
+                        if (!entry.isDirectory) {
+                            when {
+                                name.equals("backup_lengkap.json", ignoreCase = true) -> {
+                                    backupJson = zis.readBytes().toString(Charsets.UTF_8)
+                                }
+                                name.startsWith("photos/", ignoreCase = true) -> {
+                                    val fileName = name.substringAfterLast('/')
+                                    if (fileName.isNotBlank() && !fileName.contains("..")) {
+                                        val photoBytes = zis.readBytes()
+                                        if (photoBytes.isNotEmpty()) {
+                                            DoPhotoStorageManager.saveCompressedBytes(context, fileName, photoBytes)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+                val rawZipJson = backupJson?.removePrefix(UTF8_BOM)?.trim()
+                    ?: error("File ZIP tidak berisi backup_lengkap.json.")
+                BackupJsonCodec.decodeArchive(rawZipJson)
+                    ?: error("Format JSON di dalam file ZIP tidak dikenali sebagai backup Nota Timbang.")
+            } else {
+                val raw = bytes.toString(Charsets.UTF_8)
+                if (raw.isBlank()) error("File backup kosong.")
+                val cleaned = raw.removePrefix(UTF8_BOM).trim()
+                BackupJsonCodec.decodeArchive(cleaned)
+                    ?: error("Format file JSON tidak dikenali sebagai backup Nota Timbang.")
+            }
         }
     }
 
     suspend fun buildFullZipBytes(
         archive: FullBackupArchive,
-        partySummaries: List<PartyLedgerSummary>
-    ): ByteArray = withContext(Dispatchers.Default) {
+        partySummaries: List<PartyLedgerSummary>,
+        context: Context? = null
+    ): ByteArray = withContext(Dispatchers.IO) {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
             fun addEntry(name: String, content: String) {
@@ -110,6 +149,19 @@ object BackupExportManager {
                 "kontak_utang_piutang.csv",
                 buildContactsCsv(archive.contacts, partySummaries)
             )
+            // Bundle all local Tunda Antar (D/O) compressed documentation photos under photos/
+            if (context != null) {
+                DoPhotoStorageManager.listAllLocalPhotos(context).forEach { file ->
+                    runCatching {
+                        val photoBytes = file.readBytes()
+                        if (photoBytes.isNotEmpty()) {
+                            zos.putNextEntry(ZipEntry("photos/${file.name}"))
+                            zos.write(photoBytes)
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            }
         }
         baos.toByteArray()
     }

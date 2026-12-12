@@ -2,7 +2,11 @@ package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.CustomerContact
 import com.example.data.model.DeductionType
+import com.example.data.model.FinancialAccount
+import com.example.data.model.FinancialAccountType
+import com.example.data.model.PaymentAllocation
 import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingSaleDraft
 import com.example.data.model.WeighingTransaction
@@ -10,8 +14,12 @@ import com.example.domain.CommodityRules
 import com.example.domain.FifoCalculationResult
 import com.example.domain.FifoCalculator
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
+import com.example.domain.PaymentAllocationDraft
+import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
 import com.example.domain.ThousandRoundingMode
+import com.example.domain.TransferDetailFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +38,15 @@ data class SalesUiState(
     val balanceOffsetInput: String = "",
     val cashReceivedInput: String = "",
     val bankReceivedInput: String = "",
+    val selectedCashAccountId: String = "",
+    val selectedCashAccountName: String = "",
+    val selectedBankAccountId: String = "",
+    val selectedBankAccountName: String = "",
+    val selectedBankAccount: FinancialAccount? = null,
+    val counterpartyBankName: String = "",
+    val counterpartyAccountNumber: String = "",
+    val counterpartyAccountHolder: String = "",
+    val paymentDrafts: List<PaymentAllocationDraft> = emptyList(),
     val paymentSelection: PaymentFlowSelection = PaymentFlowSelection.UNSELECTED,
     val highlightPaymentSelection: Boolean = false,
     val highlightPriceInput: Boolean = false,
@@ -43,6 +60,17 @@ data class SalesUiState(
     val errorMessage: String? = null,
     val savedSale: SalesTransaction? = null
 ) {
+    val bankTransferDetail: String
+        get() = if (bankReceived > 0.5 || paymentSelection == PaymentFlowSelection.FULL_BANK) {
+            TransferDetailFormatter.buildSaleTransferDetail(
+                warehouseBank = selectedBankAccount,
+                customerBankName = counterpartyBankName,
+                customerAccountNumber = counterpartyAccountNumber,
+                customerAccountHolder = counterpartyAccountHolder
+            )
+        } else {
+            ""
+        }
     val stockSoldKg: Double
         get() = CommodityRules.parseDecimalInput(stockSoldInput)
 
@@ -105,10 +133,18 @@ data class SalesUiState(
         get() = (totalRevenue - balanceOffset).coerceAtLeast(0.0)
 
     val cashReceived: Double
-        get() = CommodityRules.parseDecimalInput(cashReceivedInput)
+        get() = if (paymentDrafts.isNotEmpty()) {
+            paymentDrafts.filterNot { it.isBank }.sumOf { it.amount }
+        } else {
+            CommodityRules.parseDecimalInput(cashReceivedInput)
+        }
 
     val bankReceived: Double
-        get() = CommodityRules.parseDecimalInput(bankReceivedInput)
+        get() = if (paymentDrafts.isNotEmpty()) {
+            paymentDrafts.filter { it.isBank }.sumOf { it.amount }
+        } else {
+            CommodityRules.parseDecimalInput(bankReceivedInput)
+        }
 
     val totalReceived: Double
         get() = cashReceived + bankReceived
@@ -151,12 +187,13 @@ class SalesViewModel(
         }
     }
 
-    private fun SalesUiState.syncFullPaymentAmounts(): SalesUiState = when (paymentSelection) {
-        PaymentFlowSelection.FULL_CASH -> copy(
+    private fun SalesUiState.syncFullPaymentAmounts(): SalesUiState = when {
+        paymentDrafts.isNotEmpty() -> this
+        paymentSelection == PaymentFlowSelection.FULL_CASH -> copy(
             cashReceivedInput = Formatters.formatCurrencyForInput(remainingAfterOffset),
             bankReceivedInput = ""
         )
-        PaymentFlowSelection.FULL_BANK -> copy(
+        paymentSelection == PaymentFlowSelection.FULL_BANK -> copy(
             cashReceivedInput = "",
             bankReceivedInput = Formatters.formatCurrencyForInput(remainingAfterOffset)
         )
@@ -173,6 +210,73 @@ class SalesViewModel(
                 purchasesSnapshot = purchases,
                 salesSnapshot = sales,
                 commodityName = state.commodityName.ifBlank { defaultCommodity ?: "Cengkeh" }
+            )
+        }
+    }
+
+    fun syncDefaultAccounts(snapshot: MultiAccountFinancialSnapshot) {
+        _uiState.update { state ->
+            val existingCash = snapshot.cashAccounts.firstOrNull { it.account.id == state.selectedCashAccountId }?.account
+            val resolvedCash = existingCash
+                ?: snapshot.defaultCashAccount?.account
+                ?: snapshot.cashAccounts.firstOrNull()?.account
+
+            val existingBank = snapshot.bankAccounts.firstOrNull { it.account.id == state.selectedBankAccountId }?.account
+            val resolvedBank = existingBank
+                ?: snapshot.defaultBankAccount?.account
+                ?: snapshot.bankAccounts.firstOrNull()?.account
+
+            state.copy(
+                selectedCashAccountId = resolvedCash?.id.orEmpty(),
+                selectedCashAccountName = resolvedCash?.name.orEmpty(),
+                selectedBankAccountId = resolvedBank?.id.orEmpty(),
+                selectedBankAccountName = resolvedBank?.name.orEmpty(),
+                selectedBankAccount = resolvedBank
+            )
+        }
+    }
+
+    fun selectCashAccount(account: FinancialAccount) {
+        _uiState.update {
+            it.copy(
+                selectedCashAccountId = account.id,
+                selectedCashAccountName = account.name
+            )
+        }
+    }
+
+    fun selectBankAccount(account: FinancialAccount) {
+        _uiState.update {
+            it.copy(
+                selectedBankAccountId = account.id,
+                selectedBankAccountName = account.name,
+                selectedBankAccount = account
+            )
+        }
+    }
+
+    fun prefillCounterpartyBank(contact: CustomerContact?, fallbackName: String) {
+        _uiState.update { state ->
+            val holder = contact?.bankAccountHolder?.ifBlank { fallbackName.trim() }
+                ?: fallbackName.trim()
+            state.copy(
+                counterpartyBankName = contact?.bankName.orEmpty(),
+                counterpartyAccountNumber = contact?.bankAccountNumber.orEmpty(),
+                counterpartyAccountHolder = holder
+            )
+        }
+    }
+
+    fun updateCounterpartyBank(
+        bankName: String,
+        accountNumber: String,
+        accountHolder: String
+    ) {
+        _uiState.update {
+            it.copy(
+                counterpartyBankName = bankName.take(80),
+                counterpartyAccountNumber = accountNumber.take(60),
+                counterpartyAccountHolder = accountHolder.take(100)
             )
         }
     }
@@ -384,6 +488,7 @@ class SalesViewModel(
         val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
         _uiState.update { state ->
             val provisional = state.copy(
+                paymentDrafts = emptyList(),
                 cashReceivedInput = sanitized,
                 paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
                     PaymentFlowSelection.NOT_FULLY_PAID
@@ -410,6 +515,7 @@ class SalesViewModel(
         val sanitized = CommodityRules.sanitizeCurrencyInput(raw, maxLength = 15)
         _uiState.update { state ->
             val provisional = state.copy(
+                paymentDrafts = emptyList(),
                 bankReceivedInput = sanitized,
                 paymentSelection = if (state.paymentSelection == PaymentFlowSelection.FULL_CASH || state.paymentSelection == PaymentFlowSelection.FULL_BANK) {
                     PaymentFlowSelection.NOT_FULLY_PAID
@@ -436,6 +542,7 @@ class SalesViewModel(
         _uiState.update { state ->
             state.copy(
                 paymentSelection = PaymentFlowSelection.FULL_CASH,
+                paymentDrafts = emptyList(),
                 cashReceivedInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 bankReceivedInput = "",
                 highlightPaymentSelection = false,
@@ -448,6 +555,7 @@ class SalesViewModel(
         _uiState.update { state ->
             state.copy(
                 paymentSelection = PaymentFlowSelection.FULL_BANK,
+                paymentDrafts = emptyList(),
                 cashReceivedInput = "",
                 bankReceivedInput = Formatters.formatCurrencyForInput(state.remainingAfterOffset),
                 highlightPaymentSelection = false,
@@ -461,6 +569,7 @@ class SalesViewModel(
             val clearFullPaid = state.unpaidAmount <= 0.5 && state.totalReceived > 0.5
             state.copy(
                 paymentSelection = PaymentFlowSelection.NOT_FULLY_PAID,
+                paymentDrafts = if (clearFullPaid) emptyList() else state.paymentDrafts,
                 cashReceivedInput = if (clearFullPaid) "" else state.cashReceivedInput,
                 bankReceivedInput = if (clearFullPaid) "" else state.bankReceivedInput,
                 highlightPaymentSelection = false,
@@ -470,6 +579,118 @@ class SalesViewModel(
     }
 
     fun clearReceipts() = selectNotFullyPaid()
+
+    private fun SalesUiState.ensureDraftRows(allAccounts: List<FinancialAccount>): List<PaymentAllocationDraft> {
+        if (paymentDrafts.isNotEmpty()) return paymentDrafts
+        val list = mutableListOf<PaymentAllocationDraft>()
+        val cashAcc = allAccounts.firstOrNull { it.id == selectedCashAccountId }
+            ?: allAccounts.firstOrNull { !it.archived && it.resolvedType() == FinancialAccountType.CASH }
+        val bankAcc = allAccounts.firstOrNull { it.id == selectedBankAccountId }
+            ?: allAccounts.firstOrNull { !it.archived && it.resolvedType() == FinancialAccountType.BANK }
+        if (cashReceived > 0.5) {
+            list.add(PaymentAllocationHelper.buildSingleRow(cashAcc, FinancialAccountType.CASH, cashReceived, "sale_pay_1"))
+        }
+        if (bankReceived > 0.5) {
+            list.add(PaymentAllocationHelper.buildSingleRow(bankAcc, FinancialAccountType.BANK, bankReceived, "sale_pay_${list.size + 1}"))
+        }
+        if (list.isEmpty()) {
+            val defaultAcc = if (paymentSelection == PaymentFlowSelection.FULL_BANK) bankAcc else cashAcc
+            val defaultType = if (paymentSelection == PaymentFlowSelection.FULL_BANK) FinancialAccountType.BANK else FinancialAccountType.CASH
+            list.add(PaymentAllocationHelper.buildSingleRow(defaultAcc, defaultType, 0.0, "sale_pay_1"))
+        }
+        return list
+    }
+
+    private fun applyDraftsUpdate(
+        state: SalesUiState,
+        newDrafts: List<PaymentAllocationDraft>,
+        allAccounts: List<FinancialAccount>
+    ): SalesUiState {
+        val summary = PaymentAllocationHelper.summarize(newDrafts, state.remainingAfterOffset)
+        val firstBankAcc = allAccounts.firstOrNull { it.id == summary.primaryBankAccountId } ?: state.selectedBankAccount
+        val nextSelection = when {
+            summary.totalPaid > 0.5 && summary.remainingUnpaid <= 0.5 && summary.bankTotal <= 0.5 && newDrafts.size == 1 ->
+                PaymentFlowSelection.FULL_CASH
+            summary.totalPaid > 0.5 && summary.remainingUnpaid <= 0.5 && summary.cashTotal <= 0.5 && newDrafts.size == 1 ->
+                PaymentFlowSelection.FULL_BANK
+            else -> PaymentFlowSelection.NOT_FULLY_PAID
+        }
+        return state.copy(
+            paymentDrafts = newDrafts,
+            paymentSelection = nextSelection,
+            cashReceivedInput = if (summary.cashTotal > 0.5) Formatters.formatCurrencyForInput(summary.cashTotal) else "",
+            bankReceivedInput = if (summary.bankTotal > 0.5) Formatters.formatCurrencyForInput(summary.bankTotal) else "",
+            selectedCashAccountId = summary.primaryCashAccountId.ifBlank { state.selectedCashAccountId },
+            selectedCashAccountName = summary.primaryCashAccountName.ifBlank { state.selectedCashAccountName },
+            selectedBankAccountId = summary.primaryBankAccountId.ifBlank { state.selectedBankAccountId },
+            selectedBankAccountName = summary.primaryBankAccountName.ifBlank { state.selectedBankAccountName },
+            selectedBankAccount = firstBankAcc,
+            highlightPaymentSelection = false,
+            errorMessage = null
+        )
+    }
+
+    fun addPaymentMethodRow(allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            val summary = PaymentAllocationHelper.summarize(base, state.remainingAfterOffset)
+            val nextAcc = PaymentAllocationHelper.pickNextAccount(allAccounts, base)
+            base.add(
+                PaymentAllocationHelper.buildSingleRow(
+                    account = nextAcc,
+                    fallbackType = nextAcc?.resolvedType() ?: FinancialAccountType.BANK,
+                    amount = summary.remainingUnpaid,
+                    rowId = "sale_pay_${System.nanoTime()}"
+                )
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun updatePaymentRowAccount(index: Int, account: FinancialAccount, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            base[index] = base[index].copy(
+                accountId = account.id,
+                accountName = account.name,
+                accountType = account.resolvedType()
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun updatePaymentRowAmount(index: Int, digits: String, allAccounts: List<FinancialAccount>) {
+        val sanitized = CommodityRules.sanitizeCurrencyInput(digits, maxLength = 15)
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            base[index] = base[index].copy(amountText = sanitized)
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun fillPaymentRowRemaining(index: Int, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (index !in base.indices) return@update state
+            val otherSum = base.filterIndexed { i, _ -> i != index }.sumOf { it.amount }
+            val rem = (state.remainingAfterOffset - otherSum).coerceAtLeast(0.0)
+            base[index] = base[index].copy(
+                amountText = if (rem > 0.5) Formatters.formatCurrencyForInput(rem) else ""
+            )
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
+
+    fun removePaymentRow(index: Int, allAccounts: List<FinancialAccount>) {
+        _uiState.update { state ->
+            val base = state.ensureDraftRows(allAccounts).toMutableList()
+            if (base.size <= 1 || index !in base.indices) return@update state
+            base.removeAt(index)
+            applyDraftsUpdate(state, base, allAccounts)
+        }
+    }
 
     fun dismissSavedDialog(resetAfter: Boolean) {
         if (resetAfter) {
@@ -485,6 +706,11 @@ class SalesViewModel(
             saleDateMillis = System.currentTimeMillis(),
             commodityName = prev.commodityName,
             roundingMode = savedDefaultRoundingMode,
+            selectedCashAccountId = prev.selectedCashAccountId,
+            selectedCashAccountName = prev.selectedCashAccountName,
+            selectedBankAccountId = prev.selectedBankAccountId,
+            selectedBankAccountName = prev.selectedBankAccountName,
+            selectedBankAccount = prev.selectedBankAccount,
             purchasesSnapshot = prev.purchasesSnapshot,
             salesSnapshot = prev.salesSnapshot
         )
@@ -541,6 +767,20 @@ class SalesViewModel(
 
         val fifo = current.fifoResult
         val draft = current.attachedWeighingDraft
+        val resolvedAllocations: List<PaymentAllocation> = if (current.paymentDrafts.isNotEmpty()) {
+            current.paymentDrafts.filter { it.amount > 0.5 }.map { row ->
+                PaymentAllocation(
+                    accountId = row.accountId,
+                    accountName = row.accountName,
+                    accountType = row.accountType.name,
+                    amount = row.amount,
+                    bankTransferDetail = if (row.isBank) current.bankTransferDetail else ""
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         val sale = SalesTransaction(
             saleDateMillis = current.saleDateMillis,
             buyerName = buyer,
@@ -555,6 +795,12 @@ class SalesViewModel(
             profitAmount = current.profitAmount,
             cashReceived = current.cashReceived,
             bankReceived = current.bankReceived,
+            cashAccountId = if (current.cashReceived > 0.0) current.selectedCashAccountId else "",
+            cashAccountName = if (current.cashReceived > 0.0) current.selectedCashAccountName else "",
+            bankAccountId = if (current.bankReceived > 0.0) current.selectedBankAccountId else "",
+            bankAccountName = if (current.bankReceived > 0.0) current.selectedBankAccountName else "",
+            bankTransferDetail = if (current.bankReceived > 0.0) current.bankTransferDetail else "",
+            paymentAllocations = resolvedAllocations,
             unpaidAmount = current.unpaidAmount,
             settledAmount = current.balanceOffset,
             weights = draft?.weights.orEmpty(),

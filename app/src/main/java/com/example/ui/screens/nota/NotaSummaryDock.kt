@@ -67,15 +67,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
+import com.example.data.model.FinancialAccount
 import com.example.data.model.StaffDraftKind
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
+import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
 import com.example.domain.ThousandRoundingMode
 import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.MultiAccountPaymentSection
 import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.screens.ledger.CompactAccountChipRow
+import com.example.ui.screens.ledger.CounterpartyBankTransferCard
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
@@ -98,11 +104,22 @@ fun CollapsibleSummaryDock(
     onClearPayments: () -> Unit,
     onSaveClick: () -> Unit,
     onSendToSalesClick: (() -> Unit)? = null,
+    onSaveToWeighingRecordsClick: (() -> Unit)? = null,
     isDraftOnlyMode: Boolean = false,
+    isWeighingOnlyMode: Boolean = false,
     availableBalanceOffset: Double = 0.0,
     onBalanceOffsetChange: (String) -> Unit = {},
     onApplyMaxBalanceOffset: () -> Unit = {},
     onClearBalanceOffset: () -> Unit = {},
+    accountSnapshot: MultiAccountFinancialSnapshot = MultiAccountFinancialSnapshot(),
+    onSelectCashAccount: (FinancialAccount) -> Unit = {},
+    onSelectBankAccount: (FinancialAccount) -> Unit = {},
+    onCounterpartyBankChange: (String, String, String) -> Unit = { _, _, _ -> },
+    onAddPaymentRow: (List<FinancialAccount>) -> Unit = {},
+    onUpdatePaymentRowAccount: (Int, FinancialAccount, List<FinancialAccount>) -> Unit = { _, _, _ -> },
+    onUpdatePaymentRowAmount: (Int, String, List<FinancialAccount>) -> Unit = { _, _, _ -> },
+    onFillPaymentRowRemaining: (Int, List<FinancialAccount>) -> Unit = { _, _ -> },
+    onRemovePaymentRow: (Int, List<FinancialAccount>) -> Unit = { _, _ -> },
     isCompactKeyboardMode: Boolean = false,
     onDockFocusChanged: (Boolean) -> Unit = {},
     isSidePanel: Boolean = false,
@@ -110,6 +127,7 @@ fun CollapsibleSummaryDock(
 ) {
     val adaptive = LocalAdaptiveLayout.current
     val dockScrollState = rememberScrollState()
+    val hideFinancialFields = isDraftOnlyMode || isWeighingOnlyMode
     val effectivelyExpanded = isSidePanel || state.summaryExpanded
 
     LaunchedEffect(state.highlightPaymentSelection, effectivelyExpanded) {
@@ -181,7 +199,7 @@ fun CollapsibleSummaryDock(
                     ) {
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
-                                text = if (isDraftOnlyMode) {
+                                text = if (hideFinancialFields) {
                                     "${Formatters.formatKg(state.weightAfterSackKg)} • ${state.sackCount} krg"
                                 } else {
                                     "${Formatters.formatKg(state.netWeightKg)} • ${state.sackCount} krg"
@@ -191,7 +209,7 @@ fun CollapsibleSummaryDock(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (!isDraftOnlyMode) {
+                            if (!hideFinancialFields) {
                                 Text(
                                     text = Formatters.formatRupiah(state.totalPrice),
                                     style = TabularNumericStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
@@ -210,7 +228,7 @@ fun CollapsibleSummaryDock(
                     }
 
                     Button(
-                        onClick = onSaveClick,
+                        onClick = if (isWeighingOnlyMode && onSaveToWeighingRecordsClick != null) onSaveToWeighingRecordsClick else onSaveClick,
                         enabled = !state.isSaving,
                         shape = MaterialTheme.shapes.small,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -228,6 +246,7 @@ fun CollapsibleSummaryDock(
                             text = when {
                                 state.editingStaffDraft != null -> "Simpan Ubah"
                                 isDraftOnlyMode -> "Simpan Draf"
+                                isWeighingOnlyMode -> "Simpan Timbang"
                                 else -> "Simpan"
                             },
                             fontSize = 12.sp,
@@ -275,7 +294,7 @@ fun CollapsibleSummaryDock(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (isDraftOnlyMode) {
+                                text = if (hideFinancialFields) {
                                     if (state.autoSackDeductionKg > 0.0) "NETTO PASCA KARUNG" else "TOTAL TIMBANGAN"
                                 } else {
                                     "TOTAL HARGA NOTA"
@@ -284,13 +303,13 @@ fun CollapsibleSummaryDock(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "${Formatters.formatKg(if (isDraftOnlyMode) state.grossWeightKg else state.netWeightKg)} • ${state.sackCount} krg",
+                                text = "${Formatters.formatKg(if (hideFinancialFields) state.grossWeightKg else state.netWeightKg)} • ${state.sackCount} krg",
                                 style = TabularNumericStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.secondary
                             )
                         }
                         Text(
-                            text = if (isDraftOnlyMode) {
+                            text = if (hideFinancialFields) {
                                 Formatters.formatKg(state.weightAfterSackKg)
                             } else {
                                 Formatters.formatRupiah(state.totalPrice)
@@ -317,7 +336,7 @@ fun CollapsibleSummaryDock(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isDraftOnlyMode) {
+                        if (hideFinancialFields) {
                             Column {
                                 Text(
                                     text = "BRUTO / KARUNG",
@@ -406,9 +425,9 @@ fun CollapsibleSummaryDock(
                             modifier = Modifier.weight(0.75f)
                         )
                         SummaryChipMetric(
-                            label = if (isDraftOnlyMode) "Pot. Karung" else "Potongan",
+                            label = if (hideFinancialFields) "Pot. Karung" else "Potongan",
                             value = Formatters.formatKg(
-                                if (isDraftOnlyMode) state.autoSackDeductionKg else state.deductionKg + state.autoSackDeductionKg
+                                if (hideFinancialFields) state.autoSackDeductionKg else state.deductionKg + state.autoSackDeductionKg
                             ),
                             accent = MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(1f)
@@ -443,17 +462,20 @@ fun CollapsibleSummaryDock(
                         }
                     }
 
-                    if (isDraftOnlyMode) {
+                    if (hideFinancialFields) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (state.isCompactThirtyMode) {
-                                    "Mode Draf Nota 30: hanya mencatat timbangan & potongan karung. Potongan lanjutan dan harga dilengkapi oleh Admin."
-                                } else {
-                                    "Mode Draf Nota 300: hanya mencatat timbangan & potongan karung. Potongan lanjutan, harga, dan pembelian/penjualan diisi oleh Admin."
+                                text = when {
+                                    isWeighingOnlyMode ->
+                                        "Mode Timbang Saja Aktif: disimpan ke Riwayat Timbang (Tanpa Buku Besar / Tanpa Harga)."
+                                    state.isCompactThirtyMode ->
+                                        "Mode Draf Nota 30: hanya mencatat timbangan & potongan karung. Potongan lanjutan dan harga dilengkapi oleh Admin."
+                                    else ->
+                                        "Mode Draf Nota 300: hanya mencatat timbangan & potongan karung. Potongan lanjutan, harga, dan pembelian/penjualan diisi oleh Admin."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -905,88 +927,54 @@ fun CollapsibleSummaryDock(
                                 )
                             }
 
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                val isFullCash = state.paymentSelection == PaymentFlowSelection.FULL_CASH
-                                val isFullBank = state.paymentSelection == PaymentFlowSelection.FULL_BANK
-                                val isNotFullyPaid = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID
+                            val allActiveAccounts = (accountSnapshot.cashAccounts + accountSnapshot.staffEceranAccounts + accountSnapshot.bankAccounts).map { it.account }
+                            val displayDrafts = PaymentAllocationHelper.deriveDisplayDrafts(
+                                explicitDrafts = state.paymentDrafts,
+                                cashAmount = state.cashPaid,
+                                bankAmount = state.bankPaid,
+                                selectedCashAccountId = state.selectedCashAccountId,
+                                selectedBankAccountId = state.selectedBankAccountId,
+                                paymentSelection = state.paymentSelection,
+                                allAccounts = allActiveAccounts,
+                                idPrefix = "nota_dock"
+                            )
+                            val displayPaySummary = PaymentAllocationHelper.summarize(displayDrafts, state.remainingAfterOffset)
 
-                                FilterChip(
-                                    selected = isFullCash,
-                                    onClick = onPayFullCash,
-                                    label = { Text("Lunas Tunai", fontSize = 11.sp, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.Payments,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("pay_full_cash_chip")
-                                )
-                                FilterChip(
-                                    selected = isFullBank,
-                                    onClick = onPayFullBank,
-                                    label = { Text("Lunas Bank", fontSize = 11.sp, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.AccountBalance,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("pay_full_bank_chip")
-                                )
-                                FilterChip(
-                                    selected = isNotFullyPaid,
-                                    onClick = onClearPayments,
-                                    label = { Text("Belum Bayar Penuh", fontSize = 11.sp, maxLines = 1) },
-                                    modifier = Modifier.testTag("pay_unpaid_chip")
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = state.cashPaidInput,
-                                    onValueChange = onCashPaidChange,
-                                    label = { Text("Kas Tunai") },
-                                    prefix = { Text("Rp ") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    visualTransformation = CurrencyVisualTransformation,
-                                    textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .bringIntoViewOnFocus()
-                                        .testTag("cash_paid_input")
-                                )
-                                OutlinedTextField(
-                                    value = state.bankPaidInput,
-                                    onValueChange = onBankPaidChange,
-                                    label = { Text("Kas Bank") },
-                                    prefix = { Text("Rp ") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    visualTransformation = CurrencyVisualTransformation,
-                                    textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .bringIntoViewOnFocus()
-                                        .testTag("bank_paid_input")
-                                )
-                            }
+                            MultiAccountPaymentSection(
+                                drafts = displayDrafts,
+                                summary = displayPaySummary,
+                                targetInvoiceAmount = state.remainingAfterOffset,
+                                availableAccounts = allActiveAccounts,
+                                isOutgoingPayment = true,
+                                allowUnpaid = true,
+                                unpaidLabel = "Belum Bayar Penuh (Sisa Utang)",
+                                creditChipLabel = "Belum Bayar Penuh",
+                                counterpartyBankTitle = "Rekening Tujuan Penjual (Bisa Diubah)",
+                                counterpartyBankName = state.counterpartyBankName,
+                                counterpartyAccountNumber = state.counterpartyAccountNumber,
+                                counterpartyAccountHolder = state.counterpartyAccountHolder,
+                                transferPreview = state.bankTransferDetail,
+                                onCounterpartyBankChange = onCounterpartyBankChange,
+                                onSelectFullCash = onPayFullCash,
+                                onSelectFullBank = onPayFullBank,
+                                onSelectUnpaid = onClearPayments,
+                                onUpdateRowAccount = { idx, acc ->
+                                    onUpdatePaymentRowAccount(idx, acc, allActiveAccounts)
+                                },
+                                onUpdateRowAmount = { idx, digits ->
+                                    onUpdatePaymentRowAmount(idx, digits, allActiveAccounts)
+                                },
+                                onFillRowRemaining = { idx ->
+                                    onFillPaymentRowRemaining(idx, allActiveAccounts)
+                                },
+                                onAddPaymentRow = { onAddPaymentRow(allActiveAccounts) },
+                                onRemovePaymentRow = { idx ->
+                                    onRemovePaymentRow(idx, allActiveAccounts)
+                                },
+                                explicitUnpaidSelected = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID,
+                                isSelectionPending = state.paymentSelection == PaymentFlowSelection.UNSELECTED,
+                                testTagPrefix = "nota_multi_pay"
+                            )
                         }
                     }
 
@@ -1035,7 +1023,40 @@ fun CollapsibleSummaryDock(
                 }
             }
 
-            if (isDraftOnlyMode) {
+            if (isWeighingOnlyMode && onSaveToWeighingRecordsClick != null) {
+                Button(
+                    onClick = onSaveToWeighingRecordsClick,
+                    enabled = !state.isSaving,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("save_weighing_record_primary_button")
+                ) {
+                    if (state.isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Menyimpan...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = "Simpan ke Riwayat Timbang",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Simpan ke Riwayat Timbang", fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else if (isDraftOnlyMode) {
                 Button(
                     onClick = onSaveClick,
                     enabled = !state.isSaving,
@@ -1074,10 +1095,91 @@ fun CollapsibleSummaryDock(
                     }
                 }
             } else if (onSendToSalesClick != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onSaveClick,
+                            enabled = !state.isSaving,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("save_transaction_button")
+                        ) {
+                            if (state.isSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Menyimpan...", fontSize = 13.sp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Save,
+                                    contentDescription = "Simpan Pembelian",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Simpan Beli", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+
+                        Button(
+                            onClick = onSendToSalesClick,
+                            enabled = !state.isSaving,
+                            shape = MaterialTheme.shapes.medium,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(50.dp)
+                                .testTag("nota300_send_to_sales_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PointOfSale,
+                                contentDescription = "Kirim ke Penjualan",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Kirim ke Jual", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+
+                    if (onSaveToWeighingRecordsClick != null) {
+                        OutlinedButton(
+                            onClick = onSaveToWeighingRecordsClick,
+                            enabled = !state.isSaving,
+                            shape = MaterialTheme.shapes.medium,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .testTag("save_weighing_record_secondary_button")
+                        ) {
+                            Text(
+                                text = "Simpan ke Riwayat Timbang (Tanpa Buku Besar)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = onSaveClick,
                         enabled = !state.isSaving,
@@ -1086,85 +1188,49 @@ fun CollapsibleSummaryDock(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(50.dp)
                             .testTag("save_transaction_button")
                     ) {
                         if (state.isSaving) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(20.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 strokeWidth = 2.dp
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Menyimpan...", fontSize = 13.sp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Menyimpan...")
                         } else {
                             Icon(
                                 imageVector = Icons.Filled.Save,
-                                contentDescription = "Simpan Pembelian",
-                                modifier = Modifier.size(18.dp)
+                                contentDescription = "Simpan Transaksi",
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Simpan Beli", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Simpan Transaksi", fontWeight = FontWeight.Bold)
                         }
                     }
-
-                    Button(
-                        onClick = onSendToSalesClick,
-                        enabled = !state.isSaving,
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(50.dp)
-                            .testTag("nota300_send_to_sales_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PointOfSale,
-                            contentDescription = "Kirim ke Penjualan",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Kirim ke Jual", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-            } else {
-                Button(
-                    onClick = onSaveClick,
-                    enabled = !state.isSaving,
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("save_transaction_button")
-                ) {
-                    if (state.isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Menyimpan...")
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Save,
-                            contentDescription = "Simpan Transaksi",
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Simpan Transaksi", fontWeight = FontWeight.Bold)
+                    if (onSaveToWeighingRecordsClick != null) {
+                        OutlinedButton(
+                            onClick = onSaveToWeighingRecordsClick,
+                            enabled = !state.isSaving,
+                            shape = MaterialTheme.shapes.medium,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .testTag("save_weighing_record_secondary_button")
+                        ) {
+                            Text(
+                                text = "Simpan ke Riwayat Timbang (Tanpa Buku Besar)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

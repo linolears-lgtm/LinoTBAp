@@ -63,6 +63,8 @@ fun VoiceAssistantControlBar(
     isSystemSpeaking: Boolean,
     activeVoiceBoxNumber: Int?,
     statusText: String,
+    voiceRmsLevel: Float = 0f,
+    voiceTranscript: String = "",
     onToggleVoice: () -> Unit
 ) {
     val borderColor = when {
@@ -79,93 +81,158 @@ fun VoiceAssistantControlBar(
             .border(1.5.dp, borderColor, MaterialTheme.shapes.large)
             .testTag("voice_assistant_bar")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(
-                onClick = onToggleVoice,
-                shape = MaterialTheme.shapes.medium,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isVoiceActive) VoiceStopRed else VoiceReadyBlue,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("voice_input_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = if (isVoiceActive) Icons.Filled.StopCircle else Icons.Filled.Mic,
-                    contentDescription = if (isVoiceActive) "Stop Suara" else "Input Suara",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isVoiceActive) "Stop Suara" else "Input Suara",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Button(
+                    onClick = onToggleVoice,
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isVoiceActive) VoiceStopRed else VoiceReadyBlue,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("voice_input_button")
                 ) {
-                    if (isSystemSpeaking) {
-                        Icon(
-                            imageVector = Icons.Filled.RecordVoiceOver,
-                            contentDescription = "Asisten berbicara",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else if (isVoiceActive) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(VoiceStopRed)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isVoiceActive) Icons.Filled.StopCircle else Icons.Filled.Mic,
+                        contentDescription = if (isVoiceActive) "Stop Suara" else "Input Suara",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = when {
-                            isSystemSpeaking -> MaterialTheme.colorScheme.secondary
-                            isVoiceActive -> Color(0xFFFCA5A5)
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("voice_status_text")
+                        text = if (isVoiceActive) "Stop Suara" else "Suara Non-Stop",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
                     )
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Text(
-                    text = if (isVoiceActive && activeVoiceBoxNumber != null) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         if (isSystemSpeaking) {
-                            "Asisten menjawab • Kotak #$activeVoiceBoxNumber"
-                        } else {
-                            "Aktif di Kotak #$activeVoiceBoxNumber • ucapkan angka / 'hapus'"
+                            Icon(
+                                imageVector = Icons.Filled.RecordVoiceOver,
+                                contentDescription = "Asisten berbicara",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else if (isVoiceActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(VoiceStopRed)
+                            )
                         }
-                    } else {
-                        "Asisten suara dua arah (id-ID) • sebut angka atau 'hapus'"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isVoiceActive) {
-                        MaterialTheme.colorScheme.secondary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = when {
+                                isSystemSpeaking -> MaterialTheme.colorScheme.secondary
+                                isVoiceActive -> Color(0xFFFCA5A5)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("voice_status_text")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = if (isVoiceActive && activeVoiceBoxNumber != null) {
+                            if (isSystemSpeaking) {
+                                "Asisten membacakan ulang • Kotak #$activeVoiceBoxNumber"
+                            } else {
+                                "Kotak #$activeVoiceBoxNumber • sebut banyak angka / 'hapus' / 'kosongkan' / 'selesai'"
+                            }
+                        } else {
+                            "Hands-free id-ID • sebut beruntun (mis. 52,5 48) atau 'hapus' / 'selesai'"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isVoiceActive) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isVoiceActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val activeBars = 12
+                    val filledBars = ((voiceRmsLevel.coerceIn(0f, 1f)) * activeBars).toInt()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (b in 0 until activeBars) {
+                            val lit = !isSystemSpeaking && b < filledBars
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(if (lit) 14.dp else 6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isSystemSpeaking -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                                            lit && b >= 9 -> VoiceStopRed
+                                            lit -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    )
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (voiceTranscript.isNotBlank()) {
+                                "\"$voiceTranscript\""
+                            } else if (isSystemSpeaking) {
+                                "Mic jeda sejenak (anti-gema)..."
+                            } else {
+                                "Menunggu suara angka..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (voiceTranscript.isNotBlank()) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("voice_live_transcript")
+                        )
+                    }
+                }
             }
         }
     }

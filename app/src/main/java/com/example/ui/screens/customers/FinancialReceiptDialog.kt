@@ -123,14 +123,42 @@ fun FinancialMutationReceiptDialog(
                         ) {
                             MutationDirectionBadge(isBayar = isBayar)
                             Text(
-                                text = entry.resolvedPaymentMethod().label,
+                                text = entry.accountName.ifBlank { entry.resolvedPaymentMethod().label },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = cs.onSurfaceVariant
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
                         ReceiptMetaLine("Waktu", Formatters.formatDateTime(entry.entryDateMillis))
                         ReceiptMetaLine(if (isBayar) "Kepada" else "Dari", entry.contactName)
+                        if (entry.bankTransferDetail.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = cs.tertiaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "KETERANGAN TRANSFER BANK",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = cs.onTertiaryContainer
+                                    )
+                                    Text(
+                                        text = entry.bankTransferDetail,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = cs.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
                         if (entry.note.isNotBlank()) {
                             ReceiptMetaLine("Catatan", entry.note)
                         }

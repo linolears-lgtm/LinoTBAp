@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Nota Timbang"
+rootProject.name = "Buku Besar Jual Beli"
 
 include(":app")

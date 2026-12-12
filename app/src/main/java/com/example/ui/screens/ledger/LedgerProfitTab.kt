@@ -63,10 +63,15 @@ import com.example.data.model.CashJournalEntry
 import com.example.data.model.CustomerContact
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.FinancialAccount
 import com.example.data.model.SalesTransaction
 import com.example.data.model.WeighingTransaction
+import androidx.compose.foundation.clickable
+import com.example.domain.CommodityStockSummary
 import com.example.domain.ExpenseCategoryBreakdown
+import com.example.domain.FifoCalculator
 import com.example.domain.Formatters
+import kotlin.math.abs
 import com.example.domain.GlobalBalanceSheet
 import com.example.domain.GlobalFinancialReport
 import com.example.domain.GlobalIncomeStatement
@@ -89,6 +94,13 @@ fun LedgerProfitTab(
     debtEntries: List<DebtLedgerEntry>,
     expenses: List<ExpenseEntry>,
     cashJournals: List<CashJournalEntry> = emptyList(),
+    financialAccounts: List<FinancialAccount> = emptyList(),
+    nonOperationalEntries: List<com.example.data.model.NonOperationalEntry> = emptyList(),
+    storeProducts: List<com.example.data.model.StoreProduct> = emptyList(),
+    storeSales: List<com.example.data.model.StoreSale> = emptyList(),
+    storePurchases: List<com.example.data.model.StorePurchase> = emptyList(),
+    storeStockAdjustments: List<com.example.data.model.StoreStockAdjustment> = emptyList(),
+    hasStaffEceranAccounts: Boolean = false,
     availableCommodities: List<String>,
     onOpenExpenseBook: () -> Unit = {}
 ) {
@@ -108,6 +120,7 @@ fun LedgerProfitTab(
     // null = Global (Semua Komoditas)
     var selectedCommodity by remember { mutableStateOf<String?>(null) }
     var commodityDropdownOpen by remember { mutableStateOf(false) }
+    var inspectedStockCommodity by remember { mutableStateOf<String?>(null) }
 
     val yearOptions = remember(purchases, sales, expenses, currentYear) {
         val cal = Calendar.getInstance()
@@ -183,6 +196,12 @@ fun LedgerProfitTab(
         debtEntries,
         expenses,
         cashJournals,
+        financialAccounts,
+        nonOperationalEntries,
+        storeProducts,
+        storeSales,
+        storePurchases,
+        storeStockAdjustments,
         selectedCommodity
     ) {
         value = withContext(Dispatchers.Default) {
@@ -195,7 +214,13 @@ fun LedgerProfitTab(
                 debtEntries = debtEntries,
                 expenses = expenses,
                 cashJournals = cashJournals,
-                selectedCommodity = selectedCommodity
+                selectedCommodity = selectedCommodity,
+                financialAccounts = financialAccounts,
+                nonOperationalEntries = nonOperationalEntries,
+                storeProducts = storeProducts,
+                storeSales = storeSales,
+                storePurchases = storePurchases,
+                storeStockAdjustments = storeStockAdjustments
             )
         }
     }
@@ -204,6 +229,12 @@ fun LedgerProfitTab(
     val balanceSheet = report.balanceSheet
     val expenseBreakdown = report.expenseBreakdown
     val filteredSales = report.periodSales
+
+    val neracaCommodityStocks = remember(purchases, sales, report.rangeEndMillis) {
+        val asOfPurchases = purchases.filter { it.transactionDateMillis <= report.rangeEndMillis }
+        val asOfSales = sales.filter { it.saleDateMillis <= report.rangeEndMillis }
+        FifoCalculator.computeAllCommodityStocks(asOfPurchases, asOfSales)
+    }
 
     val adaptive = LocalAdaptiveLayout.current
     LazyColumn(
@@ -534,7 +565,10 @@ fun LedgerProfitTab(
                         BalanceSheetCard(
                             asOfDateMillis = report.rangeEndMillis,
                             balanceSheet = balanceSheet,
-                            useTwoColumns = false
+                            commodityStocks = neracaCommodityStocks,
+                            hasStaffEceranAccounts = hasStaffEceranAccounts,
+                            useTwoColumns = false,
+                            onClickCommodityStock = { inspectedStockCommodity = it }
                         )
                     }
                 }
@@ -551,7 +585,10 @@ fun LedgerProfitTab(
                 BalanceSheetCard(
                     asOfDateMillis = report.rangeEndMillis,
                     balanceSheet = balanceSheet,
-                    useTwoColumns = adaptive.useTwoColumnCards
+                    commodityStocks = neracaCommodityStocks,
+                    hasStaffEceranAccounts = hasStaffEceranAccounts,
+                    useTwoColumns = adaptive.useTwoColumnCards,
+                    onClickCommodityStock = { inspectedStockCommodity = it }
                 )
             }
         }
@@ -723,6 +760,15 @@ fun LedgerProfitTab(
 
         item(key = "profit_bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(16.dp)) }
     }
+
+    inspectedStockCommodity?.let { targetCommodity ->
+        CommodityStockHistoryDialog(
+            commodityName = targetCommodity,
+            purchases = purchases,
+            sales = sales,
+            onDismiss = { inspectedStockCommodity = null }
+        )
+    }
 }
 
 @Composable
@@ -841,6 +887,12 @@ private fun IncomeStatementCard(
                 isBold = true
             )
             StatementRow(
+                label = "(+) Pemasukan Lain (${income.otherIncomeCount} entri)",
+                subLabel = "Bunga / bonus / lain • Tunai ${Formatters.formatRupiah(income.cashOtherIncome)} • Bank ${Formatters.formatRupiah(income.bankOtherIncome)}",
+                value = "+${Formatters.formatRupiah(income.otherIncome)}",
+                valueColor = MaterialTheme.colorScheme.primary
+            )
+            StatementRow(
                 label = "(−) Total Beban Pengeluaran (${income.expenseCount} catatan)",
                 subLabel = "Tunai ${Formatters.formatRupiah(income.cashExpenses)} • Bank ${Formatters.formatRupiah(income.bankExpenses)}",
                 value = "-${Formatters.formatRupiah(income.totalExpenses)}",
@@ -898,7 +950,10 @@ private fun IncomeStatementCard(
 private fun BalanceSheetCard(
     asOfDateMillis: Long,
     balanceSheet: GlobalBalanceSheet,
-    useTwoColumns: Boolean
+    commodityStocks: List<CommodityStockSummary>,
+    hasStaffEceranAccounts: Boolean,
+    useTwoColumns: Boolean,
+    onClickCommodityStock: (String) -> Unit
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -972,6 +1027,9 @@ private fun BalanceSheetCard(
                 ) {
                     AssetsColumnBox(
                         balanceSheet = balanceSheet,
+                        commodityStocks = commodityStocks,
+                        hasStaffEceranAccounts = hasStaffEceranAccounts,
+                        onClickCommodityStock = onClickCommodityStock,
                         modifier = Modifier.weight(1f)
                     )
                     LiabilitiesEquityColumnBox(
@@ -981,8 +1039,73 @@ private fun BalanceSheetCard(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AssetsColumnBox(balanceSheet = balanceSheet, modifier = Modifier.fillMaxWidth())
+                    AssetsColumnBox(
+                        balanceSheet = balanceSheet,
+                        commodityStocks = commodityStocks,
+                        hasStaffEceranAccounts = hasStaffEceranAccounts,
+                        onClickCommodityStock = onClickCommodityStock,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     LiabilitiesEquityColumnBox(balanceSheet = balanceSheet, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            // Dedicated Module 2 Non-Operational & Personal Summary with Show/Hide Toggle
+            var showNonOpDetail by remember { mutableStateOf(true) }
+            val hasNonOpData = balanceSheet.fixedAssetsCapex > 0.5 ||
+                balanceSheet.ownerDrawPriveCumulative > 0.5 ||
+                balanceSheet.personalFromBusinessCashCumulative > 0.5 ||
+                balanceSheet.personalWalletTotalPeriod > 0.5
+            if (hasNonOpData) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "RINGKASAN NON-OPERASIONAL & PRIBADI",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            TextButton(
+                                onClick = { showNonOpDetail = !showNonOpDetail },
+                                modifier = Modifier.testTag("neraca_toggle_nonop_summary")
+                            ) {
+                                Text(if (showNonOpDetail) "Sembunyikan" else "Tampilkan")
+                            }
+                        }
+                        if (showNonOpDetail) {
+                            StatementRow(
+                                label = "Total Aset Tetap (CAPEX)",
+                                subLabel = "Periode ini: ${Formatters.formatRupiah(balanceSheet.capexAddedPeriod)}",
+                                value = Formatters.formatRupiah(balanceSheet.fixedAssetsCapex),
+                                valueColor = MaterialTheme.colorScheme.primary
+                            )
+                            StatementRow(
+                                label = "Total Prive / Tarik Keuntungan",
+                                subLabel = "Periode ini: ${Formatters.formatRupiah(balanceSheet.ownerDrawPrivePeriod)}",
+                                value = Formatters.formatRupiah(
+                                    balanceSheet.ownerDrawPriveCumulative + balanceSheet.personalFromBusinessCashCumulative
+                                ),
+                                valueColor = MaterialTheme.colorScheme.error
+                            )
+                            StatementRow(
+                                label = "Rekap Pengeluaran Pribadi (Dompet Pribadi)",
+                                subLabel = "Di luar Kas/Bank & Laba Bersih usaha",
+                                value = Formatters.formatRupiah(balanceSheet.personalWalletTotalPeriod),
+                                valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -992,8 +1115,12 @@ private fun BalanceSheetCard(
 @Composable
 private fun AssetsColumnBox(
     balanceSheet: GlobalBalanceSheet,
+    commodityStocks: List<CommodityStockSummary>,
+    hasStaffEceranAccounts: Boolean,
+    onClickCommodityStock: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var expandInventoryDetail by remember { mutableStateOf(true) }
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1019,17 +1146,129 @@ private fun AssetsColumnBox(
                 value = Formatters.formatRupiah(balanceSheet.bankBalance),
                 valueColor = if (balanceSheet.bankBalance < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
             )
-            StatementRow(
-                label = "Nilai Stok Gudang",
-                subLabel = "Sisa ${Formatters.formatKg(balanceSheet.inventoryTotalKg)}",
-                value = Formatters.formatRupiah(balanceSheet.inventoryValueFifo),
-                valueColor = MaterialTheme.colorScheme.onSurface
-            )
+            if (hasStaffEceranAccounts || abs(balanceSheet.staffEceranBalance) > 0.01) {
+                StatementRow(
+                    label = "Kas Eceran Karyawan",
+                    subLabel = "Uang pegangan belanja eceran",
+                    value = Formatters.formatRupiah(balanceSheet.staffEceranBalance),
+                    valueColor = if (balanceSheet.staffEceranBalance < 0.0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = commodityStocks.isNotEmpty()) {
+                            expandInventoryDetail = !expandInventoryDetail
+                        }
+                        .testTag("neraca_inventory_toggle_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        StatementRow(
+                            label = "Nilai Stok Gudang",
+                            subLabel = if (commodityStocks.isNotEmpty()) {
+                                "Sisa ${Formatters.formatKg(balanceSheet.inventoryTotalKg)} • Ketuk komoditas untuk histori"
+                            } else {
+                                "Sisa ${Formatters.formatKg(balanceSheet.inventoryTotalKg)}"
+                            },
+                            value = Formatters.formatRupiah(balanceSheet.inventoryValueFifo),
+                            valueColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (expandInventoryDetail && commodityStocks.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        commodityStocks.forEach { stock ->
+                            val varianceSign = if (stock.totalVarianceKg >= 0) "+" else ""
+                            val varianceColor = when {
+                                stock.totalVarianceKg < -0.0001 -> MaterialTheme.colorScheme.error
+                                stock.totalVarianceKg > 0.0001 -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onClickCommodityStock(stock.commodityName) }
+                                    .testTag("neraca_stock_item_${stock.commodityName.lowercase().replace(" ", "_")}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stock.commodityName,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Sisa ${Formatters.formatKg(stock.remainingStockKg)} • Selisih $varianceSign${Formatters.formatKg(stock.totalVarianceKg)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = varianceColor
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = Formatters.formatRupiah(stock.inventoryValueRp),
+                                            style = TabularNumericStyle.copy(fontSize = 11.sp),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Lihat histori stok ${stock.commodityName}",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (balanceSheet.storeInventoryValue > 0.5) {
+                StatementRow(
+                    label = "Nilai Stok Barang Toko",
+                    value = Formatters.formatRupiah(balanceSheet.storeInventoryValue),
+                    valueColor = MaterialTheme.colorScheme.onSurface
+                )
+            }
             StatementRow(
                 label = "Piutang Usaha",
                 value = Formatters.formatRupiah(balanceSheet.receivableBalance),
                 valueColor = MaterialTheme.colorScheme.secondary
             )
+            if (balanceSheet.fixedAssetsCapex > 0.5) {
+                StatementRow(
+                    label = "Aset Tetap (CAPEX)",
+                    subLabel = "Investasi aset non-operasional",
+                    value = Formatters.formatRupiah(balanceSheet.fixedAssetsCapex),
+                    valueColor = MaterialTheme.colorScheme.primary
+                )
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             StatementRow(
                 label = "TOTAL ASET",
@@ -1072,14 +1311,33 @@ private fun LiabilitiesEquityColumnBox(
                 valueColor = MaterialTheme.colorScheme.onSurface
             )
             StatementRow(
-                label = "Laba Ditahan / Perubahan",
-                value = Formatters.formatRupiah(balanceSheet.retainedEarningsAndAdjustments),
-                valueColor = if (balanceSheet.retainedEarningsAndAdjustments >= 0.0) {
+                label = "Pemasukan Lain Kumulatif",
+                subLabel = "Bunga / bonus / pemasukan lain",
+                value = Formatters.formatRupiah(balanceSheet.otherIncomeCumulative),
+                valueColor = if (balanceSheet.otherIncomeCumulative > 0.5) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            StatementRow(
+                label = "Laba Ditahan Operasional",
+                value = Formatters.formatRupiah(balanceSheet.retainedEarningsOperational),
+                valueColor = if (balanceSheet.retainedEarningsOperational >= 0.0) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.error
                 }
             )
+            val totalPriveAll = balanceSheet.ownerDrawPriveCumulative + balanceSheet.personalFromBusinessCashCumulative
+            if (totalPriveAll > 0.5) {
+                StatementRow(
+                    label = "Prive / Tarik Keuntungan",
+                    subLabel = "Termasuk pengeluaran pribadi dari kas usaha",
+                    value = "−${Formatters.formatRupiah(totalPriveAll)}",
+                    valueColor = MaterialTheme.colorScheme.error
+                )
+            }
             StatementRow(
                 label = "Ekuitas Bersih (Aset − Utang)",
                 value = Formatters.formatRupiah(balanceSheet.netEquity),

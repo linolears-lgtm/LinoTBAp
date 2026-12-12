@@ -75,13 +75,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.mutableIntStateOf
 import com.example.data.model.ContactType
+import com.example.data.model.UiState
 import com.example.data.model.WeighingSaleDraft
 import com.example.domain.Formatters
 import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PriceMemoryEngine
 import com.example.ui.components.EditableComboBox
 import com.example.ui.components.PartyBalanceNotaBanner
+import com.example.ui.components.PriceChangeReminderBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.QuickAddHasilBumiCustomerDialog
+import com.example.ui.components.SellerComboBoxWithQuickAdd
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.rememberIsKeyboardVisible
 import com.example.ui.components.screenScaffoldInsets
@@ -120,7 +126,8 @@ fun NotaTimbangScreen(
     isStaffDraftMode: Boolean = false,
     staffModeSwitcher: (@Composable () -> Unit)? = null,
     onOpenStaffTodayHistory: (() -> Unit)? = null,
-    onRequestAdminUnlock: (() -> Unit)? = null
+    onRequestAdminUnlock: (() -> Unit)? = null,
+    onReturnAfterSave: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val state by notaViewModel.uiState.collectAsStateWithLifecycle()
@@ -129,8 +136,16 @@ fun NotaTimbangScreen(
     val savedCommodities by appViewModel.savedCommodities.collectAsStateWithLifecycle()
     val commodityConfigs by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val weighingOnlyMode by appViewModel.weighingOnlyMode.collectAsStateWithLifecycle()
+    val activeDeviceDisplayName by appViewModel.activeDeviceDisplayName.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
+    val transactionsState by appViewModel.transactionsState.collectAsStateWithLifecycle()
+    val allPurchaseTransactions = remember(transactionsState) {
+        (transactionsState as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
+    }
+    val effectiveWeighingOnlyMode = !isStaffDraftMode && weighingOnlyMode
 
     val matchedSellerSummary = remember(partySummaries, state.sellerName, isStaffLockedMode, isStaffDraftMode) {
         if (isStaffLockedMode || isStaffDraftMode || state.sellerName.isBlank()) {
@@ -145,6 +160,46 @@ fun NotaTimbangScreen(
     val appPrefs = remember(context) { AppPreferencesStore(context) }
     val isKeyboardVisible = rememberIsKeyboardVisible()
     var isDockInputFocused by remember { mutableStateOf(false) }
+    var reminderAckTick by remember { mutableIntStateOf(0) }
+    var showQuickAddCustomerDialog by remember { mutableStateOf(false) }
+
+    val priceLookup = remember(
+        state.sellerName,
+        state.commodityName,
+        allPurchaseTransactions,
+        reminderAckTick,
+        isStaffDraftMode,
+        effectiveWeighingOnlyMode
+    ) {
+        if (isStaffDraftMode || effectiveWeighingOnlyMode) {
+            null
+        } else {
+            PriceMemoryEngine.resolveDefaultPriceAndReminder(
+                sellerName = state.sellerName,
+                isCashNonMember = PriceMemoryEngine.isCashNonMemberSeller(state.sellerName),
+                commodityName = state.commodityName,
+                transactions = allPurchaseTransactions,
+                prefs = appPrefs
+            )
+        }
+    }
+
+    LaunchedEffect(
+        priceLookup?.suggestedPricePerKg,
+        state.commodityName,
+        state.sellerName,
+        state.priceManuallyEdited
+    ) {
+        if (!isStaffDraftMode && !effectiveWeighingOnlyMode && !state.priceManuallyEdited && state.editingStaffDraft == null) {
+            notaViewModel.applyDefaultPriceIfNotManuallyEdited(priceLookup?.suggestedPricePerKg)
+        }
+    }
+
+    LaunchedEffect(state.savedTransaction) {
+        val tx = state.savedTransaction ?: return@LaunchedEffect
+        PriceMemoryEngine.recordSavedTransactionPriceMemory(tx, allPurchaseTransactions, appPrefs)
+        reminderAckTick++
+    }
 
     LaunchedEffect(Unit) {
         notaViewModel.syncPreferredRoundingMode(appPrefs.getPreferredRoundingMode())
@@ -152,6 +207,14 @@ fun NotaTimbangScreen(
 
     LaunchedEffect(commodityConfigs) {
         notaViewModel.syncCommodityConfigs(commodityConfigs)
+    }
+
+    LaunchedEffect(multiAccountSnapshot, state.activeSourceDraftId) {
+        notaViewModel.syncDefaultAccounts(multiAccountSnapshot)
+    }
+
+    LaunchedEffect(matchedSellerSummary?.key, matchedSellerSummary?.savedContact, state.sellerName) {
+        notaViewModel.prefillCounterpartyBank(matchedSellerSummary?.savedContact, state.sellerName)
     }
 
     val listState = rememberLazyListState()
@@ -163,6 +226,7 @@ fun NotaTimbangScreen(
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showNonLedgerSaveDialog by remember { mutableStateOf(false) }
 
     val controllerRef = remember { arrayOfNulls<TwoWayVoiceController>(1) }
 
@@ -174,15 +238,36 @@ fun NotaTimbangScreen(
                 val controller = controllerRef[0] ?: return@TwoWayVoiceController
                 when (action) {
                     VoiceAction.Undo -> {
+                        controller.playConfirmFeedback()
                         notaViewModel.undoVoiceEntry()
                         controller.speakAndResume(
                             text = "Dihapus, silakan ulangi",
                             resumeListening = true
                         )
                     }
+                    VoiceAction.ClearAll -> {
+                        controller.playConfirmFeedback()
+                        notaViewModel.clearAllVoiceCells()
+                        controller.speakAndResume(
+                            text = "Semua kotak dikosongkan, lanjutkan",
+                            resumeListening = true
+                        )
+                    }
+                    VoiceAction.Stop -> {
+                        controller.playConfirmFeedback()
+                        controller.speakAndResume(
+                            text = "Input suara selesai",
+                            onAfterSpeech = {
+                                controller.stopSession()
+                                notaViewModel.stopVoiceSession("Mode Siap")
+                            },
+                            resumeListening = false
+                        )
+                    }
                     is VoiceAction.Number -> {
                         val outcome = notaViewModel.recordVoiceNumber(action.value)
                         if (outcome != null) {
+                            controller.playConfirmFeedback()
                             val spokenNumber = IndonesianVoiceParser.toSpokenIndonesianNumber(outcome.writtenValue)
                             if (outcome.isAllFull) {
                                 controller.speakAndResume(
@@ -203,12 +288,40 @@ fun NotaTimbangScreen(
                             }
                         }
                     }
+                    is VoiceAction.Numbers -> {
+                        val outcome = notaViewModel.recordVoiceNumbers(action.values)
+                        if (outcome != null) {
+                            controller.playConfirmFeedback()
+                            val spokenList = outcome.writtenValues.joinToString(", ") {
+                                IndonesianVoiceParser.toSpokenIndonesianNumber(it)
+                            }
+                            if (outcome.isAllFull) {
+                                controller.speakAndResume(
+                                    text = "Tertulis $spokenList. Semua ${outcome.gridCapacity} kolom timbangan telah penuh.",
+                                    onAfterSpeech = {
+                                        notaViewModel.stopVoiceSession("Selesai (${outcome.gridCapacity} Penuh)")
+                                    },
+                                    resumeListening = false
+                                )
+                            } else {
+                                controller.speakAndResume(
+                                    text = "Tertulis $spokenList, lanjutkan",
+                                    onAfterSpeech = {
+                                        notaViewModel.advanceVoiceCursorAfterSpeech()
+                                    },
+                                    resumeListening = true
+                                )
+                            }
+                        }
+                    }
                     is VoiceAction.Unrecognized -> Unit
                 }
             },
             onFatalError = { errMsg ->
                 notaViewModel.stopVoiceSession(errMsg)
-            }
+            },
+            onRmsLevelChanged = { rms -> notaViewModel.setVoiceRmsLevel(rms) },
+            onTranscriptChanged = { transcript -> notaViewModel.setVoiceTranscript(transcript) }
         ).also { controllerRef[0] = it }
     }
 
@@ -489,7 +602,7 @@ fun NotaTimbangScreen(
                             }
                         }
                     },
-                    onSendToSalesClick = if (!isStaffDraftMode && !state.isCompactThirtyMode && onSendToSales != null) {
+                    onSendToSalesClick = if (!isStaffDraftMode && !effectiveWeighingOnlyMode && !state.isCompactThirtyMode && onSendToSales != null) {
                         {
                             if (state.isVoiceActive) {
                                 voiceController.stopSession()
@@ -503,11 +616,32 @@ fun NotaTimbangScreen(
                     } else {
                         null
                     },
+                    onSaveToWeighingRecordsClick = if (!isStaffDraftMode) {
+                        {
+                            if (state.isVoiceActive) {
+                                voiceController.stopSession()
+                                notaViewModel.stopVoiceSession("Mode Siap")
+                            }
+                            showNonLedgerSaveDialog = true
+                        }
+                    } else {
+                        null
+                    },
                     isDraftOnlyMode = isStaffDraftMode,
-                    availableBalanceOffset = sellerAvailableOffset,
+                    isWeighingOnlyMode = effectiveWeighingOnlyMode,
+                    availableBalanceOffset = if (effectiveWeighingOnlyMode) 0.0 else sellerAvailableOffset,
                     onBalanceOffsetChange = { notaViewModel.updateBalanceOffsetInput(it, sellerAvailableOffset) },
                     onApplyMaxBalanceOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
                     onClearBalanceOffset = { notaViewModel.clearBalanceOffset() },
+                    accountSnapshot = multiAccountSnapshot,
+                    onSelectCashAccount = notaViewModel::selectCashAccount,
+                    onSelectBankAccount = notaViewModel::selectBankAccount,
+                    onCounterpartyBankChange = notaViewModel::updateCounterpartyBank,
+                    onAddPaymentRow = notaViewModel::addPaymentMethodRow,
+                    onUpdatePaymentRowAccount = notaViewModel::updatePaymentRowAccount,
+                    onUpdatePaymentRowAmount = notaViewModel::updatePaymentRowAmount,
+                    onFillPaymentRowRemaining = notaViewModel::fillPaymentRowRemaining,
+                    onRemovePaymentRow = notaViewModel::removePaymentRow,
                     isCompactKeyboardMode = compactKeyboardBar,
                     onDockFocusChanged = { isDockInputFocused = it }
                 )
@@ -652,6 +786,8 @@ fun NotaTimbangScreen(
                         isSystemSpeaking = state.isSystemSpeaking,
                         activeVoiceBoxNumber = state.activeVoiceIndex?.plus(1),
                         statusText = state.voiceStatusText,
+                        voiceRmsLevel = state.voiceRmsLevel,
+                        voiceTranscript = state.voiceTranscript,
                         onToggleVoice = { toggleVoiceInteractive() }
                     )
                 }
@@ -751,13 +887,15 @@ fun NotaTimbangScreen(
                                     verticalAlignment = Alignment.Top
                                 ) {
                                     Box(modifier = Modifier.weight(1f)) {
-                                        EditableComboBox(
+                                        SellerComboBoxWithQuickAdd(
                                             label = partyLabel,
                                             value = state.sellerName,
                                             onValueChange = { notaViewModel.updateSellerName(it) },
                                             suggestions = partySuggestions,
                                             placeholder = partyPlaceholder,
-                                            testTagPrefix = "seller_combobox"
+                                            testTagPrefix = "seller_combobox",
+                                            onQuickAddClick = { showQuickAddCustomerDialog = true },
+                                            showQuickAdd = !isStaffLockedMode
                                         )
                                     }
                                     Box(modifier = Modifier.weight(1f)) {
@@ -773,13 +911,15 @@ fun NotaTimbangScreen(
                                     }
                                 }
                             } else {
-                                EditableComboBox(
+                                SellerComboBoxWithQuickAdd(
                                     label = partyLabel,
                                     value = state.sellerName,
                                     onValueChange = { notaViewModel.updateSellerName(it) },
                                     suggestions = partySuggestions,
                                     placeholder = partyPlaceholder,
-                                    testTagPrefix = "seller_combobox"
+                                    testTagPrefix = "seller_combobox",
+                                    onQuickAddClick = { showQuickAddCustomerDialog = true },
+                                    showQuickAdd = !isStaffLockedMode
                                 )
 
                                 EditableComboBox(
@@ -792,6 +932,24 @@ fun NotaTimbangScreen(
                                     supportingText = commoditySupporting
                                 )
                             }
+
+                            PriceChangeReminderBanner(
+                                reminder = priceLookup?.reminder,
+                                onUseLatestCashPrice = { rem ->
+                                    appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                                    notaViewModel.applyReminderPrice(rem.latestCashPrice)
+                                    reminderAckTick++
+                                },
+                                onUseCustomerLastPrice = { rem ->
+                                    appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                                    notaViewModel.applyReminderPrice(rem.customerLastPrice)
+                                    reminderAckTick++
+                                },
+                                onDismiss = { rem ->
+                                    appPrefs.markCashPriceAcknowledgedForCustomer(rem.sellerName, rem.commodityName, rem.latestCashPrice)
+                                    reminderAckTick++
+                                }
+                            )
 
                             if (matchedSellerSummary != null && abs(matchedSellerSummary.netBalance) > 0.5) {
                                 val canOffset = matchedSellerSummary.netBalance > 0.5
@@ -1018,7 +1176,7 @@ fun NotaTimbangScreen(
                                 }
                             }
                         },
-                        onSendToSalesClick = if (!isStaffDraftMode && !state.isCompactThirtyMode && onSendToSales != null) {
+                        onSendToSalesClick = if (!isStaffDraftMode && !effectiveWeighingOnlyMode && !state.isCompactThirtyMode && onSendToSales != null) {
                             {
                                 if (state.isVoiceActive) {
                                     voiceController.stopSession()
@@ -1032,11 +1190,32 @@ fun NotaTimbangScreen(
                         } else {
                             null
                         },
+                        onSaveToWeighingRecordsClick = if (!isStaffDraftMode) {
+                            {
+                                if (state.isVoiceActive) {
+                                    voiceController.stopSession()
+                                    notaViewModel.stopVoiceSession("Mode Siap")
+                                }
+                                showNonLedgerSaveDialog = true
+                            }
+                        } else {
+                            null
+                        },
                         isDraftOnlyMode = isStaffDraftMode,
-                        availableBalanceOffset = sellerAvailableOffset,
+                        isWeighingOnlyMode = effectiveWeighingOnlyMode,
+                        availableBalanceOffset = if (effectiveWeighingOnlyMode) 0.0 else sellerAvailableOffset,
                         onBalanceOffsetChange = { notaViewModel.updateBalanceOffsetInput(it, sellerAvailableOffset) },
                         onApplyMaxBalanceOffset = { notaViewModel.applyBalanceOffset(sellerAvailableOffset) },
                         onClearBalanceOffset = { notaViewModel.clearBalanceOffset() },
+                        accountSnapshot = multiAccountSnapshot,
+                        onSelectCashAccount = notaViewModel::selectCashAccount,
+                        onSelectBankAccount = notaViewModel::selectBankAccount,
+                        onCounterpartyBankChange = notaViewModel::updateCounterpartyBank,
+                        onAddPaymentRow = notaViewModel::addPaymentMethodRow,
+                        onUpdatePaymentRowAccount = notaViewModel::updatePaymentRowAccount,
+                        onUpdatePaymentRowAmount = notaViewModel::updatePaymentRowAmount,
+                        onFillPaymentRowRemaining = notaViewModel::fillPaymentRowRemaining,
+                        onRemovePaymentRow = notaViewModel::removePaymentRow,
                         isCompactKeyboardMode = false,
                         onDockFocusChanged = { isDockInputFocused = it },
                         isSidePanel = true,
@@ -1158,6 +1337,7 @@ fun NotaTimbangScreen(
             onFinishAndClear = {
                 showPrintOptionsForSaved = false
                 notaViewModel.dismissSavedDialog(resetAfter = true)
+                onReturnAfterSave?.invoke()
             },
             onKeepEditing = {
                 showPrintOptionsForSaved = false
@@ -1235,6 +1415,191 @@ fun NotaTimbangScreen(
                 },
                 onDismiss = { showPrintOptionsForSavedDraft = false }
             )
+        }
+    }
+
+    if (showNonLedgerSaveDialog) {
+        NonLedgerWeighingSaveDialog(
+            partyName = state.sellerName,
+            commodityName = state.commodityName,
+            weightAfterSackKg = state.weightAfterSackKg,
+            sackCount = state.sackCount,
+            onDismiss = { showNonLedgerSaveDialog = false },
+            onConfirmSave = { moistureKg, dirtKg, extraNote ->
+                showNonLedgerSaveDialog = false
+                notaViewModel.saveAsNonLedgerWeighingRecord(
+                    moistureDeductionKg = moistureKg,
+                    dirtDeductionKg = dirtKg,
+                    extraNote = extraNote,
+                    sourceDeviceName = activeDeviceDisplayName,
+                    onSave = { record, sourceDraftId ->
+                        appViewModel.saveWeighingRecord(record, sourceDraftId)
+                    }
+                )
+            }
+        )
+    }
+
+    val savedRecord = state.savedWeighingRecord
+    if (savedRecord != null) {
+        AlertDialog(
+            onDismissRequest = { notaViewModel.dismissSavedWeighingRecordDialog(resetAfter = false) },
+            title = { Text("Tersimpan di Riwayat Timbang") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${savedRecord.partyName} • ${savedRecord.commodityName}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Bruto ${Formatters.formatKg(savedRecord.grossWeightKg)} • ${savedRecord.sackCount} karung • Netto ${Formatters.formatKg(savedRecord.netWeightKg)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Catatan ini disimpan terpisah di Riwayat Timbang (tidak masuk ke Buku Besar keuangan).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { notaViewModel.dismissSavedWeighingRecordDialog(resetAfter = true) },
+                    modifier = Modifier.testTag("saved_record_finish_clear_button")
+                ) {
+                    Text("Selesai & Nota Baru", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { shareWeighingRecordText(context, savedRecord, businessProfile) }
+                    ) {
+                        Text("Bagikan WA")
+                    }
+                    TextButton(
+                        onClick = { notaViewModel.dismissSavedWeighingRecordDialog(resetAfter = false) }
+                    ) {
+                        Text("Tetap di Form")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showQuickAddCustomerDialog) {
+        QuickAddHasilBumiCustomerDialog(
+            initialName = state.sellerName,
+            onDismiss = { showQuickAddCustomerDialog = false },
+            onSave = { newContact ->
+                appViewModel.saveContact(newContact) {
+                    notaViewModel.updateSellerName(newContact.name)
+                    showQuickAddCustomerDialog = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun NonLedgerWeighingSaveDialog(
+    partyName: String,
+    commodityName: String,
+    weightAfterSackKg: Double,
+    sackCount: Int,
+    onDismiss: () -> Unit,
+    onConfirmSave: (moistureKg: Double, dirtKg: Double, note: String) -> Unit
+) {
+    var moistureInput by remember { mutableStateOf("") }
+    var dirtInput by remember { mutableStateOf("") }
+    var extraNote by remember { mutableStateOf("") }
+
+    val moistureKg = moistureInput.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val dirtKg = dirtInput.replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val previewNet = (weightAfterSackKg - moistureKg - dirtKg).coerceAtLeast(0.0)
+
+    com.example.ui.components.KeyboardAwareFormDialog(
+        onDismissRequest = onDismiss,
+        title = "Simpan ke Riwayat Timbang",
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+            Button(
+                onClick = { onConfirmSave(moistureKg, dirtKg, extraNote.trim()) },
+                modifier = Modifier.testTag("confirm_save_non_ledger_record_button")
+            ) {
+                Text("Simpan (Tanpa Buku Besar)", fontWeight = FontWeight.Bold)
+            }
+        }
+    ) {
+        Text(
+            text = "${partyName.ifBlank { "Penyetor" }} • $commodityName ($sackCount krg)\nDisimpan ke Riwayat Timbang tanpa mencatat harga/kas/utang di Buku Besar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = moistureInput,
+                onValueChange = { moistureInput = it.take(8) },
+                label = { Text("Pot. Air (Kg)") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Next
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .bringIntoViewOnFocus()
+                    .testTag("non_ledger_moisture_input")
+            )
+            OutlinedTextField(
+                value = dirtInput,
+                onValueChange = { dirtInput = it.take(8) },
+                label = { Text("Pot. Kotoran (Kg)") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Next
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .bringIntoViewOnFocus()
+                    .testTag("non_ledger_dirt_input")
+            )
+        }
+        OutlinedTextField(
+            value = extraNote,
+            onValueChange = { extraNote = it.take(120) },
+            label = { Text("Catatan Tambahan (Opsional)") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewOnFocus()
+                .testTag("non_ledger_note_input")
+        )
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Netto Akhir", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = Formatters.formatKg(previewNet),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }

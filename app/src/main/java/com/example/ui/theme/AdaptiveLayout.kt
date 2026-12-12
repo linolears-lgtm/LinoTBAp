@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,6 +68,11 @@ data class AdaptiveLayoutInfo(
      */
     val useListDetail: Boolean get() = contentWidthDp >= 660.dp
 
+    /**
+     * Tablet Dual-View Split-Screen (>= 768.dp): Left 50% Hasil Bumi + Right 50% Mode Toko.
+     */
+    val isDualViewCapable: Boolean get() = availableWidthDp >= 768.dp
+
     /** Recommended maximum content width for single-scroll columns. */
     val maxContentWidth: Dp
         get() = when (widthClass) {
@@ -88,13 +94,15 @@ fun ProvideAdaptiveLayout(
             maxWidth >= 600.dp -> WindowWidthClass.MEDIUM
             else -> WindowWidthClass.COMPACT
         }
-        val info = AdaptiveLayoutInfo(
-            widthClass = widthClass,
-            availableWidthDp = maxWidth,
-            availableHeightDp = maxHeight,
-            isNavigationRailVisible = false,
-            sidebarWidthDp = 0.dp
-        )
+        val info = remember(widthClass, maxWidth, maxHeight) {
+            AdaptiveLayoutInfo(
+                widthClass = widthClass,
+                availableWidthDp = maxWidth,
+                availableHeightDp = maxHeight,
+                isNavigationRailVisible = false,
+                sidebarWidthDp = 0.dp
+            )
+        }
         CompositionLocalProvider(LocalAdaptiveLayout provides info) {
             content()
         }

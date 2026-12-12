@@ -28,8 +28,10 @@ import com.example.data.model.StaffDraftKind
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
+import com.example.domain.CompactWeighingReceiptFormatter
 import com.example.domain.Formatters
 import com.example.domain.LinkedNoteAllocationDetail
+import com.example.domain.MergedWeighingReceiptData
 import com.example.domain.ReceiptDataBuilder
 import com.example.domain.ReceiptPaymentHistoryItem
 import java.io.File
@@ -169,6 +171,164 @@ object ThermalReceiptPrinter {
             bitmap = bitmap,
             jobName = "Slip_Timbang_${draft.partyName.take(24)}"
         )
+    }
+
+    fun exportMergedCompactToSystem(
+        context: Context,
+        merged: MergedWeighingReceiptData,
+        profile: BusinessProfile,
+        partyNetBalance: Double? = null
+    ): Result<Unit> = runCatching {
+        val bitmap = renderMergedCompactThermalBitmap(merged, profile, partyNetBalance)
+        exportBitmapViaSystemShare(
+            context = context,
+            bitmap = bitmap,
+            filePrefix = "print_nota_gabungan",
+            chooserTitle = "Print Nota Gabungan via RawBT / Aplikasi Print"
+        )
+    }
+
+    fun printMergedCompactViaAndroidService(
+        context: Context,
+        merged: MergedWeighingReceiptData,
+        profile: BusinessProfile,
+        partyNetBalance: Double? = null
+    ): Result<Unit> = runCatching {
+        val bitmap = renderMergedCompactThermalBitmap(merged, profile, partyNetBalance)
+        startAndroidPrintJob(
+            context = context,
+            bitmap = bitmap,
+            jobName = "Nota_Gabungan_${merged.sellerName.take(24)}"
+        )
+    }
+
+    fun renderMergedCompactThermalBitmap(
+        merged: MergedWeighingReceiptData,
+        profile: BusinessProfile,
+        partyNetBalance: Double? = null
+    ): Bitmap {
+        val paints = createThermalPaints()
+        val usableWidth = THERMAL_WIDTH - PAD * 2
+        val formulaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 24f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val itemTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 25f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+
+        val estimatedHeight = (780 + merged.lines.size * 76 + 420).coerceAtLeast(900)
+        val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        var y = 48f
+        val businessTitle = profile.businessName.ifBlank { "NOTA TIMBANG HASIL BUMI" }.uppercase()
+        drawAutoFitText(canvas, businessTitle, THERMAL_WIDTH / 2f, y, paints.titleCenter, usableWidth, 24f)
+        y += 32f
+
+        if (profile.businessAddress.isNotBlank()) {
+            wrapThermalLines(profile.businessAddress, paints.subCenter, usableWidth).forEach { line ->
+                canvas.drawText(line, THERMAL_WIDTH / 2f, y, paints.subCenter)
+                y += 28f
+            }
+        }
+        if (profile.businessPhone.isNotBlank()) {
+            canvas.drawText("Telp/WA: ${profile.businessPhone}", THERMAL_WIDTH / 2f, y, paints.subCenter)
+            y += 28f
+        }
+
+        y += 4f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 34f
+
+        drawAutoFitText(
+            canvas,
+            "${merged.title.uppercase()} (${merged.lines.size} ITEM)",
+            THERMAL_WIDTH / 2f,
+            y,
+            paints.sectionCenter,
+            usableWidth,
+            20f
+        )
+        y += 34f
+
+        drawKeyValueRow(canvas, "Nasabah", merged.sellerName, y, paints.label, paints.valueBold)
+        y += 34f
+        drawKeyValueRow(
+            canvas,
+            "Cetak",
+            Formatters.formatDateTime(System.currentTimeMillis()),
+            y,
+            paints.label,
+            paints.monoBoldRight
+        )
+        y += 22f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.dashedLine)
+        y += 32f
+
+        // Compact middle items:
+        // 1. Cengkeh [12/12/26]
+        // 10.0-0.2-0.3=9.5 x 100.000 = 950.000
+        merged.lines.forEachIndexed { idx, line ->
+            drawAutoFitText(canvas, line.titleLine, PAD, y, itemTitlePaint, usableWidth, 18f)
+            y += 30f
+            drawAutoFitText(canvas, line.formulaLine, PAD + 6f, y, formulaPaint, usableWidth - 6f, 16f)
+            y += 34f
+            if (idx < merged.lines.lastIndex) {
+                canvas.drawLine(PAD, y - 18f, THERMAL_WIDTH - PAD, y - 18f, paints.thinBorder)
+            }
+        }
+
+        y += 4f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 24f
+
+        val summaryRows = buildList {
+            add(ThermalColonRow("Total Netto", Formatters.formatKg(merged.totalNetWeightKg), bold = true))
+            if (merged.totalSettled > 0.5) {
+                add(ThermalColonRow("Potong Saldo", Formatters.formatRupiah(merged.totalSettled)))
+            }
+            if (merged.totalCashPaid > 0.5) {
+                add(ThermalColonRow("Bayar Tunai", Formatters.formatRupiah(merged.totalCashPaid)))
+            }
+            if (merged.totalBankPaid > 0.5) {
+                add(ThermalColonRow("Bayar Bank", Formatters.formatRupiah(merged.totalBankPaid)))
+            }
+            if (merged.totalUnpaid > 0.5) {
+                add(ThermalColonRow("Belum Bayar", Formatters.formatRupiah(merged.totalUnpaid), bold = true))
+            }
+        }
+        y = drawThermalColonRows(canvas, summaryRows, y + 16f, paints, rowStep = 40f)
+        y += 4f
+        y = drawTotalBox(
+            canvas = canvas,
+            topY = y,
+            title = "TOTAL GABUNGAN",
+            amountText = Formatters.formatRupiah(merged.grandTotal),
+            paints = paints
+        )
+
+        val statusLabel = when {
+            merged.totalUnpaid > 0.5 && (merged.totalCashPaid + merged.totalBankPaid + merged.totalSettled) > 0.5 ->
+                "STATUS: BAYAR SEBAGIAN"
+            merged.totalUnpaid > 0.5 -> "STATUS: BELUM BAYAR (UTANG)"
+            else -> "STATUS: LUNAS"
+        }
+        canvas.drawText(statusLabel, THERMAL_WIDTH / 2f, y + 4f, paints.sectionCenter)
+        y += 26f
+
+        y = drawPartyBalanceFooterBox(canvas, y, partyNetBalance, paints)
+
+        y += 18f
+        canvas.drawText("Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter)
+        val finalHeight = (y + 34f).roundToInt().coerceIn(240, bitmap.height)
+        val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
+        if (cropped !== bitmap) bitmap.recycle()
+        return cropped
     }
 
     private fun exportBitmapViaSystemShare(
@@ -414,6 +574,30 @@ object ThermalReceiptPrinter {
         return y + boxHeight + 16f
     }
 
+    private fun wrapThermalLines(
+        text: String,
+        paint: Paint,
+        maxWidth: Float
+    ): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (maxWidth <= 20f || paint.measureText(clean) <= maxWidth) return listOf(clean)
+        val words = clean.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = ""
+        words.forEach { word ->
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = candidate
+            } else {
+                if (current.isNotEmpty()) lines.add(current)
+                current = word
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current)
+        return lines
+    }
+
     private fun drawPaymentHistoryLines(
         canvas: Canvas,
         startY: Float,
@@ -426,6 +610,7 @@ object ThermalReceiptPrinter {
         y += 34f
         canvas.drawText("RIWAYAT PEMBAYARAN", PAD, y, paints.sectionLeft)
         y += 34f
+        val usableWidth = THERMAL_WIDTH - PAD * 2
         paymentHistory.forEach { item ->
             val timeStr = Formatters.formatDateTime(item.dateMillis)
             drawAutoFitText(
@@ -434,7 +619,7 @@ object ThermalReceiptPrinter {
                 x = PAD,
                 y = y,
                 basePaint = paints.monoSmall,
-                maxWidth = THERMAL_WIDTH - PAD * 2,
+                maxWidth = usableWidth,
                 minSize = 18f
             )
             y += 30f
@@ -446,7 +631,17 @@ object ThermalReceiptPrinter {
                 labelPaint = paints.label,
                 valuePaint = paints.monoBoldRight
             )
-            y += 36f
+            y += 34f
+            if (item.detail.isNotBlank()) {
+                val detailLines = wrapThermalLines("Transfer: ${item.detail}", paints.monoSmall, usableWidth - 8f)
+                detailLines.forEach { line ->
+                    canvas.drawText(line, PAD + 6f, y, paints.monoSmall)
+                    y += 28f
+                }
+                y += 4f
+            } else {
+                y += 2f
+            }
         }
         return y
     }
@@ -462,7 +657,12 @@ object ThermalReceiptPrinter {
         val cellHeight = 52f
         val extraHeaderLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
             (if (profile.businessPhone.isNotBlank()) 1 else 0)
-        val historyExtraHeight = if (paymentHistory.isNotEmpty()) 90 + paymentHistory.size * 76 else 0
+        val historyDetailExtra = paymentHistory.count { it.detail.isNotBlank() } * 110
+        val historyExtraHeight = if (paymentHistory.isNotEmpty()) {
+            90 + paymentHistory.size * 76 + historyDetailExtra
+        } else {
+            if (transaction.bankTransferDetail.isNotBlank()) 120 else 0
+        }
         val balanceExtraHeight = if (ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance) != null) 120 else 0
         val estimatedHeight = (
             480 +
@@ -617,14 +817,43 @@ object ThermalReceiptPrinter {
                 drawRow("Sisa Belum Bayar", Formatters.formatRupiah(transaction.unpaidAmount), bold = true)
             }
         } else {
-            if (transaction.settledAmount > 0.5) {
-                drawRow("Potong Saldo", Formatters.formatRupiah(transaction.settledAmount))
+            val nonOffsetSettled = (transaction.settledAmount - transaction.totalOffsetAmount).coerceAtLeast(0.0)
+            if (nonOffsetSettled > 0.5) {
+                drawRow("Potong Saldo", Formatters.formatRupiah(nonOffsetSettled))
+            }
+            transaction.noteOffsets.forEach { off ->
+                if (off.amount > 0.5) {
+                    val lbl = "Potong Nota (${off.counterpartLabel.ifBlank { "Nota Lain" }})"
+                    drawRow(lbl.take(36), Formatters.formatRupiah(off.amount))
+                }
             }
             if (transaction.cashPaid > 0.5) {
-                drawRow("Kas Tunai", Formatters.formatRupiah(transaction.cashPaid))
+                val cashLabel = if (transaction.cashAccountName.isNotBlank()) {
+                    "Tunai (${transaction.cashAccountName})"
+                } else {
+                    "Kas Tunai"
+                }
+                drawRow(cashLabel, Formatters.formatRupiah(transaction.cashPaid))
             }
             if (transaction.bankPaid > 0.5) {
-                drawRow("Kas Bank", Formatters.formatRupiah(transaction.bankPaid))
+                val bankLabel = if (transaction.bankAccountName.isNotBlank()) {
+                    "Bank (${transaction.bankAccountName})"
+                } else {
+                    "Kas Bank"
+                }
+                drawRow(bankLabel, Formatters.formatRupiah(transaction.bankPaid))
+                if (transaction.bankTransferDetail.isNotBlank()) {
+                    val detailLines = wrapThermalLines(
+                        "Transfer: ${transaction.bankTransferDetail}",
+                        paints.monoSmall,
+                        usableWidth - 8f
+                    )
+                    detailLines.forEach { line ->
+                        canvas.drawText(line, PAD + 6f, y - 6f, paints.monoSmall)
+                        y += 28f
+                    }
+                    y += 4f
+                }
             }
             if (transaction.unpaidAmount > 0.5) {
                 drawRow("Sisa Belum Bayar", Formatters.formatRupiah(transaction.unpaidAmount), bold = true)
@@ -660,7 +889,12 @@ object ThermalReceiptPrinter {
         val cellHeight = 52f
         val extraHeaderLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
             (if (profile.businessPhone.isNotBlank()) 1 else 0)
-        val historyExtraHeight = if (paymentHistory.isNotEmpty()) 90 + paymentHistory.size * 76 else 0
+        val historyDetailExtra = paymentHistory.count { it.detail.isNotBlank() } * 110
+        val historyExtraHeight = if (paymentHistory.isNotEmpty()) {
+            90 + paymentHistory.size * 76 + historyDetailExtra
+        } else {
+            if (sale.bankTransferDetail.isNotBlank()) 120 else 0
+        }
         val balanceExtraHeight = if (ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance) != null) 120 else 0
         val estimatedHeight = (
             1100 +
@@ -835,14 +1069,43 @@ object ThermalReceiptPrinter {
                 drawRow("Sisa Belum Bayar", Formatters.formatRupiah(sale.unpaidAmount), bold = true)
             }
         } else {
-            if (sale.settledAmount > 0.5) {
-                drawRow("Potong Saldo", Formatters.formatRupiah(sale.settledAmount))
+            val nonOffsetSettled = (sale.settledAmount - sale.totalOffsetAmount).coerceAtLeast(0.0)
+            if (nonOffsetSettled > 0.5) {
+                drawRow("Potong Saldo", Formatters.formatRupiah(nonOffsetSettled))
+            }
+            sale.noteOffsets.forEach { off ->
+                if (off.amount > 0.5) {
+                    val lbl = "Potong Nota (${off.counterpartLabel.ifBlank { "Nota Lain" }})"
+                    drawRow(lbl.take(36), Formatters.formatRupiah(off.amount))
+                }
             }
             if (sale.cashReceived > 0.5) {
-                drawRow("Kas Tunai", Formatters.formatRupiah(sale.cashReceived))
+                val cashLabel = if (sale.cashAccountName.isNotBlank()) {
+                    "Tunai (${sale.cashAccountName})"
+                } else {
+                    "Kas Tunai"
+                }
+                drawRow(cashLabel, Formatters.formatRupiah(sale.cashReceived))
             }
             if (sale.bankReceived > 0.5) {
-                drawRow("Kas Bank", Formatters.formatRupiah(sale.bankReceived))
+                val bankLabel = if (sale.bankAccountName.isNotBlank()) {
+                    "Bank (${sale.bankAccountName})"
+                } else {
+                    "Kas Bank"
+                }
+                drawRow(bankLabel, Formatters.formatRupiah(sale.bankReceived))
+                if (sale.bankTransferDetail.isNotBlank()) {
+                    val detailLines = wrapThermalLines(
+                        "Transfer: ${sale.bankTransferDetail}",
+                        paints.monoSmall,
+                        usableWidth - 8f
+                    )
+                    detailLines.forEach { line ->
+                        canvas.drawText(line, PAD + 6f, y - 6f, paints.monoSmall)
+                        y += 28f
+                    }
+                    y += 4f
+                }
             }
             if (sale.unpaidAmount > 0.5) {
                 drawRow("Sisa Belum Bayar", Formatters.formatRupiah(sale.unpaidAmount), bold = true)
@@ -877,9 +1140,12 @@ object ThermalReceiptPrinter {
         val hasLinked = linkedNotes.isNotEmpty()
         val extraHeaderLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
             (if (profile.businessPhone.isNotBlank()) 1 else 0)
+        val transferExtraHeight = if (entry.bankTransferDetail.isNotBlank()) 120 else 0
         val linkedHeight = if (hasLinked) 110 + linkedNotes.size * 270 else 0
         val balanceExtraHeight = if (ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance) != null) 120 else 0
-        val estimatedHeight = (880 + extraHeaderLines * 36 + linkedHeight + balanceExtraHeight).coerceAtLeast(980)
+        val estimatedHeight = (
+            880 + extraHeaderLines * 36 + transferExtraHeight + linkedHeight + balanceExtraHeight
+            ).coerceAtLeast(980)
 
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -929,7 +1195,15 @@ object ThermalReceiptPrinter {
         drawMeta("Waktu", Formatters.formatDateTime(entry.entryDateMillis))
         drawMeta(if (isBayar) "Kepada" else "Dari", entry.contactName.take(30))
         drawMeta("Jenis", if (isBayar) "Bayar (Uang Keluar)" else "Terima (Uang Masuk)")
-        drawMeta("Metode", entry.resolvedPaymentMethod().label)
+        drawMeta("Metode", entry.accountName.ifBlank { entry.resolvedPaymentMethod().label })
+        if (entry.bankTransferDetail.isNotBlank()) {
+            val detailLines = wrapThermalLines("Transfer: ${entry.bankTransferDetail}", paints.monoSmall, usableWidth)
+            detailLines.forEach { line ->
+                canvas.drawText(line, PAD, y, paints.monoSmall)
+                y += 28f
+            }
+            y += 6f
+        }
         if (entry.note.isNotBlank()) {
             drawMeta("Ket.", entry.note.take(36))
         }

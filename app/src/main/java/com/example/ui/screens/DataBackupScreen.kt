@@ -112,7 +112,10 @@ private enum class CsvExportKind(val label: String, val filePrefix: String) {
 @Composable
 fun DataBackupScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    embedded: Boolean = false,
+    canImportRestore: Boolean = true,
+    onRequireActiveSubscription: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,7 +265,7 @@ fun DataBackupScreen(
             try {
                 val res = BackupExportManager.readJsonBackupFromUri(context, uri)
                 res.onSuccess { archive ->
-                    previewRestoreSource = "File Backup Lokal (.json)"
+                    previewRestoreSource = "File Backup Lokal (.json / .zip)"
                     previewRestoreArchive = archive
                 }.onFailure { err ->
                     snackbarHostState.showSnackbar(err.localizedMessage ?: "File backup tidak valid.")
@@ -281,11 +284,13 @@ fun DataBackupScreen(
             isLocalBusy = true
             try {
                 val archive = appViewModel.buildCurrentBackupArchive()
-                val zipBytes = BackupExportManager.buildFullZipBytes(archive, partySummaries)
+                val photoCount = com.example.util.DoPhotoStorageManager.listAllLocalPhotos(context).size
+                val zipBytes = BackupExportManager.buildFullZipBytes(archive, partySummaries, context)
                 val res = BackupExportManager.writeBytesToUri(context, uri, zipBytes)
                 res.onSuccess { bytes ->
+                    val photoNote = if (photoCount > 0) " + $photoCount Foto D/O" else ""
                     snackbarHostState.showSnackbar(
-                        "Paket Lengkap ZIP (JSON + 5 CSV Excel) tersimpan (${formatFileSize(bytes.toLong())})."
+                        "Paket Lengkap ZIP (JSON + 5 CSV Excel$photoNote) tersimpan (${formatFileSize(bytes.toLong())})."
                     )
                 }.onFailure { err ->
                     snackbarHostState.showSnackbar("Gagal menyimpan ZIP: ${err.localizedMessage ?: "Coba lagi"}")
@@ -329,43 +334,45 @@ fun DataBackupScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Pusat Data & Backup",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "Lokal HP • Google Drive/Sheets • Ekspor Mandiri",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    if (!adaptive.isNavigationRailVisible) {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("backup_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Kembali"
+            if (!embedded) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Pusat Data & Backup",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "Lokal HP • Google Drive/Sheets • Ekspor Mandiri",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    },
+                    navigationIcon = {
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("backup_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -417,7 +424,15 @@ fun DataBackupScreen(
                                 }
                             }
                         },
-                        onRestoreFromDrive = { startGoogleDriveAuth(PendingDriveAction.RESTORE_FROM_DRIVE) },
+                        onRestoreFromDrive = {
+                            if (canImportRestore) {
+                                startGoogleDriveAuth(PendingDriveAction.RESTORE_FROM_DRIVE)
+                            } else {
+                                onRequireActiveSubscription?.invoke(
+                                    "Fitur Import / Restore cadangan khusus untuk pelanggan Premium Aktif. Fitur Export tetap terbuka gratis."
+                                )
+                            }
+                        },
                         onDisconnect = { appViewModel.disconnectGoogleDrive() }
                     )
                 }
@@ -530,7 +545,13 @@ fun DataBackupScreen(
 
                             OutlinedButton(
                                 onClick = {
-                                    openJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    if (canImportRestore) {
+                                        openJsonLauncher.launch(arrayOf("application/json", "application/zip", "text/plain", "*/*"))
+                                    } else {
+                                        onRequireActiveSubscription?.invoke(
+                                            "Fitur Import / Restore file JSON khusus untuk pelanggan Premium Aktif. Fitur Export tetap dapat digunakan."
+                                        )
+                                    }
                                 },
                                 enabled = !isLocalBusy && !isRestoring,
                                 modifier = Modifier
@@ -544,7 +565,13 @@ fun DataBackupScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Pulihkan / Impor dari File Backup (.json)")
+                                Text(
+                                    if (canImportRestore) {
+                                        "Pulihkan / Impor dari File Backup (.json)"
+                                    } else {
+                                        "Pulihkan / Impor (.json) • Khusus Langganan Aktif"
+                                    }
+                                )
                             }
                         }
                     }
@@ -626,7 +653,8 @@ fun DataBackupScreen(
                                                 val archive = appViewModel.buildCurrentBackupArchive()
                                                 val zipBytes = BackupExportManager.buildFullZipBytes(
                                                     archive,
-                                                    partySummaries
+                                                    partySummaries,
+                                                    context
                                                 )
                                                 BackupExportManager.shareBytesToOtherApps(
                                                     context = context,

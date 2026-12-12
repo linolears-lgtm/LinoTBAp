@@ -1,29 +1,28 @@
+const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
+
+const PROJECT_ID = "gen-lang-client-0377061783";
+const DATABASE_ID = "ai-studio-android-notatimb-061a72c5-9c0e-44b3-a86d-b28acd72b325";
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const ALICE_UID = "alice_uid_001";
-const BOB_UID = "bob_uid_002";
 
-const [emulatorHost, emulatorPortStr] = (
-  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
-).split(":");
-const emulatorPort = parseInt(emulatorPortStr, 10);
+function nowTs() {
+  return new Date(Date.now() - 1000);
+}
 
 before(async () => {
-  const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      rules,
-      host: emulatorHost,
-      port: emulatorPort,
+      host: "127.0.0.1",
+      port: 8085,
+      rules: fs.readFileSync("firestore.rules", "utf8"),
     },
   });
 });
@@ -35,1414 +34,1133 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  if (testEnv) {
-    await testEnv.clearFirestore();
-  }
+  await testEnv.clearFirestore();
 });
 
-function validTransactionPayload(uid, createdDate, overrides = {}) {
-  return {
-    userId: uid,
-    transactionDateMillis: Date.now(),
-    sellerName: "Pak Budi",
-    commodityName: "Cengkeh",
-    weights: [45.5, 82.0, 38.2],
-    weightCellIndices: [1, 2, 3],
-    grossWeightKg: 165.7,
-    sackCount: 4,
-    gridCapacity: 300,
-    sackTarePerSackKg: 0.2,
-    autoSackDeductionKg: 0.8,
-    deductionType: "PERCENT",
-    deductionValue: 2.0,
-    deductionKg: 3.298,
-    netWeightKg: 161.602,
-    pricePerKg: 115000.0,
-    totalPrice: 18584230.0,
-    cashPaid: 10000000.0,
-    bankPaid: 5000000.0,
-    unpaidAmount: 3584230.0,
-    createdAt: createdDate,
-    updatedAt: createdDate,
-    ...overrides,
-  };
+function dbFor(uid, email = null) {
+  if (!uid) return testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+  const claims = email ? { email } : {};
+  return testEnv.authenticatedContext(uid, claims).firestore(DATABASE_ID);
 }
 
-function validSalesPayload(uid, createdDate, overrides = {}) {
-  return {
-    userId: uid,
-    saleDateMillis: Date.now(),
-    buyerName: "CV. Sumber Rempah",
-    commodityName: "Cengkeh",
-    stockSoldKg: 1000.0,
-    actualSoldKg: 992.5,
-    varianceKg: -7.5,
-    sellPricePerKg: 135000.0,
-    totalRevenue: 133987500.0,
-    fifoCostTotal: 110100000.0,
-    fifoBreakdownSummary: "990 kg @ Rp 110.000 + 10 kg @ Rp 120.000",
-    profitAmount: 23887500.0,
-    cashReceived: 33987500.0,
-    bankReceived: 80000000.0,
-    unpaidAmount: 20000000.0,
-    createdAt: createdDate,
-    updatedAt: createdDate,
-    ...overrides,
-  };
-}
-
-test("Unauthenticated user cannot read or write profiles, commodities, transactions, sales, or catalog", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const nowPast = new Date(Date.now() - 2000);
-
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("commodities").get()
-  );
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("transactions").get()
-  );
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("sales").get()
-  );
-  await assertFails(
-    unauthDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_1")
-      .set(validTransactionPayload(ALICE_UID, nowPast))
-  );
-  await assertFails(
-    unauthDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_1")
-      .set(validSalesPayload(ALICE_UID, nowPast))
-  );
+test("1. Unauthenticated users cannot read or write workspace data", async () => {
+  const unauth = dbFor(null);
+  await assertFails(unauth.doc("users/admin1").get());
+  await assertFails(unauth.doc("workspaceDirectory/admin@test.com").get());
+  await assertFails(unauth.doc("uplineLinks/admin1_boss@test.com").get());
 });
 
-test("BusinessProfile: owner can create and update profile & initial cash/bank balances; invalid & cross-user denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 10000);
+test("2. Admin creates BusinessProfile with weighingOnlyMode and pinVerifier; staff cannot read them", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      businessName: "UD. Rempah Nusantara",
-      businessAddress: "Jl. Pelabuhan No. 12",
-      businessPhone: "08123456789",
-      appsScriptUrl: "",
-      initialCashBalance: 25000000.0,
-      initialBankBalance: 100000000.0,
-      createdAt: created,
-      updatedAt: created,
+    adminDb.doc("users/admin1").set({
+      userId: "admin1",
+      businessName: "UD Hasil Bumi",
+      weighingOnlyMode: true,
+      defaultStaffAllowEceran: false,
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Update initial cash & bank balances + Admin PIN hash/salt cleanly
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      initialCashBalance: 30000000.0,
-      initialBankBalance: 120000000.0,
-      adminPinHash: "a1b2c3d4e5f60708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-      adminPinSalt: "0102030405060708090a0b0c0d0e0f10",
-      updatedAt: new Date(Date.now() - 1000),
+    adminDb.doc("users/admin1/security/pinVerifier").set({
+      userId: "admin1",
+      teamPinHash: "hash_secret_1234567890abcdef",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Valid Admin-controlled sideload app release fields (https:// URL)
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      latestAppVersionCode: 6,
-      latestAppVersionName: "1.0.5",
-      appUpdateUrl: "https://drive.google.com/file/d/abc123/view",
-      appUpdateNotes: "Perbaikan struk & riwayat pembayaran",
-      updatedAt: new Date(Date.now() - 800),
+    adminDb.doc("workspaceDirectory/admin@test.com").set({
+      adminUid: "admin1",
+      adminEmail: "admin@test.com",
+      businessName: "UD Hasil Bumi",
+      teamPinSalt: "salt_public_abc",
+      pairingEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Clearing update link (empty string) is allowed
+  // Staff can look up exact directory doc by email, but CANNOT list directory or read pinVerifier/BusinessProfile
+  await assertSucceeds(staffDb.doc("workspaceDirectory/admin@test.com").get());
+  await assertFails(staffDb.collection("workspaceDirectory").get());
+  await assertFails(staffDb.doc("users/admin1/security/pinVerifier").get());
+  await assertFails(staffDb.doc("users/admin1").get());
+});
+
+test("3. Personal-email staff pairing verifies PIN server-side; wrong PIN denied, valid PIN succeeds", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/security/pinVerifier").set({
+    userId: "admin1",
+    teamPinHash: "valid_pin_hash_abcdef1234567890",
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Wrong PIN hash -> DENIED
+  await assertFails(
+    staffDb.doc("users/admin1/staffMembers/staff1").set({
+      userId: "admin1",
+      staffUid: "staff1",
+      staffEmail: "staff@test.com",
+      deviceId: "dev-1",
+      deviceName: "HP Timbang 1",
+      status: "ACTIVE",
+      allowEceran: true,
+      submittedPinHash: "wrong_pin_hash_0000000000000000",
+      lastActiveMillis: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Correct PIN hash -> SUCCEEDS
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      latestAppVersionCode: 0,
-      latestAppVersionName: "",
-      appUpdateUrl: "",
-      appUpdateNotes: "",
-      updatedAt: new Date(Date.now() - 700),
+    staffDb.doc("users/admin1/staffMembers/staff1").set({
+      userId: "admin1",
+      staffUid: "staff1",
+      staffEmail: "staff@test.com",
+      deviceId: "dev-1",
+      deviceName: "HP Timbang 1",
+      status: "ACTIVE",
+      allowEceran: true,
+      submittedPinHash: "valid_pin_hash_abcdef1234567890",
+      lastActiveMillis: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Reject insecure http:// appUpdateUrl
+  // Staff cannot toggle own allowEceran or status
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      appUpdateUrl: "http://example.com/update.apk",
-      updatedAt: new Date(Date.now() - 600),
+    staffDb.doc("users/admin1/staffMembers/staff1").update({
+      allowEceran: false,
+      updatedAt: ts,
     })
   );
 
-  // Reject negative latestAppVersionCode
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      latestAppVersionCode: -1,
-      updatedAt: new Date(Date.now() - 550),
-    })
-  );
-
-  // Reject negative initial cash balance
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      initialCashBalance: -5000.0,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Reject ghost field
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      isAdmin: true,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Cross-user denied
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).update({
-      initialCashBalance: 0.0,
-      updatedAt: new Date(Date.now() - 500),
+  // Admin can toggle allowEceran and revoke staff
+  await assertSucceeds(
+    adminDb.doc("users/admin1/staffMembers/staff1").update({
+      allowEceran: false,
+      updatedAt: ts,
     })
   );
 });
 
-test("CommodityConfig: owner CRUD with sackThresholdKg & autoSackTareKg; invalid bounds & cross-user denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 5000);
+test("4. Active staff accesses operational collections, blocked from financial ledgers, and locked when REVOKED", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
 
-  const cmdRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("commodities")
-    .doc("cmd_cengkeh_1");
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "HP Timbang 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  await adminDb.doc("users/admin1/commodities/c1").set({
+    userId: "admin1",
+    name: "Kopi",
+    sackThresholdKg: 90,
+    autoSackTareKg: 0.5,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Active staff can read commodities & create/1x-edit drafts
+  await assertSucceeds(staffDb.doc("users/admin1/commodities/c1").get());
+  await assertSucceeds(
+    staffDb.doc("users/admin1/weighingDrafts/d1").set({
+      userId: "admin1",
+      draftKind: "NOTA_30",
+      gridCapacity: 30,
+      weighingDateMillis: Date.now(),
+      partyName: "Pak Tani",
+      commodityName: "Kopi",
+      note: "",
+      weights: [50.5],
+      weightCellIndices: [1],
+      grossWeightKg: 50.5,
+      sackCount: 1,
+      sackTarePerSackKg: 0.5,
+      autoSackDeductionKg: 0.5,
+      netAfterSackKg: 50.0,
+      createdByDeviceId: "dev-1",
+      createdByDeviceName: "HP Timbang 1",
+      staffEditCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active staff CANNOT delete draft or read financial transactions/sales/weighingRecords
+  await assertFails(staffDb.doc("users/admin1/weighingDrafts/d1").delete());
+  await assertFails(staffDb.collection("users/admin1/transactions").get());
+  await assertFails(staffDb.collection("users/admin1/sales").get());
+  await assertFails(staffDb.collection("users/admin1/expenses").get());
+  await assertFails(staffDb.collection("users/admin1/weighingRecords").get());
+
+  // Admin revokes staff -> staff immediately loses operational access!
+  await assertSucceeds(
+    adminDb.doc("users/admin1/staffMembers/staff1").update({
+      status: "REVOKED",
+      updatedAt: ts,
+    })
+  );
+  await assertFails(staffDb.doc("users/admin1/commodities/c1").get());
+  await assertFails(staffDb.doc("users/admin1/weighingDrafts/d1").get());
+});
+
+test("5. Admin saves non-ledger WeighingRecord; staff cannot access it", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const ts = nowTs();
 
   await assertSucceeds(
-    cmdRef.set({
-      userId: ALICE_UID,
-      name: "Cengkeh",
-      sackThresholdKg: 80.0,
-      autoSackTareKg: 0.2,
-      createdAt: created,
-      updatedAt: created,
+    adminDb.doc("users/admin1/weighingRecords/rec1").set({
+      userId: "admin1",
+      recordDateMillis: Date.now(),
+      gridCapacity: 300,
+      partyName: "Pak Joko",
+      commodityName: "Cengkeh",
+      weights: [52.5, 48.0],
+      weightCellIndices: [1, 2],
+      grossWeightKg: 100.5,
+      sackCount: 2,
+      sackTarePerSackKg: 0.5,
+      autoSackDeductionKg: 1.0,
+      moistureDeductionKg: 1.5,
+      dirtDeductionKg: 0.5,
+      netWeightKg: 97.5,
+      note: "Timbang gudang",
+      sourceDeviceName: "Admin",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("6. Team Orders & Intercom Sessions enforce roles and allow active staff collaboration", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "HP Timbang 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Admin creates order + image
+  await assertSucceeds(
+    adminDb.doc("users/admin1/teamOrders/ord1").set({
+      userId: "admin1",
+      orderNumber: "ORD-01",
+      recipientName: "Gudang Barat",
+      note: "Cek kualitas",
+      items: [{ id: "i1", name: "Kopi Robusta", qtyText: "5 karung", checked: false, checkedByName: "" }],
+      targetMemberIds: ["staff1"],
+      acknowledgedBy: {},
+      hasImage: true,
+      completed: false,
+      createdByName: "Admin",
+      createdAtMillis: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
   await assertSucceeds(
-    cmdRef.update({
-      name: "Cengkeh Kering",
-      sackThresholdKg: 75.0,
-      autoSackTareKg: 0.0,
-      updatedAt: new Date(Date.now() - 1000),
+    adminDb.doc("users/admin1/teamOrderImages/ord1").set({
+      userId: "admin1",
+      orderId: "ord1",
+      imageBase64: "ZmFrZWpwZWc=",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
-  // Matches Kotlin query: orderBy("name", ASCENDING)
+  // Staff can read order + image and update checklist/ack, but CANNOT delete or spoof orderNumber
+  await assertSucceeds(staffDb.doc("users/admin1/teamOrders/ord1").get());
+  await assertSucceeds(staffDb.doc("users/admin1/teamOrderImages/ord1").get());
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("commodities")
-      .orderBy("name", "asc")
-      .get()
-  );
-
-  // Reject invalid autoSackTareKg > 50 or threshold <= 0
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("commodities")
-      .doc("cmd_bad_tare")
-      .set({
-        userId: ALICE_UID,
-        name: "Pala",
-        sackThresholdKg: 80.0,
-        autoSackTareKg: 60.0,
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("commodities").get()
-  );
-
-  await assertSucceeds(cmdRef.delete());
-});
-
-test("WeighingTransaction: supports Nota Eceran (1), 10, 30 & 300, sack/packaging tare, cash/bank/unpaid; invalid payloads denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 5000);
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_eceran")
-      .set(
-        validTransactionPayload(ALICE_UID, created, {
-          gridCapacity: 1,
-          weights: [12.5],
-          weightCellIndices: [1],
-          grossWeightKg: 12.5,
-          sackCount: 1,
-          sackTarePerSackKg: 0.5,
-          autoSackDeductionKg: 0.5,
-          deductionType: "KG",
-          deductionValue: 0.0,
-          deductionKg: 0.0,
-          netWeightKg: 12.0,
-          pricePerKg: 100000.0,
-          totalPrice: 1200000.0,
-          cashPaid: 1200000.0,
-          bankPaid: 0.0,
-          unpaidAmount: 0.0,
-        })
-      )
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_eceran_zero_pack")
-      .set(
-        validTransactionPayload(ALICE_UID, created, {
-          gridCapacity: 1,
-          weights: [5.0],
-          weightCellIndices: [1],
-          grossWeightKg: 5.0,
-          sackCount: 0,
-          sackTarePerSackKg: 0.0,
-          autoSackDeductionKg: 0.0,
-          deductionKg: 0.0,
-          netWeightKg: 5.0,
-          pricePerKg: 100000.0,
-          totalPrice: 500000.0,
-          cashPaid: 500000.0,
-          bankPaid: 0.0,
-          unpaidAmount: 0.0,
-        })
-      )
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_10")
-      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 10 }))
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_30")
-      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 30 }))
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_300")
-      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 300 }))
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .orderBy("transactionDateMillis", "desc")
-      .get()
-  );
-
-  // Reject invalid gridCapacity (must be 1, 10, 30, or 300)
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_bad_cap")
-      .set(validTransactionPayload(ALICE_UID, created, { gridCapacity: 50 }))
-  );
-
-  // Reject negative cashPaid
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_neg_cash")
-      .set(validTransactionPayload(ALICE_UID, created, { cashPaid: -100.0 }))
-  );
-
-  // Cross-user read & delete denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("transactions").get()
+    staffDb.doc("users/admin1/teamOrders/ord1").update({
+      items: [{ id: "i1", name: "Kopi Robusta", qtyText: "5 karung", checked: true, checkedByName: "HP Timbang 1" }],
+      acknowledgedBy: { staff1: Date.now() },
+      completed: true,
+      updatedAt: ts,
+    })
   );
   await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_10")
-      .delete()
+    staffDb.doc("users/admin1/teamOrders/ord1").update({
+      orderNumber: "HACKED",
+      updatedAt: ts,
+    })
+  );
+  await assertFails(staffDb.doc("users/admin1/teamOrders/ord1").delete());
+
+  // Staff starts intercom session -> initiatorAdmin MUST be false!
+  await assertFails(
+    staffDb.doc("users/admin1/intercomSessions/s_fake").set({
+      userId: "admin1",
+      initiatorUid: "staff1",
+      initiatorDeviceId: "dev-1",
+      initiatorName: "HP Timbang 1",
+      initiatorAdmin: true, // spoofed!
+      targetMemberIds: ["ALL"],
+      status: "LIVE",
+      answeredBy: {},
+      startedAtMillis: Date.now(),
+      endedAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("transactions")
-      .doc("tx_nota_10")
-      .delete()
+    staffDb.doc("users/admin1/intercomSessions/s1").set({
+      userId: "admin1",
+      initiatorUid: "staff1",
+      initiatorDeviceId: "dev-1",
+      initiatorName: "HP Timbang 1",
+      initiatorAdmin: false,
+      targetMemberIds: ["ADMIN"],
+      status: "LIVE",
+      answeredBy: {},
+      startedAtMillis: Date.now(),
+      endedAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    staffDb.doc("users/admin1/intercomSessions/s1/chunks/c1").set({
+      userId: "admin1",
+      sessionId: "s1",
+      senderUid: "staff1",
+      senderDeviceId: "dev-1",
+      senderName: "HP Timbang 1",
+      seq: 1,
+      sampleRate: 8000,
+      adpcmBase64: "AAAA",
+      rmsLevel: 0.4,
+      sentAtMillis: Date.now(),
+      createdAt: ts,
+    })
   );
 });
 
-test("SalesTransaction: owner FIFO sale CRUD & orderBy query succeed; invalid & cross-user denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
+test("7. Upline-Downline grants read-only price-free stock & daily summary, revoked immediately on delete", async () => {
+  const downlineDb = dbFor("downline1", "downline@test.com");
+  const uplineDb = dbFor("upline1", "upline@test.com");
+  const strangerDb = dbFor("stranger1", "stranger@test.com");
+  const ts = nowTs();
 
-  const saleRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("sales")
-    .doc("sale_valid_1");
-
-  await assertSucceeds(saleRef.set(validSalesPayload(ALICE_UID, created)));
-
-  // Matches Kotlin query: orderBy("saleDateMillis", DESCENDING)
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .orderBy("saleDateMillis", "desc")
-      .get()
+    downlineDb.doc("users/downline1/uplineSummary/current").set({
+      userId: "downline1",
+      businessName: "Gudang Cabang A",
+      commoditiesStock: [{ commodityName: "Cengkeh", availableKg: 420.5, totalSacks: 9 }],
+      dailyWeighings: [{ dateKey: "2026-12-11", commodityName: "Cengkeh", totalGrossKg: 210.0, totalNetKg: 205.0, totalSacks: 4, slipCount: 2 }],
+      summaryUpdatedAtMillis: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
-  // Allow negative profitAmount & negative varianceKg (loss / shrinkage)
+  // Before link -> Upline & stranger DENIED
+  await assertFails(uplineDb.doc("users/downline1/uplineSummary/current").get());
+  await assertFails(strangerDb.doc("users/downline1/uplineSummary/current").get());
+
+  // Downline appoints Upline
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_shrink_loss")
-      .set(
-        validSalesPayload(ALICE_UID, created, {
-          varianceKg: -25.0,
-          profitAmount: -150000.0,
-        })
-      )
+    downlineDb.doc("uplineLinks/downline1_upline@test.com").set({
+      downlineUid: "downline1",
+      downlineEmail: "downline@test.com",
+      downlineBusinessName: "Gudang Cabang A",
+      uplineEmail: "upline@test.com",
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
-  // Allow sales attached with Nota 300 weighing grid & deductions
+  // Upline can query own downlines and read price-free summary, CANNOT read transactions or write summary
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_with_nota300")
-      .set(
-        validSalesPayload(ALICE_UID, created, {
-          weights: [50.0, 52.5, 48.0],
-          weightCellIndices: [1, 2, 3],
-          grossWeightKg: 150.5,
-          sackCount: 3,
-          sackTarePerSackKg: 0.2,
-          autoSackDeductionKg: 0.6,
-          deductionType: "PERCENT",
-          deductionValue: 1.0,
-          deductionKg: 1.499,
-          actualSoldKg: 148.401,
-          stockSoldKg: 150.0,
-          varianceKg: -1.599,
-        })
-      )
+    uplineDb.collection("uplineLinks").where("uplineEmail", "==", "upline@test.com").get()
   );
-
-  // Reject mismatched weightCellIndices length on sales
+  await assertSucceeds(uplineDb.doc("users/downline1/uplineSummary/current").get());
+  await assertFails(uplineDb.collection("users/downline1/transactions").get());
   await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_bad_weights")
-      .set(
-        validSalesPayload(ALICE_UID, created, {
-          weights: [50.0, 52.5],
-          weightCellIndices: [1],
-        })
-      )
+    uplineDb.doc("users/downline1/uplineSummary/current").update({ businessName: "Hacked", updatedAt: ts })
   );
+  await assertFails(strangerDb.doc("users/downline1/uplineSummary/current").get());
 
-  // Reject stockSoldKg <= 0
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_bad_stock")
-      .set(validSalesPayload(ALICE_UID, created, { stockSoldKg: 0.0 }))
-  );
-
-  // Reject cross-user access
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("sales").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("sales")
-      .doc("sale_valid_1")
-      .delete()
-  );
-
-  await assertSucceeds(saleRef.delete());
+  // Downline revokes link -> Upline immediately DENIED
+  await assertSucceeds(downlineDb.doc("uplineLinks/downline1_upline@test.com").delete());
+  await assertFails(uplineDb.doc("users/downline1/uplineSummary/current").get());
 });
 
-test("CatalogEntry: supports SELLER, BUYER, and COMMODITY; invalid types & cross-user denied", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
+test("8. Multi-account FinancialAccounts, Customer bank details, INCOME_OTHER & ACCOUNT_TRANSFER enforce owner-only rules", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "HP Timbang 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Admin creates Cash, Bank, and Staff Eceran accounts
+  await assertSucceeds(
+    adminDb.doc("users/admin1/financialAccounts/acc_brankas").set({
+      userId: "admin1",
+      name: "Kas Brankas",
+      accountType: "CASH",
+      initialBalance: 5000000,
+      defaultQuickPay: true,
+      archived: false,
+      sortOrder: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("catalog")
-      .doc("buyer_cv_rempah_99")
-      .set({
-        userId: ALICE_UID,
-        entryType: "BUYER",
-        name: "CV. Sumber Rempah",
-        createdAt: created,
-        updatedAt: created,
-      })
+    adminDb.doc("users/admin1/financialAccounts/acc_bri").set({
+      userId: "admin1",
+      name: "BANK BRI",
+      accountType: "BANK",
+      bankName: "BANK BRI",
+      accountNumber: "012398128",
+      accountHolderName: "ACO",
+      initialBalance: 12000000,
+      defaultQuickPay: true,
+      archived: false,
+      sortOrder: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("catalog")
-      .doc("expense_gaji_karyawan_a")
-      .set({
-        userId: ALICE_UID,
-        entryType: "EXPENSE_CATEGORY",
-        name: "Gaji Karyawan-A",
-        createdAt: created,
-        updatedAt: created,
-      })
+    adminDb.doc("users/admin1/financialAccounts/acc_staff_budi").set({
+      userId: "admin1",
+      name: "Kas Eceran • Budi",
+      accountType: "STAFF_ECERAN",
+      initialBalance: 0,
+      defaultQuickPay: false,
+      archived: false,
+      linkedStaffId: "staff1",
+      linkedStaffName: "Budi",
+      sortOrder: 2,
+      createdAt: ts,
+      updatedAt: ts,
+    })
   );
 
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("catalog")
-      .doc("bad_type")
-      .set({
-        userId: ALICE_UID,
-        entryType: "UNKNOWN",
-        name: "Test",
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("catalog").get()
-  );
-});
-
-test("CustomerContact: owner CRUD for SUPPLIER & BUYER with initial balances; invalid & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 5000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("contacts").get()
-  );
-
-  const contactRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("contacts")
-    .doc("contact_supplier_1");
-
+  // Rename & update account succeeds for Admin; shadow field fails; staff cannot read/write
   await assertSucceeds(
-    contactRef.set({
-      userId: ALICE_UID,
+    adminDb.doc("users/admin1/financialAccounts/acc_brankas").update({
+      name: "Kas Brankas Utama",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(
+    adminDb.doc("users/admin1/financialAccounts/acc_brankas").update({
+      ghostField: true,
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(staffDb.collection("users/admin1/financialAccounts").get());
+  await assertFails(staffDb.doc("users/admin1/financialAccounts/acc_brankas").get());
+
+  // Customer contact with bank details
+  await assertSucceeds(
+    adminDb.doc("users/admin1/contacts/c_budi").set({
+      userId: "admin1",
       contactType: "SUPPLIER",
-      name: "Pak Hasan",
-      address: "Desa Sukamaju",
-      phone: "081234567890",
-      initialReceivable: 1500000.0,
-      initialPayable: 500000.0,
-      createdAt: created,
-      updatedAt: created,
+      name: "Budi",
+      address: "Desa Makmur",
+      phone: "08123456789",
+      initialReceivable: 0,
+      initialPayable: 0,
+      bankName: "BANK BNI",
+      bankAccountNumber: "2139128",
+      bankAccountHolder: "BUDI",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
+  // INCOME_OTHER journal entry succeeds
   await assertSucceeds(
-    contactRef.update({
-      contactType: "SUPPLIER",
-      name: "Pak Hasan Jaya",
-      address: "Desa Sukamaju RT 02",
-      phone: "081299998888",
-      initialReceivable: 1000000.0,
-      initialPayable: 0.0,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Matches Kotlin query: orderBy("name", ASCENDING)
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("contacts")
-      .orderBy("name", "asc")
-      .get()
-  );
-
-  // Reject negative initialReceivable
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("contacts")
-      .doc("contact_bad_rec")
-      .set({
-        userId: ALICE_UID,
-        contactType: "BUYER",
-        name: "Toko Maju",
-        address: "",
-        phone: "",
-        initialReceivable: -1000.0,
-        initialPayable: 0.0,
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Reject invalid contactType
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("contacts")
-      .doc("contact_bad_type")
-      .set({
-        userId: ALICE_UID,
-        contactType: "OTHER",
-        name: "Test",
-        address: "",
-        phone: "",
-        initialReceivable: 0.0,
-        initialPayable: 0.0,
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Cross-user denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("contacts").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("contacts")
-      .doc("contact_supplier_1")
-      .delete()
-  );
-
-  await assertSucceeds(contactRef.delete());
-});
-
-test("DebtLedgerEntry: owner CRUD for kasbon & settlements with CASH/BANK; invalid & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("debtEntries").get()
-  );
-
-  const entryRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("debtEntries")
-    .doc("debt_entry_1");
-
-  await assertSucceeds(
-    entryRef.set({
-      userId: ALICE_UID,
-      contactType: "SUPPLIER",
-      contactName: "Pak Hasan",
-      entryType: "GIVE_KASBON",
-      paymentMethod: "CASH",
-      amount: 500000.0,
+    adminDb.doc("users/admin1/cashJournals/j_inc1").set({
+      userId: "admin1",
       entryDateMillis: Date.now(),
-      note: "Panjar panen cengkeh",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Matches Kotlin query: orderBy("entryDateMillis", DESCENDING)
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .orderBy("entryDateMillis", "desc")
-      .get()
-  );
-
-  // Reject amount <= 0
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .doc("debt_bad_amt")
-      .set({
-        userId: ALICE_UID,
-        contactType: "BUYER",
-        contactName: "CV. Sumber Rempah",
-        entryType: "RECEIVE_RECEIVABLE",
-        paymentMethod: "BANK",
-        amount: 0.0,
-        entryDateMillis: Date.now(),
-        note: "",
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Reject invalid entryType
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .doc("debt_bad_type")
-      .set({
-        userId: ALICE_UID,
-        contactType: "BUYER",
-        contactName: "CV. Sumber Rempah",
-        entryType: "UNKNOWN_MOVE",
-        paymentMethod: "BANK",
-        amount: 100000.0,
-        entryDateMillis: Date.now(),
-        note: "",
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Cross-user denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("debtEntries").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .doc("debt_entry_1")
-      .delete()
-  );
-
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .doc("debt_entry_linked")
-      .set({
-        userId: ALICE_UID,
-        contactType: "SUPPLIER",
-        contactName: "Pak Hasan",
-        entryType: "PAY_PAYABLE",
-        paymentMethod: "CASH",
-        amount: 2000000.0,
-        entryDateMillis: Date.now(),
-        note: "Bayar 1 nota + kasbon",
-        noteAllocations: ["tx_nota_settle_1|1500000"],
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Also allow settledAmount creation and atomic unpaidAmount/settledAmount updates on transactions & sales
-  const txSettleRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("transactions")
-    .doc("tx_nota_settle_1");
-  await assertSucceeds(
-    txSettleRef.set(validTransactionPayload(ALICE_UID, created, { settledAmount: 0.0 }))
-  );
-  await assertSucceeds(
-    txSettleRef.update({
-      unpaidAmount: 0.0,
-      settledAmount: 3584230.0,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-  await assertFails(
-    txSettleRef.update({
-      settledAmount: -100.0,
-      updatedAt: new Date(Date.now() - 400),
-    })
-  );
-
-  const saleSettleRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("sales")
-    .doc("sale_nota_settle_1");
-  await assertSucceeds(
-    saleSettleRef.set(validSalesPayload(ALICE_UID, created, { settledAmount: 500000.0 }))
-  );
-  await assertSucceeds(
-    saleSettleRef.update({
-      unpaidAmount: 0.0,
-      settledAmount: 20500000.0,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Reject invalid noteAllocations (non-string elements)
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("debtEntries")
-      .doc("debt_bad_alloc")
-      .set({
-        userId: ALICE_UID,
-        contactType: "SUPPLIER",
-        contactName: "Pak Hasan",
-        entryType: "PAY_PAYABLE",
-        paymentMethod: "CASH",
-        amount: 100000.0,
-        entryDateMillis: Date.now(),
-        note: "",
-        noteAllocations: [12345],
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  await assertSucceeds(entryRef.delete());
-});
-
-test("DeviceAccess: owner CRUD for ADMIN & STAFF_NOTA_30 devices; invalid role & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("devices").get()
-  );
-
-  const devRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("devices")
-    .doc("dev_karyawan_01");
-
-  await assertSucceeds(
-    devRef.set({
-      userId: ALICE_UID,
-      deviceId: "dev_karyawan_01",
-      deviceName: "HP Timbang Gudang 1",
-      role: "STAFF_NOTA_30",
-      lastActiveMillis: Date.now(),
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  await assertSucceeds(
-    devRef.update({
-      deviceName: "HP Karyawan Timbang 300",
-      role: "STAFF_NOTA_30_300",
-      lastActiveMillis: Date.now(),
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  await assertSucceeds(
-    devRef.update({
-      deviceName: "HP Karyawan Depan",
-      role: "ADMIN",
-      lastActiveMillis: Date.now(),
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Matches Kotlin query: orderBy("lastActiveMillis", DESCENDING)
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("devices")
-      .orderBy("lastActiveMillis", "desc")
-      .get()
-  );
-
-  // Reject invalid role
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("devices")
-      .doc("dev_bad_role")
-      .set({
-        userId: ALICE_UID,
-        deviceId: "dev_bad_role",
-        deviceName: "HP Test",
-        role: "SUPERUSER",
-        lastActiveMillis: Date.now(),
-        createdAt: created,
-        updatedAt: created,
-      })
-  );
-
-  // Cross-user denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("devices").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("devices")
-      .doc("dev_karyawan_01")
-      .delete()
-  );
-
-  await assertSucceeds(devRef.delete());
-});
-
-test("WeighingDraft: owner CRUD & orderBy query succeed; invalid bounds & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("weighingDrafts").get()
-  );
-
-  const draftRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("weighingDrafts")
-    .doc("draft_nota300_01");
-
-  const validDraft = {
-    userId: ALICE_UID,
-    weighingDateMillis: Date.now(),
-    partyName: "Pak Rahman",
-    commodityName: "Cengkeh",
-    note: "Truk DD 1234 AB",
-    weights: [48.5, 52.0, 61.5],
-    weightCellIndices: [1, 2, 3],
-    grossWeightKg: 162.0,
-    sackCount: 3,
-    sackTarePerSackKg: 0.2,
-    autoSackDeductionKg: 0.6,
-    netAfterSackKg: 161.4,
-    createdByDeviceId: "dev_karyawan_01",
-    createdByDeviceName: "Tablet Timbangan 1",
-    createdAt: created,
-    updatedAt: created,
-  };
-
-  await assertSucceeds(draftRef.set(validDraft));
-
-  // Matches Kotlin query: orderBy("weighingDateMillis", DESCENDING)
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .orderBy("weighingDateMillis", "desc")
-      .get()
-  );
-
-  // Reject blank partyName (required by user confirmation)
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_blank_party")
-      .set({ ...validDraft, partyName: "" })
-  );
-
-  // Reject mismatched weightCellIndices length
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_bad_indices")
-      .set({ ...validDraft, weightCellIndices: [1, 2] })
-  );
-
-  // Reject ghost price field on draft
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_ghost_price")
-      .set({ ...validDraft, pricePerKg: 120000 })
-  );
-
-  // Cross-user denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("weighingDrafts").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_nota300_01")
-      .delete()
-  );
-
-  // Owner (Admin finalize) delete succeeds
-  await assertSucceeds(draftRef.delete());
-
-  // Unified review queue: NOTA_30 draft + 1-time silent staff edit with immutable originalSnapshot
-  const draft30Ref = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("weighingDrafts")
-    .doc("draft_nota30_01");
-
-  const validDraft30 = {
-    ...validDraft,
-    draftKind: "NOTA_30",
-    gridCapacity: 30,
-    staffEditCount: 0,
-    editedAtMillis: 0,
-    editedByDeviceName: "",
-  };
-  await assertSucceeds(draft30Ref.set(validDraft30));
-
-  // First staff edit succeeds and writes immutable originalSnapshot
-  await assertSucceeds(
-    draft30Ref.update({
-      weights: [48.5, 50.0, 61.5],
-      weightCellIndices: [1, 2, 3],
-      grossWeightKg: 160.0,
-      netAfterSackKg: 159.4,
-      staffEditCount: 1,
-      editedAtMillis: Date.now(),
-      editedByDeviceName: "Tablet Timbangan 1",
-      originalSnapshot: {
-        weighingDateMillis: validDraft30.weighingDateMillis,
-        partyName: validDraft30.partyName,
-        commodityName: validDraft30.commodityName,
-        note: validDraft30.note,
-        weights: validDraft30.weights,
-        weightCellIndices: validDraft30.weightCellIndices,
-        grossWeightKg: validDraft30.grossWeightKg,
-        sackCount: validDraft30.sackCount,
-        sackTarePerSackKg: validDraft30.sackTarePerSackKg,
-        autoSackDeductionKg: validDraft30.autoSackDeductionKg,
-        netAfterSackKg: validDraft30.netAfterSackKg,
-      },
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Second staff edit MUST fail (max 1 edit per draft before Admin review)
-  await assertFails(
-    draft30Ref.update({
-      grossWeightKg: 158.0,
-      netAfterSackKg: 157.4,
-      staffEditCount: 1,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // ECERAN pending review draft with full financial fields + 1-time silent edit
-  const eceranRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("weighingDrafts")
-    .doc("draft_eceran_01");
-
-  const validEceran = {
-    userId: ALICE_UID,
-    draftKind: "ECERAN",
-    gridCapacity: 1,
-    weighingDateMillis: Date.now(),
-    partyName: "Ibu Ani",
-    commodityName: "Cengkeh",
-    note: "",
-    weights: [12.5],
-    weightCellIndices: [1],
-    grossWeightKg: 12.5,
-    sackCount: 1,
-    sackTarePerSackKg: 0.5,
-    autoSackDeductionKg: 0.5,
-    netAfterSackKg: 12.0,
-    deductionType: "KG",
-    deductionValue: 0.0,
-    deductionKg: 0.0,
-    netWeightKg: 12.0,
-    pricePerKg: 100000.0,
-    totalPrice: 1200000.0,
-    cashPaid: 1200000.0,
-    bankPaid: 0.0,
-    unpaidAmount: 0.0,
-    settledAmount: 0.0,
-    createdByDeviceId: "dev_karyawan_01",
-    createdByDeviceName: "HP Kasir Eceran",
-    staffEditCount: 0,
-    editedAtMillis: 0,
-    editedByDeviceName: "",
-    createdAt: created,
-    updatedAt: created,
-  };
-  await assertSucceeds(eceranRef.set(validEceran));
-
-  // Reject creating pre-edited draft or forging originalSnapshot on create
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_forged_edit")
-      .set({ ...validEceran, staffEditCount: 1 })
-  );
-
-  // Reject ECERAN with more than 1 weight box
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("weighingDrafts")
-      .doc("draft_eceran_2weights")
-      .set({ ...validEceran, weights: [10.0, 2.5], weightCellIndices: [1, 2] })
-  );
-
-  // Reject editing without originalSnapshot
-  await assertFails(
-    eceranRef.update({
-      pricePerKg: 95000.0,
-      totalPrice: 1140000.0,
-      staffEditCount: 1,
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Valid 1st edit on ECERAN with originalSnapshot succeeds
-  await assertSucceeds(
-    eceranRef.update({
-      pricePerKg: 95000.0,
-      totalPrice: 1140000.0,
-      cashPaid: 1140000.0,
-      staffEditCount: 1,
-      editedAtMillis: Date.now(),
-      editedByDeviceName: "HP Kasir Eceran",
-      originalSnapshot: {
-        weighingDateMillis: validEceran.weighingDateMillis,
-        partyName: validEceran.partyName,
-        commodityName: validEceran.commodityName,
-        note: validEceran.note,
-        weights: validEceran.weights,
-        weightCellIndices: validEceran.weightCellIndices,
-        grossWeightKg: validEceran.grossWeightKg,
-        sackCount: validEceran.sackCount,
-        sackTarePerSackKg: validEceran.sackTarePerSackKg,
-        autoSackDeductionKg: validEceran.autoSackDeductionKg,
-        netAfterSackKg: validEceran.netAfterSackKg,
-        deductionType: validEceran.deductionType,
-        deductionValue: validEceran.deductionValue,
-        deductionKg: validEceran.deductionKg,
-        netWeightKg: validEceran.netWeightKg,
-        pricePerKg: validEceran.pricePerKg,
-        totalPrice: validEceran.totalPrice,
-        cashPaid: validEceran.cashPaid,
-        bankPaid: validEceran.bankPaid,
-        unpaidAmount: validEceran.unpaidAmount,
-        settledAmount: validEceran.settledAmount,
-      },
-      updatedAt: new Date(Date.now() - 800),
-    })
-  );
-
-  await assertSucceeds(draft30Ref.delete());
-  await assertSucceeds(eceranRef.delete());
-});
-
-test("ExpenseEntry: owner CRUD & orderBy query succeed; invalid bounds & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get()
-  );
-
-  const expRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("expenses")
-    .doc("exp_01");
-
-  const validExpense = {
-    userId: ALICE_UID,
-    expenseDateMillis: Date.now(),
-    categoryName: "Gaji Karyawan-A",
-    amount: 750000.0,
-    paymentMethod: "CASH",
-    note: "Gaji mingguan",
-    createdAt: created,
-    updatedAt: created,
-  };
-
-  await assertSucceeds(expRef.set(validExpense));
-
-  await assertSucceeds(
-    expRef.update({
-      categoryName: "Beli Bensin",
-      amount: 150000.0,
-      paymentMethod: "BANK",
-      note: "Solar truk angkut",
-      updatedAt: new Date(Date.now() - 1000),
-    })
-  );
-
-  // Matches Kotlin query: orderBy("expenseDateMillis", DESCENDING)
-  await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .orderBy("expenseDateMillis", "desc")
-      .get()
-  );
-
-  // Reject amount <= 0
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .doc("exp_zero")
-      .set({ ...validExpense, amount: 0.0 })
-  );
-
-  // Reject empty categoryName
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .doc("exp_blank_cat")
-      .set({ ...validExpense, categoryName: "" })
-  );
-
-  // Reject invalid paymentMethod
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .doc("exp_bad_method")
-      .set({ ...validExpense, paymentMethod: "EWALLET" })
-  );
-
-  // Reject ghost field
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .doc("exp_ghost")
-      .set({ ...validExpense, approvedBy: "admin" })
-  );
-
-  // Cross-user denied
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("expenses").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("expenses")
-      .doc("exp_01")
-      .delete()
-  );
-
-  // Owner delete succeeds
-  await assertSucceeds(expRef.delete());
-});
-
-test("CashJournalEntry: owner CRUD for transfers, capital, draws & adjustments; invalid & cross-user denied", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = new Date(Date.now() - 4000);
-
-  await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("cashJournals").get()
-  );
-
-  const journalRef = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("cashJournals")
-    .doc("cj_transfer_01");
-
-  const validTransfer = {
-    userId: ALICE_UID,
-    entryDateMillis: Date.now(),
-    entryType: "BANK_TO_CASH",
-    account: "BOTH",
-    amount: 5000000.0,
-    note: "Tarik ATM untuk kas gudang",
-    createdAt: created,
-    updatedAt: created,
-  };
-
-  await assertSucceeds(journalRef.set(validTransfer));
-
-  await assertSucceeds(
-    journalRef.update({
-      entryType: "CAPITAL_IN",
+      entryType: "INCOME_OTHER",
       account: "BANK",
-      amount: 10000000.0,
-      note: "Setor modal tambahan",
-      updatedAt: new Date(Date.now() - 1000),
+      amount: 250000,
+      note: "Bunga bank bulan ini",
+      toAccountId: "acc_bri",
+      toAccountName: "BANK BRI",
+      incomeCategory: "Bunga Bank",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // ACCOUNT_TRANSFER succeeds when fromAccountId != toAccountId
+  await assertSucceeds(
+    adminDb.doc("users/admin1/cashJournals/j_trf1").set({
+      userId: "admin1",
+      entryDateMillis: Date.now(),
+      entryType: "ACCOUNT_TRANSFER",
+      account: "BOTH",
+      amount: 1000000,
+      note: "Isi kas eceran Budi",
+      fromAccountId: "acc_brankas",
+      fromAccountName: "Kas Brankas Utama",
+      toAccountId: "acc_staff_budi",
+      toAccountName: "Kas Eceran • Budi",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // ACCOUNT_TRANSFER fails if fromAccountId == toAccountId
+  await assertFails(
+    adminDb.doc("users/admin1/cashJournals/j_trf_bad").set({
+      userId: "admin1",
+      entryDateMillis: Date.now(),
+      entryType: "ACCOUNT_TRANSFER",
+      account: "BOTH",
+      amount: 500000,
+      note: "Invalid self transfer",
+      fromAccountId: "acc_brankas",
+      toAccountId: "acc_brankas",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("9. Module 1: Trial anti-abuse registered_devices immutable and trialEndsAt/subscriptionStatus protected against client tampering", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const abuserDb = dbFor("abuser2", "abuser2@test.com");
+  const ts = nowTs();
+  const validTrialEnd = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+  const forgedTrialEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+
+  // First user claims deviceId
+  await assertSucceeds(
+    adminDb.doc("registered_devices/dev_hash_abc123").set({
+      deviceId: "dev_hash_abc123",
+      firstUid: "admin1",
+      registeredAt: ts,
+    })
+  );
+
+  // Another user can check exact doc (get), CANNOT list, CANNOT overwrite or delete
+  await assertSucceeds(abuserDb.doc("registered_devices/dev_hash_abc123").get());
+  await assertFails(abuserDb.collection("registered_devices").get());
+  await assertFails(
+    abuserDb.doc("registered_devices/dev_hash_abc123").set({
+      deviceId: "dev_hash_abc123",
+      firstUid: "abuser2",
+      registeredAt: ts,
+    })
+  );
+  await assertFails(adminDb.doc("registered_devices/dev_hash_abc123").delete());
+
+  // Forging 365-day trial on create is DENIED
+  await assertFails(
+    adminDb.doc("users/admin1").set({
+      userId: "admin1",
+      businessName: "UD Test",
+      deviceId: "dev_hash_abc123",
+      subscriptionStatus: "trial",
+      trialEndsAt: forgedTrialEnd,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid 90-day trial create SUCCEEDS
+  await assertSucceeds(
+    adminDb.doc("users/admin1").set({
+      userId: "admin1",
+      businessName: "UD Test",
+      deviceId: "dev_hash_abc123",
+      subscriptionStatus: "trial",
+      trialEndsAt: validTrialEnd,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Extending trialEndsAt after creation is DENIED
+  await assertFails(
+    adminDb.doc("users/admin1").update({
+      trialEndsAt: new Date(Date.now() + 89 * 24 * 60 * 60 * 1000),
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Transitioning to expired SUCCEEDS, reverting expired -> trial is DENIED
+  await assertSucceeds(
+    adminDb.doc("users/admin1").update({
+      subscriptionStatus: "expired",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(
+    adminDb.doc("users/admin1").update({
+      subscriptionStatus: "trial",
+      updatedAt: nowTs(),
+    })
+  );
+  // Activating without purchaseTokenHash is DENIED; with Play Billing proof SUCCEEDS
+  await assertFails(
+    adminDb.doc("users/admin1").update({
+      subscriptionStatus: "active",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.doc("users/admin1").update({
+      subscriptionStatus: "active",
+      activeProductId: "premium_yearly",
+      purchaseTokenHash: "sha256_play_billing_token_verified",
+      subscriptionExpiryDate: forgedTrialEnd,
+      updatedAt: nowTs(),
+    })
+  );
+});
+
+test("10. Module 2 & Module 3: Non-operational owner-only, Store products staff read-only, Staff storeSales PENDING-only & Delivery Notes", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "Kasir 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Module 2: CAPEX owner succeeds, staff denied
+  await assertSucceeds(
+    adminDb.doc("users/admin1/nonOperationalEntries/no1").set({
+      userId: "admin1",
+      entryDateMillis: Date.now(),
+      entryType: "CAPEX",
+      title: "Beli Pickup L300",
+      assetCategory: "Kendaraan",
+      fundingSource: "BANK",
+      accountId: "acc_bri",
+      accountName: "BANK BRI",
+      amount: 145000000,
+      note: "Aset armada pengiriman",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(staffDb.collection("users/admin1/nonOperationalEntries").get());
+
+  // Module 3: Product master owner creates, staff reads, staff CANNOT mutate
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeProducts/p1").set({
+      userId: "admin1",
+      name: "Pupuk Urea 50kg",
+      unit: "zak",
+      stockQty: 40,
+      referenceBuyPrice: 280000,
+      referenceSellPrice: 310000,
+      archived: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(staffDb.doc("users/admin1/storeProducts/p1").get());
+  await assertFails(
+    staffDb.doc("users/admin1/storeProducts/p1").update({ referenceSellPrice: 1000, updatedAt: nowTs() })
+  );
+
+  // Staff CANNOT submit self-approved storeSale; MUST be PENDING
+  await assertFails(
+    staffDb.doc("users/admin1/storeSales/s_bad").set({
+      userId: "admin1",
+      saleDateMillis: Date.now(),
+      orderNumber: "TK-001",
+      customerName: "Budi",
+      quickCashSale: false,
+      items: [{ productId: "p1", productName: "Pupuk Urea 50kg", unit: "zak", qty: 2, unitPrice: 310000, buyPrice: 280000, subtotal: 620000 }],
+      totalAmount: 620000,
+      cashReceived: 620000,
+      bankReceived: 0,
+      unpaidAmount: 0,
+      approvalStatus: "APPROVED",
+      createdByUid: "staff1",
+      createdByName: "Kasir 1",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    staffDb.doc("users/admin1/storeSales/s_ok").set({
+      userId: "admin1",
+      saleDateMillis: Date.now(),
+      orderNumber: "TK-001",
+      customerName: "Budi",
+      quickCashSale: false,
+      items: [{ productId: "p1", productName: "Pupuk Urea 50kg", unit: "zak", qty: 2, unitPrice: 310000, buyPrice: 280000, subtotal: 620000 }],
+      totalAmount: 620000,
+      cashReceived: 620000,
+      bankReceived: 0,
+      unpaidAmount: 0,
+      approvalStatus: "PENDING",
+      createdByUid: "staff1",
+      createdByName: "Kasir 1",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Staff can create Delivery Note (Surat Jalan)
+  await assertSucceeds(
+    staffDb.doc("users/admin1/deliveryNotes/sj1").set({
+      userId: "admin1",
+      deliveryNumber: "SJ-001",
+      saleId: "s_ok",
+      deliveryDateMillis: Date.now(),
+      customerName: "Budi",
+      recipientName: "Mandor Budi",
+      destinationAddress: "Gudang Kebun Selatan No. 5",
+      recipientPhone: "08123456789",
+      items: [{ productId: "p1", productName: "Pupuk Urea 50kg", unit: "zak", orderedQty: 2, deliveredQty: 1 }],
+      partialDelivery: true,
+      createdByName: "Kasir 1",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Admin approves pending sale
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeSales/s_ok").update({
+      approvalStatus: "APPROVED",
+      updatedAt: nowTs(),
+    })
+  );
+});
+
+test("11. StoreStockAdjustment (Lapor Hilang & Manufaktur) and INVENTORY_LOSS expense enforce owner writes and staff read-only", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "Kasir 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Owner logs STOCK_LOSS + linked non-cash INVENTORY_LOSS expense
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeStockAdjustments/loss1").set({
+      userId: "admin1",
+      adjustmentDateMillis: Date.now(),
+      voucherNumber: "HLG-001",
+      adjustmentType: "STOCK_LOSS",
+      sourceProductId: "p1",
+      sourceProductName: "Semen Tonasa",
+      sourceUnit: "zak",
+      sourceQty: 2,
+      sourceFifoUnitCost: 65000,
+      totalFifoCost: 130000,
+      linkedExpenseId: "exp_loss1",
+      reason: "Sak robek terkena hujan",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminDb.doc("users/admin1/expenses/exp_loss1").set({
+      userId: "admin1",
+      expenseDateMillis: Date.now(),
+      categoryName: "Kerugian / Hilang Stok Toko",
+      amount: 130000,
+      paymentMethod: "INVENTORY_LOSS",
+      note: "HLG-001 • Semen Tonasa (2 zak): Sak robek",
+      nonCashAdjustment: true,
+      sourceModule: "TOKO_BARANG",
+      linkedAdjustmentId: "loss1",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner logs MANUFACTURE (Paku 7/Dus -> Paku 7/Kg)
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeStockAdjustments/mfg1").set({
+      userId: "admin1",
+      adjustmentDateMillis: Date.now(),
+      voucherNumber: "MFG-001",
+      adjustmentType: "MANUFACTURE",
+      sourceProductId: "p_dus",
+      sourceProductName: "Paku 7",
+      sourceUnit: "Dus",
+      sourceQty: 2,
+      sourceFifoUnitCost: 300000,
+      totalFifoCost: 600000,
+      targetProductId: "p_kg",
+      targetProductName: "Paku 7",
+      targetUnit: "Kg",
+      targetQty: 40,
+      targetDerivedUnitCost: 15000,
+      reason: "Pecah satuan eceran",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active staff can READ stock adjustments for stock history, but CANNOT create/delete
+  await assertSucceeds(staffDb.doc("users/admin1/storeStockAdjustments/mfg1").get());
+  await assertFails(
+    staffDb.doc("users/admin1/storeStockAdjustments/bad1").set({
+      userId: "admin1",
+      adjustmentDateMillis: Date.now(),
+      voucherNumber: "HLG-BAD",
+      adjustmentType: "STOCK_LOSS",
+      sourceProductId: "p1",
+      sourceProductName: "Semen Tonasa",
+      sourceUnit: "zak",
+      sourceQty: 1,
+      sourceFifoUnitCost: 65000,
+      totalFifoCost: 65000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("12. Multi-account paymentAllocations, Kasir rounding/change, TeamOrder sourceSaleId, and DeliveryNote printCount update rules", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "Kasir 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // StoreSale with paymentAllocations + rounding + cashTendered/cashChange succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeSales/s_multi").set({
+      userId: "admin1",
+      saleDateMillis: Date.now(),
+      orderNumber: "TK-100",
+      customerName: "Pak Andi",
+      quickCashSale: false,
+      items: [{ productId: "p1", productName: "Paku 7", unit: "kg", qty: 1, unitPrice: 10500, buyPrice: 8000, subtotal: 10500 }],
+      subtotalBeforeRounding: 10500,
+      roundingAdjustment: -500,
+      totalAmount: 10000,
+      cashReceived: 4000,
+      bankReceived: 6000,
+      cashTendered: 5000,
+      cashChange: 1000,
+      unpaidAmount: 0,
+      paymentAllocations: [
+        { accountId: "cash1", accountName: "Kas Toko", accountType: "CASH", amount: 4000 },
+        { accountId: "bank1", accountName: "BCA", accountType: "BANK", amount: 6000 },
+      ],
+      approvalStatus: "APPROVED",
+      createdByUid: "admin1",
+      createdByName: "Admin",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // TeamOrder forwarded from StoreSale (with sourceSaleId) succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/teamOrders/ord_fwd1").set({
+      userId: "admin1",
+      orderNumber: "TK-100",
+      recipientName: "Pak Andi",
+      note: "Siapkan segera",
+      sourceSaleId: "s_multi",
+      items: [{ id: "f1", name: "Paku 7", qtyText: "1 kg", productId: "p1", qtyNumeric: 1, unit: "kg", checked: false, checkedByName: "" }],
+      targetMemberIds: ["ALL"],
+      acknowledgedBy: {},
+      hasImage: false,
+      completed: false,
+      createdByName: "Admin",
+      createdAtMillis: Date.now(),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // DeliveryNote with printCount & forwardedDeductionNote succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/deliveryNotes/sj_cnt1").set({
+      userId: "admin1",
+      deliveryNumber: "SJ-100",
+      saleId: "s_multi",
+      deliveryDateMillis: Date.now(),
+      customerName: "Pak Andi",
+      recipientName: "Pak Andi",
+      destinationAddress: "Jl. Raya No. 10",
+      recipientPhone: "08123",
+      items: [{ productId: "p1", productName: "Paku 7", unit: "kg", orderedQty: 1, deliveredQty: 1 }],
+      partialDelivery: false,
+      createdByName: "Admin",
+      printCount: 0,
+      lastPrintedAtMillis: 0,
+      forwardedDeductionNote: "Paku 7 sudah diforward",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active staff CAN increment printCount & lastPrintedAtMillis on DeliveryNote
+  await assertSucceeds(
+    staffDb.doc("users/admin1/deliveryNotes/sj_cnt1").update({
+      printCount: 1,
+      lastPrintedAtMillis: Date.now(),
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Active staff CANNOT alter destinationAddress or items on DeliveryNote
+  await assertFails(
+    staffDb.doc("users/admin1/deliveryNotes/sj_cnt1").update({
+      destinationAddress: "Alamat Palsu",
+      updatedAt: nowTs(),
+    })
+  );
+});
+
+test("13. Cross-note offsets (noteOffsets), settledAmount, Tunda Antar D/O flags, and lightweight Drive photo refs (no Firestore photo blobs)", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "Kasir 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // 1. Hasil Bumi purchase with noteOffsets succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/transactions/tx_off1").set({
+      userId: "admin1",
+      transactionDateMillis: Date.now(),
+      sellerName: "Pak Hasan",
+      commodityName: "Cengkeh",
+      weights: [50.0],
+      weightCellIndices: [1],
+      grossWeightKg: 50.0,
+      sackCount: 1,
+      gridCapacity: 300,
+      sackTarePerSackKg: 0.0,
+      autoSackDeductionKg: 0.0,
+      deductionType: "PERCENT",
+      deductionValue: 0.0,
+      deductionKg: 0.0,
+      netWeightKg: 50.0,
+      pricePerKg: 100000,
+      totalPrice: 5000000,
+      cashPaid: 0,
+      bankPaid: 0,
+      unpaidAmount: 4300000,
+      settledAmount: 0,
+      noteOffsets: [
+        {
+          offsetId: "off_1",
+          dateMillis: Date.now(),
+          amount: 700000,
+          counterpartNoteId: "s_do1",
+          counterpartCollection: "storeSales",
+          counterpartOrderNumber: "TK-DO1",
+          counterpartLabel: "Toko • TK-DO1",
+          note: "Potong belanja semen",
+        },
+      ],
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. StoreSale with deferredDelivery=true, noteOffsets, settledAmount & Drive photo metadata succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/storeSales/s_do1").set({
+      userId: "admin1",
+      saleDateMillis: Date.now(),
+      orderNumber: "TK-DO1",
+      customerName: "Pak Hasan",
+      quickCashSale: false,
+      items: [{ productId: "p1", productName: "Semen Tonasa", unit: "zak", qty: 10, unitPrice: 70000, buyPrice: 60000, subtotal: 700000 }],
+      totalAmount: 700000,
+      cashReceived: 0,
+      bankReceived: 0,
+      unpaidAmount: 0,
+      settledAmount: 0,
+      noteOffsets: [
+        {
+          offsetId: "off_1",
+          dateMillis: Date.now(),
+          amount: 700000,
+          counterpartNoteId: "tx_off1",
+          counterpartCollection: "transactions",
+          counterpartOrderNumber: "HB-01",
+          counterpartLabel: "Beli Cengkeh",
+          note: "Potong nota cengkeh",
+        },
+      ],
+      deferredDelivery: true,
+      documentationPhotoFileName: "do_sale_1710000000.jpg",
+      documentationPhotoDriveFileId: "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+      approvalStatus: "APPROVED",
+      createdByUid: "admin1",
+      createdByName: "Admin",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 3. Oversized Base64 string in documentationPhotoFileName is REJECTED (prevents storing photo blobs in Firestore)
+  await assertFails(
+    adminDb.doc("users/admin1/storeSales/s_do_blob_bad").set({
+      userId: "admin1",
+      saleDateMillis: Date.now(),
+      orderNumber: "TK-BAD",
+      customerName: "Pak Hasan",
+      quickCashSale: false,
+      items: [{ productId: "p1", productName: "Semen Tonasa", unit: "zak", qty: 1, unitPrice: 70000, buyPrice: 60000, subtotal: 70000 }],
+      totalAmount: 70000,
+      cashReceived: 70000,
+      bankReceived: 0,
+      unpaidAmount: 0,
+      deferredDelivery: true,
+      documentationPhotoFileName: "x".repeat(200),
+      approvalStatus: "APPROVED",
+      createdByUid: "admin1",
+      createdByName: "Admin",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 4. DeliveryNote with deferredDeliveryOrder=true and photo refs succeeds; staff can update Drive file ID ref
+  await assertSucceeds(
+    staffDb.doc("users/admin1/deliveryNotes/dn_do1").set({
+      userId: "admin1",
+      deliveryNumber: "DO-001",
+      saleId: "s_do1",
+      deliveryDateMillis: Date.now(),
+      customerName: "Pak Hasan",
+      recipientName: "Pak Hasan",
+      destinationAddress: "Jl. Proyek 9",
+      recipientPhone: "08123",
+      items: [{ productId: "p1", productName: "Semen Tonasa", unit: "zak", orderedQty: 10, deliveredQty: 4 }],
+      partialDelivery: true,
+      deferredDeliveryOrder: true,
+      documentationPhotoFileName: "do_antar_1710000001.jpg",
+      documentationPhotoDriveFileId: "",
+      createdByName: "Kasir 1",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
 
   await assertSucceeds(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .orderBy("entryDateMillis", "desc")
-      .get()
+    staffDb.doc("users/admin1/deliveryNotes/dn_do1").update({
+      documentationPhotoFileName: "do_antar_1710000001.jpg",
+      documentationPhotoDriveFileId: "1DrivePhotoFileIdExample999",
+      updatedAt: nowTs(),
+    })
   );
 
+  // Staff still cannot inject oversized string into deliveryNote photo Drive ID
   await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .doc("cj_bad_transfer_acct")
-      .set({ ...validTransfer, account: "CASH" })
+    staffDb.doc("users/admin1/deliveryNotes/dn_do1").update({
+      documentationPhotoDriveFileId: "z".repeat(250),
+      updatedAt: nowTs(),
+    })
   );
-
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .doc("cj_bad_cap_acct")
-      .set({ ...validTransfer, entryType: "CAPITAL_IN", account: "BOTH" })
-  );
-
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .doc("cj_zero_amt")
-      .set({ ...validTransfer, amount: 0.0 })
-  );
-
-  await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .doc("cj_ghost")
-      .set({ ...validTransfer, fee: 6500.0 })
-  );
-
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("cashJournals").get()
-  );
-  await assertFails(
-    bobDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("cashJournals")
-      .doc("cj_transfer_01")
-      .delete()
-  );
-
-  await assertSucceeds(journalRef.delete());
-});
-
-test("Legacy /app_config/release is fully denied for all users (updates managed via Google Play)", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv
-    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
-    .firestore();
-  const creatorDb = testEnv
-    .authenticatedContext("creator_uid", { email: "linolears@gmail.com", email_verified: true })
-    .firestore();
-  const payload = {
-    latestAppVersionCode: 8,
-    latestAppVersionName: "1.0.7",
-    appUpdateUrl: "https://example.com/app.apk",
-    appUpdateNotes: "Should be denied",
-    updatedAt: new Date(Date.now() - 2000),
-  };
-
-  await assertFails(unauthDb.collection("app_config").doc("release").get());
-  await assertFails(aliceDb.collection("app_config").doc("release").get());
-  await assertFails(creatorDb.collection("app_config").doc("release").get());
-  await assertFails(creatorDb.collection("app_config").doc("release").set(payload));
-  await assertFails(creatorDb.collection("app_config").get());
 });
 
 

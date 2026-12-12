@@ -50,9 +50,18 @@
 -if class androidx.credentials.CredentialManager
 -keep class androidx.credentials.playservices.** { *; }
 
-# Google Play In-App Updates
+# Google Play In-App Updates & Play Billing
 -keep class com.google.android.play.core.appupdate.** { *; }
 -keep class com.google.android.play.core.install.** { *; }
+-keep class com.android.billingclient.** { *; }
+
+# Firebase AI Logic & Firebase App Check
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+
+# ML Kit Text Recognition (Play Services)
+-keep class com.google.mlkit.vision.text.** { *; }
 
 # Safe warnings suppression for optional/compile-only transitive annotations
 -dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement

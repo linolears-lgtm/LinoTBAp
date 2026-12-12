@@ -26,11 +26,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Speed
@@ -64,6 +68,8 @@ enum class StaffSection(
     val testTag: String
 ) {
     HOME("Beranda", "Beranda", Icons.Filled.Dashboard, "staff_rail_home"),
+    STORE_POS("Kasir Penjualan", "Kasir Toko", Icons.Filled.PointOfSale, "staff_rail_store_pos"),
+    STORE_STOCK("Cek Buku Stok", "Buku Stok", Icons.Filled.Inventory2, "staff_rail_store_stock"),
     ECERAN("Nota Eceran", "Eceran", Icons.Filled.ShoppingBag, "staff_rail_eceran"),
     NOTA_30("Nota 30", "Nota 30", Icons.Filled.Speed, "staff_rail_nota_30"),
     NOTA_300("Nota 300", "Nota 300", Icons.Filled.Scale, "staff_rail_nota_300"),
@@ -81,6 +87,12 @@ fun StaffNavigationRail(
     hasUpdateHighlight: Boolean,
     onRequestUpdateCheck: () -> Unit,
     onRequestAdminUnlock: () -> Unit,
+    allowEceran: Boolean = true,
+    isEmailLinkedStaff: Boolean = false,
+    unackedOrderCount: Int = 0,
+    onOpenOrders: () -> Unit = {},
+    onCallAdminIntercom: () -> Unit = {},
+    onUnlinkStaffAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val animatedWidth by animateDpAsState(
@@ -204,12 +216,14 @@ fun StaffNavigationRail(
                         )
                     }
 
-                    listOf(
-                        StaffSection.HOME,
-                        StaffSection.ECERAN,
-                        StaffSection.NOTA_30,
-                        StaffSection.NOTA_300
-                    ).forEach { section ->
+                    buildList {
+                        add(StaffSection.HOME)
+                        add(StaffSection.STORE_POS)
+                        add(StaffSection.STORE_STOCK)
+                        if (allowEceran) add(StaffSection.ECERAN)
+                        add(StaffSection.NOTA_30)
+                        add(StaffSection.NOTA_300)
+                    }.forEach { section ->
                         StaffRailItem(
                             section = section,
                             isSelected = currentSection == section,
@@ -259,6 +273,24 @@ fun StaffNavigationRail(
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     StaffRailUtilityAction(
+                        label = if (unackedOrderCount > 0) "Order ($unackedOrderCount)" else "Order Tim",
+                        shortLabel = if (unackedOrderCount > 0) "Order ($unackedOrderCount)" else "Order",
+                        icon = Icons.Filled.ReceiptLong,
+                        tint = if (unackedOrderCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        isExpanded = isExpanded,
+                        testTag = "staff_rail_orders_button",
+                        onClick = onOpenOrders
+                    )
+                    StaffRailUtilityAction(
+                        label = "Panggil Admin",
+                        shortLabel = "Intercom",
+                        icon = Icons.Filled.Campaign,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        isExpanded = isExpanded,
+                        testTag = "staff_rail_intercom_button",
+                        onClick = onCallAdminIntercom
+                    )
+                    StaffRailUtilityAction(
                         label = "Cek Update",
                         shortLabel = "Update",
                         icon = Icons.Filled.SystemUpdate,
@@ -272,13 +304,13 @@ fun StaffNavigationRail(
                         onClick = onRequestUpdateCheck
                     )
                     StaffRailUtilityAction(
-                        label = "Buka Admin (PIN)",
-                        shortLabel = "Admin",
-                        icon = Icons.Filled.LockOpen,
-                        tint = MaterialTheme.colorScheme.secondary,
+                        label = "Keluar Tim",
+                        shortLabel = "Keluar",
+                        icon = Icons.AutoMirrored.Filled.ExitToApp,
+                        tint = MaterialTheme.colorScheme.error,
                         isExpanded = isExpanded,
-                        testTag = "staff_rail_admin_unlock_button",
-                        onClick = onRequestAdminUnlock
+                        testTag = "staff_rail_unlink_button",
+                        onClick = onUnlinkStaffAccount
                     )
                 }
             }

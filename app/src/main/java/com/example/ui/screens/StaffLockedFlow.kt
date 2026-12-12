@@ -30,6 +30,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
@@ -37,8 +39,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Speed
@@ -64,6 +69,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,7 +93,9 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
+import com.example.data.model.DeliveryNote
 import com.example.data.model.StaffDraftKind
+import com.example.data.model.StoreSale
 import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.UiState
 import com.example.data.model.WeighingDraft
@@ -102,14 +110,26 @@ import com.example.ui.components.SIDEBAR_EXPANDED_WIDTH
 import com.example.ui.components.StaffNavigationRail
 import com.example.ui.components.StaffSection
 import com.example.ui.components.rememberPlayInAppUpdateController
+import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
+import com.example.ui.screens.store.PartialDeliveryDialog
+import com.example.ui.screens.store.StoreInvoiceDetailDialog
+import com.example.ui.screens.store.StoreInvoiceInspectTarget
+import com.example.ui.screens.store.StoreMonochromePreviewDialog
+import com.example.ui.screens.store.StorePosScreen
+import com.example.ui.screens.store.StoreStockHistoryScreen
+import com.example.ui.screens.store.StoreStockViewerScreen
 import com.example.ui.theme.LocalAdaptiveLayout
+import com.example.ui.theme.StoreBrightTheme
+import com.example.ui.theme.StoreSkyPrimary
+import com.example.ui.theme.StoreTealSecondary
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
 import com.example.util.ReceiptExporter
 import com.example.util.ThermalReceiptPrinter
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.NotaViewModel
+import com.example.viewmodel.StoreViewModel
 import java.util.Calendar
 
 private enum class StaffHistoryFilter(val label: String) {
@@ -119,21 +139,52 @@ private enum class StaffHistoryFilter(val label: String) {
     NOTA_300("Nota 300")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StaffLockedFlow(
     appViewModel: AppViewModel,
+    storeViewModel: StoreViewModel,
     nota30ViewModel: NotaViewModel,
     notaEceranViewModel: NotaViewModel,
-    nota300ViewModel: NotaViewModel
+    nota300ViewModel: NotaViewModel,
+    currentActorName: String = "Karyawan",
+    allowStaffEceran: Boolean = true,
+    isEmailLinkedStaff: Boolean = true,
+    unackedOrderCount: Int = 0,
+    onOpenStaffOrders: () -> Unit = {},
+    onCallAdminIntercom: () -> Unit = {},
+    onUnlinkStaffAccount: () -> Unit = {}
 ) {
     val playUpdateController = rememberPlayInAppUpdateController()
+    val effectiveBusinessName by appViewModel.effectiveBusinessName.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val draftsState by appViewModel.weighingDraftsState.collectAsStateWithLifecycle()
+    val financialAccounts by appViewModel.financialAccounts.collectAsStateWithLifecycle()
+    val storeProducts by storeViewModel.products.collectAsStateWithLifecycle()
+    val storeStockSummaries by storeViewModel.stockSummaries.collectAsStateWithLifecycle()
+    val storeSales by storeViewModel.sales.collectAsStateWithLifecycle()
+    val storePurchases by storeViewModel.purchases.collectAsStateWithLifecycle()
+    val storeDeliveryNotes by storeViewModel.deliveryNotes.collectAsStateWithLifecycle()
+    val storeStockAdjustments by storeViewModel.stockAdjustments.collectAsStateWithLifecycle()
+    val storeSharedContacts by storeViewModel.sharedContacts.collectAsStateWithLifecycle()
     val rootAdaptive = LocalAdaptiveLayout.current
 
     var activeSection by rememberSaveable { mutableStateOf(StaffSection.HOME) }
+    var staffStockHistoryProductId by rememberSaveable { mutableStateOf("") }
+    var staffReceiptPreviewSale by remember { mutableStateOf<StoreSale?>(null) }
+    var staffDeliveryDialogSale by remember { mutableStateOf<StoreSale?>(null) }
+    var staffDeliveryPreviewNote by remember { mutableStateOf<DeliveryNote?>(null) }
+    var staffInspectingInvoice by remember { mutableStateOf<StoreInvoiceInspectTarget?>(null) }
+
     var showPinUnlockDialog by remember { mutableStateOf(false) }
     var showUpdateCheckDialog by remember { mutableStateOf(false) }
+    var showUnlinkConfirmDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(allowStaffEceran, activeSection) {
+        if (!allowStaffEceran && activeSection == StaffSection.ECERAN) {
+            activeSection = StaffSection.HOME
+        }
+    }
 
     val showRail = rootAdaptive.isMediumOrLarger
     var isSidebarExpanded by rememberSaveable(rootAdaptive.isExpanded) {
@@ -159,8 +210,16 @@ fun StaffLockedFlow(
         }
     }
 
+    val todayStoreSalesCount = remember(storeSales, startOfTodayMillis, endOfTodayMillis) {
+        storeSales.count { it.saleDateMillis in startOfTodayMillis until endOfTodayMillis }
+    }
+
     BackHandler(enabled = activeSection != StaffSection.HOME) {
-        activeSection = StaffSection.HOME
+        if (activeSection == StaffSection.STORE_STOCK && staffStockHistoryProductId.isNotBlank()) {
+            staffStockHistoryProductId = ""
+        } else {
+            activeSection = StaffSection.HOME
+        }
     }
 
     val activeSidebarWidth = if (!showRail) {
@@ -213,10 +272,16 @@ fun StaffLockedFlow(
                 onSelectSection = { activeSection = it },
                 isExpanded = isSidebarExpanded,
                 onToggleExpanded = { isSidebarExpanded = !isSidebarExpanded },
-                businessTitle = businessProfile.businessName,
+                businessTitle = effectiveBusinessName,
                 hasUpdateHighlight = hasUpdateHighlight,
                 onRequestUpdateCheck = openUpdateCheck,
-                onRequestAdminUnlock = { showPinUnlockDialog = true }
+                onRequestAdminUnlock = { showPinUnlockDialog = true },
+                allowEceran = allowStaffEceran,
+                isEmailLinkedStaff = isEmailLinkedStaff,
+                unackedOrderCount = unackedOrderCount,
+                onOpenOrders = onOpenStaffOrders,
+                onCallAdminIntercom = onCallAdminIntercom,
+                onUnlinkStaffAccount = { showUnlinkConfirmDialog = true }
             )
         }
 
@@ -226,16 +291,206 @@ fun StaffLockedFlow(
                     StaffSection.HOME -> {
                         StaffBerandaScreen(
                             appViewModel = appViewModel,
+                            businessTitle = effectiveBusinessName,
                             todayDrafts = todayDrafts,
+                            storeSalesTodayCount = todayStoreSalesCount,
+                            storeProductCount = storeProducts.size,
                             playUpdateState = playUpdateController.state,
+                            allowEceran = allowStaffEceran,
+                            isEmailLinkedStaff = isEmailLinkedStaff,
+                            unackedOrderCount = unackedOrderCount,
                             onCompleteUpdate = { playUpdateController.completeFlexibleUpdate() },
+                            onOpenStorePos = { activeSection = StaffSection.STORE_POS },
+                            onOpenStoreStock = {
+                                staffStockHistoryProductId = ""
+                                activeSection = StaffSection.STORE_STOCK
+                            },
                             onOpenEceran = { activeSection = StaffSection.ECERAN },
                             onOpenNota30 = { activeSection = StaffSection.NOTA_30 },
                             onOpenNota300 = { activeSection = StaffSection.NOTA_300 },
                             onOpenTodayHistory = { activeSection = StaffSection.TODAY_HISTORY },
+                            onOpenStaffOrders = onOpenStaffOrders,
+                            onCallAdminIntercom = onCallAdminIntercom,
                             onRequestUpdateCheck = openUpdateCheck,
-                            onRequestAdminUnlock = { showPinUnlockDialog = true }
+                            onRequestAdminUnlock = { showPinUnlockDialog = true },
+                            onRequestUnlinkStaff = { showUnlinkConfirmDialog = true }
                         )
+                    }
+
+                    StaffSection.STORE_POS -> {
+                        StoreBrightTheme {
+                            Scaffold(
+                                contentWindowInsets = screenScaffoldInsets(),
+                                containerColor = MaterialTheme.colorScheme.background,
+                                topBar = {
+                                    TopAppBar(
+                                        title = {
+                                            Column {
+                                                Text(
+                                                    text = "Kasir Penjualan Toko",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Mode Karyawan • Antrean Review Admin",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.86f)
+                                                )
+                                            }
+                                        },
+                                        navigationIcon = {
+                                            IconButton(
+                                                onClick = { activeSection = StaffSection.HOME },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("staff_store_pos_back_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Kembali ke Beranda Karyawan",
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        },
+                                        colors = TopAppBarDefaults.topAppBarColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            titleContentColor = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    )
+                                }
+                            ) { innerPadding ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                ) {
+                                    StorePosScreen(
+                                        products = storeProducts,
+                                        stockSummaries = storeStockSummaries,
+                                        salesHistory = storeSales,
+                                        deliveryNotes = storeDeliveryNotes,
+                                        teamOrders = emptyList(),
+                                        contacts = storeSharedContacts,
+                                        financialAccounts = financialAccounts,
+                                        isStaffRole = true,
+                                        canAdminWrite = true,
+                                        currentActorName = currentActorName,
+                                        onRequireUpgrade = {},
+                                        onSaveCustomerContact = { contact, onDone ->
+                                            storeViewModel.saveStoreCustomerContact(contact) { res ->
+                                                res.onSuccess { onDone(it) }
+                                            }
+                                        },
+                                        onSubmitSale = { sale, onSaved ->
+                                            storeViewModel.saveSale(sale) { res ->
+                                                res.onSuccess { saved -> onSaved(saved) }
+                                            }
+                                        },
+                                        onOpenReceiptPreview = { staffReceiptPreviewSale = it },
+                                        onOpenDeliveryNoteDialog = { staffDeliveryDialogSale = it },
+                                        onForwardSaleToStaff = null,
+                                        onInspectSaleDetail = {
+                                            staffInspectingInvoice = StoreInvoiceInspectTarget.Sale(it)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    StaffSection.STORE_STOCK -> {
+                        val inspectedProduct = storeProducts.firstOrNull { it.id == staffStockHistoryProductId }
+                        StoreBrightTheme {
+                            Scaffold(
+                                contentWindowInsets = screenScaffoldInsets(),
+                                containerColor = MaterialTheme.colorScheme.background,
+                                topBar = {
+                                    TopAppBar(
+                                        title = {
+                                            Column {
+                                                Text(
+                                                    text = if (inspectedProduct != null) {
+                                                        "Riwayat Stok: ${inspectedProduct.name}"
+                                                    } else {
+                                                        "Cek Buku Stok Toko"
+                                                    },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Tampilan Karyawan (Tanpa Harga Modal)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.86f)
+                                                )
+                                            }
+                                        },
+                                        navigationIcon = {
+                                            IconButton(
+                                                onClick = {
+                                                    if (inspectedProduct != null) {
+                                                        staffStockHistoryProductId = ""
+                                                    } else {
+                                                        activeSection = StaffSection.HOME
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("staff_store_stock_back_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Kembali",
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        },
+                                        colors = TopAppBarDefaults.topAppBarColors(
+                                            containerColor = StoreTealSecondary,
+                                            titleContentColor = Color.White
+                                        )
+                                    )
+                                }
+                            ) { innerPadding ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                ) {
+                                    if (inspectedProduct != null) {
+                                        StoreStockHistoryScreen(
+                                            product = inspectedProduct,
+                                            summary = storeStockSummaries[inspectedProduct.id],
+                                            sales = storeSales,
+                                            purchases = storePurchases,
+                                            adjustments = storeStockAdjustments,
+                                            isStaffRole = true,
+                                            onRequestEditOpeningStock = {},
+                                            onInspectInvoice = { staffInspectingInvoice = it }
+                                        )
+                                    } else {
+                                        StoreStockViewerScreen(
+                                            products = storeProducts,
+                                            stockSummaries = storeStockSummaries,
+                                            isStaffRole = true,
+                                            canAdminWrite = false,
+                                            onRequireUpgrade = {},
+                                            onOpenProductHistory = { product ->
+                                                staffStockHistoryProductId = product.id
+                                            },
+                                            onRequestEditOpeningStock = {},
+                                            onSaveProduct = {},
+                                            onDeleteProduct = {},
+                                            onRecordStockLoss = { _, _, _ -> },
+                                            onRecordManufacture = { _, _, _, _, _ -> }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     StaffSection.ECERAN -> {
@@ -290,6 +545,95 @@ fun StaffLockedFlow(
         }
     }
 
+    staffInspectingInvoice?.let { target ->
+        StoreBrightTheme {
+            StoreInvoiceDetailDialog(
+                target = target,
+                isStaffRole = true,
+                canAdminWrite = false,
+                deliveryNotes = storeDeliveryNotes,
+                teamOrders = emptyList(),
+                onDismiss = { staffInspectingInvoice = null },
+                onPrintSaleReceipt = { staffReceiptPreviewSale = it },
+                onOpenDeliveryNote = { staffDeliveryDialogSale = it },
+                onForwardSaleToStaff = null,
+                onDeleteSale = {},
+                onDeletePurchase = {},
+                onDeleteAdjustment = {},
+                onUpdateSalePhoto = { saleId, fileName ->
+                    storeViewModel.updateSaleDocumentationPhoto(saleId, fileName)
+                },
+                onReprintDeliveryNote = { dn -> staffDeliveryPreviewNote = dn },
+                onDownloadDoPhoto = { fileName, driveId ->
+                    appViewModel.downloadDoPhotoFromDrive(fileName, driveId)
+                },
+                onRequireUpgrade = {}
+            )
+        }
+    }
+
+    staffReceiptPreviewSale?.let { sale ->
+        StoreBrightTheme {
+            StoreMonochromePreviewDialog(
+                title = "Nota Penjualan Toko",
+                profile = businessProfile,
+                sale = sale,
+                recipientPhone = sale.customerPhone,
+                onDismiss = { staffReceiptPreviewSale = null }
+            )
+        }
+    }
+
+    staffDeliveryDialogSale?.let { sale ->
+        val matchedContact = storeSharedContacts.firstOrNull {
+            it.name.trim().equals(sale.customerName.trim(), ignoreCase = true)
+        }
+        StoreBrightTheme {
+            PartialDeliveryDialog(
+                sale = sale,
+                customerContact = matchedContact,
+                createdByName = currentActorName,
+                existingDeliveryNotes = storeDeliveryNotes,
+                forwardedOrders = emptyList(),
+                onReprintExistingDeliveryNote = { existingNote ->
+                    staffDeliveryDialogSale = null
+                    staffDeliveryPreviewNote = existingNote
+                },
+                onDownloadDoPhoto = { fileName, driveId ->
+                    appViewModel.downloadDoPhotoFromDrive(fileName, driveId)
+                },
+                onDismiss = { staffDeliveryDialogSale = null },
+                onSaveExtraAddress = { contact, extra ->
+                    storeViewModel.appendExtraAddressToContact(contact, extra)
+                },
+                onConfirmDeliveryNote = { note ->
+                    storeViewModel.saveDeliveryNote(note) { res ->
+                        res.onSuccess { savedNote ->
+                            staffDeliveryDialogSale = null
+                            staffDeliveryPreviewNote = savedNote
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    staffDeliveryPreviewNote?.let { dn ->
+        val liveNote = storeDeliveryNotes.firstOrNull { it.id == dn.id && dn.id.isNotBlank() } ?: dn
+        StoreBrightTheme {
+            StoreMonochromePreviewDialog(
+                title = if (liveNote.deferredDeliveryOrder) "Nota Antaran D/O (Tanpa Harga)" else "Surat Jalan (Tanpa Harga)",
+                profile = businessProfile,
+                deliveryNote = liveNote,
+                recipientPhone = liveNote.recipientPhone,
+                onRecordDeliveryNotePrinted = { noteId ->
+                    storeViewModel.recordDeliveryNotePrinted(noteId)
+                },
+                onDismiss = { staffDeliveryPreviewNote = null }
+            )
+        }
+    }
+
     if (showPinUnlockDialog) {
         AdminPinUnlockDialog(
             onDismiss = { showPinUnlockDialog = false },
@@ -317,24 +661,63 @@ fun StaffLockedFlow(
             }
         )
     }
+
+    if (showUnlinkConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnlinkConfirmDialog = false },
+            title = { Text("Keluar dari Gudang Admin?") },
+            text = {
+                Text("Perangkat ini akan dilepas dari ruang kerja Admin \"$effectiveBusinessName\" dan kembali ke akun Google Anda sendiri.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnlinkConfirmDialog = false
+                        onUnlinkStaffAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Keluar Tim")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnlinkConfirmDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun StaffBerandaScreen(
     appViewModel: AppViewModel,
+    businessTitle: String,
     todayDrafts: List<SyncedWeighingDraft>,
+    storeSalesTodayCount: Int,
+    storeProductCount: Int,
     playUpdateState: PlayUpdateUiState,
+    allowEceran: Boolean,
+    isEmailLinkedStaff: Boolean,
+    unackedOrderCount: Int,
     onCompleteUpdate: () -> Unit,
+    onOpenStorePos: () -> Unit,
+    onOpenStoreStock: () -> Unit,
     onOpenEceran: () -> Unit,
     onOpenNota30: () -> Unit,
     onOpenNota300: () -> Unit,
     onOpenTodayHistory: () -> Unit,
+    onOpenStaffOrders: () -> Unit,
+    onCallAdminIntercom: () -> Unit,
     onRequestUpdateCheck: () -> Unit,
-    onRequestAdminUnlock: () -> Unit
+    onRequestAdminUnlock: () -> Unit,
+    onRequestUnlinkStaff: () -> Unit
 ) {
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
     val pendingSyncCount by appViewModel.pendingSyncCount.collectAsStateWithLifecycle()
-    val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val adaptive = LocalAdaptiveLayout.current
 
     val eceranTodayCount = remember(todayDrafts) {
@@ -376,7 +759,7 @@ private fun StaffBerandaScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = businessProfile.businessName.ifBlank {
+                                text = businessTitle.ifBlank {
                                     stringResource(id = R.string.default_business_name)
                                 },
                                 style = MaterialTheme.typography.headlineSmall,
@@ -386,7 +769,7 @@ private fun StaffBerandaScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Beranda Karyawan • Input Eceran, Nota 30 & Nota 300",
+                                text = "Beranda Karyawan • Toko & Timbang Hasil Bumi",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary,
                                 maxLines = 1,
@@ -395,33 +778,64 @@ private fun StaffBerandaScreen(
                         }
 
                         if (!adaptive.isNavigationRailVisible) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (unackedOrderCount > 0) {
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onOpenStaffOrders)
+                                        .testTag("staff_home_orders_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ReceiptLong,
+                                            contentDescription = "Daftar Order Admin",
+                                            tint = if (unackedOrderCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = if (unackedOrderCount > 0) "Order ($unackedOrderCount)" else "Order",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (unackedOrderCount > 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
                                 IconButton(
-                                    onClick = onRequestUpdateCheck,
+                                    onClick = onCallAdminIntercom,
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .testTag("staff_home_update_button")
+                                        .testTag("staff_home_intercom_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.SystemUpdate,
-                                        contentDescription = "Cek Pembaruan Play Store",
-                                        tint = if (hasUpdateHighlight) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
+                                        imageVector = Icons.Filled.Campaign,
+                                        contentDescription = "Panggil Intercom Admin",
+                                        tint = MaterialTheme.colorScheme.tertiary
                                     )
                                 }
                                 IconButton(
-                                    onClick = onRequestAdminUnlock,
+                                    onClick = onRequestUnlinkStaff,
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .testTag("staff_home_unlock_button")
+                                        .testTag("staff_home_unlink_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.LockOpen,
-                                        contentDescription = "Buka Akses Admin (PIN)",
-                                        tint = MaterialTheme.colorScheme.secondary
+                                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                                        contentDescription = "Keluar dari Gudang Admin",
+                                        tint = MaterialTheme.colorScheme.error
                                     )
                                 }
                             }
@@ -450,34 +864,73 @@ private fun StaffBerandaScreen(
                     }
                 }
 
-                // Section Title: 3 Main Staff Operational Cards
+                // Section Title: Unified 5-Button Staff Interface (POS Toko on top + Hasil Bumi below)
                 item(key = "staff_menu_section_label") {
                     Text(
-                        text = "MENU INPUT KARYAWAN",
+                        text = "MENU KARYAWAN (TOKO & TIMBANG)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
-                // 3 Hero Cards: 3-column grid on tablet/medium+, clean stacked cards on phone
+                // Top 2 Buttons ABOVE Nota Eceran: Bright POS Palette Boxes for high contrast on dark background
+                item(key = "staff_pos_pair_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        StaffBrightPosActionCard(
+                            title = "Kasir Penjualan",
+                            subtitle = "Buat nota jual & struk toko",
+                            badge = "TOKO POS",
+                            countText = "$storeSalesTodayCount hari ini",
+                            icon = Icons.Filled.PointOfSale,
+                            boxBg = Color(0xFFF0F9FF),
+                            accentColor = StoreSkyPrimary,
+                            titleColor = Color(0xFF0C4A6E),
+                            subtitleColor = Color(0xFF334155),
+                            testTag = "staff_home_card_store_pos",
+                            onClick = onOpenStorePos,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StaffBrightPosActionCard(
+                            title = "Cek Buku Stok",
+                            subtitle = "Lihat sisa stok & harga jual",
+                            badge = "STOK TOKO",
+                            countText = "$storeProductCount barang",
+                            icon = Icons.Filled.Inventory2,
+                            boxBg = Color(0xFFF0FDFA),
+                            accentColor = StoreTealSecondary,
+                            titleColor = Color(0xFF115E59),
+                            subtitleColor = Color(0xFF334155),
+                            testTag = "staff_home_card_store_stock",
+                            onClick = onOpenStoreStock,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // Bottom 3 Hasil Bumi Cards: Nota Eceran, Nota 30, Nota 300
                 if (adaptive.useTwoColumnCards || adaptive.useThreeColumnCards) {
                     item(key = "staff_hero_cards_row") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            StaffHeroActionCard(
-                                title = "Nota Eceran",
-                                subtitle = "Timbang tunggal, kemasan, harga, bayar, print & WA",
-                                badge = "ECERAN",
-                                countText = "$eceranTodayCount hari ini",
-                                icon = Icons.Filled.ShoppingBag,
-                                accentColor = MaterialTheme.colorScheme.tertiary,
-                                testTag = "staff_home_card_eceran",
-                                onClick = onOpenEceran,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (allowEceran) {
+                                StaffHeroActionCard(
+                                    title = "Nota Eceran",
+                                    subtitle = "Timbang tunggal, kemasan, harga, bayar, print & WA",
+                                    badge = "ECERAN",
+                                    countText = "$eceranTodayCount hari ini",
+                                    icon = Icons.Filled.ShoppingBag,
+                                    accentColor = MaterialTheme.colorScheme.tertiary,
+                                    testTag = "staff_home_card_eceran",
+                                    onClick = onOpenEceran,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                             StaffHeroActionCard(
                                 title = "Nota 30",
                                 subtitle = "Draf timbangan 30 kotak ringkas + input suara",
@@ -503,17 +956,19 @@ private fun StaffBerandaScreen(
                         }
                     }
                 } else {
-                    item(key = "staff_hero_card_eceran") {
-                        StaffHeroActionCard(
-                            title = "Nota Eceran",
-                            subtitle = "Timbang tunggal, kemasan, harga, bayar, cetak struk & kirim WA",
-                            badge = "ECERAN",
-                            countText = "$eceranTodayCount hari ini",
-                            icon = Icons.Filled.ShoppingBag,
-                            accentColor = MaterialTheme.colorScheme.tertiary,
-                            testTag = "staff_home_card_eceran",
-                            onClick = onOpenEceran
-                        )
+                    if (allowEceran) {
+                        item(key = "staff_hero_card_eceran") {
+                            StaffHeroActionCard(
+                                title = "Nota Eceran",
+                                subtitle = "Timbang tunggal, kemasan, harga, bayar, cetak struk & kirim WA",
+                                badge = "ECERAN",
+                                countText = "$eceranTodayCount hari ini",
+                                icon = Icons.Filled.ShoppingBag,
+                                accentColor = MaterialTheme.colorScheme.tertiary,
+                                testTag = "staff_home_card_eceran",
+                                onClick = onOpenEceran
+                            )
+                        }
                     }
                     item(key = "staff_hero_card_nota30") {
                         StaffHeroActionCard(
@@ -624,12 +1079,14 @@ private fun StaffBerandaScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                StaffTodayMetricPill(
-                                    label = "Eceran",
-                                    count = eceranTodayCount,
-                                    accent = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                if (allowEceran) {
+                                    StaffTodayMetricPill(
+                                        label = "Eceran",
+                                        count = eceranTodayCount,
+                                        accent = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                                 StaffTodayMetricPill(
                                     label = "Nota 30",
                                     count = nota30TodayCount,
@@ -809,6 +1266,113 @@ private fun StaffHeroActionCard(
                     contentDescription = "Buka $title",
                     tint = accentColor,
                     modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffBrightPosActionCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    countText: String,
+    icon: ImageVector,
+    boxBg: Color,
+    accentColor: Color,
+    titleColor: Color,
+    subtitleColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = boxBg,
+        shadowElevation = 3.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .border(1.5.dp, accentColor, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentColor.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accentColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Buka $title",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

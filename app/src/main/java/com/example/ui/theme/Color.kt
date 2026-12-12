@@ -37,3 +37,38 @@ val CoralErrorContainer = Color(0xFF4C1616)
 val CoralOnErrorContainer = Color(0xFFFECACA)
 
 val WhatsAppGreen = Color(0xFF25D366)
+
+// Bright Sky-Blue & Fresh Teal Daylight Palette (Mode Toko)
+val StoreBg = Color(0xFFF2F8FC)
+val StoreSurface = Color(0xFFFFFFFF)
+val StoreSurfaceContainerLowest = Color(0xFFFFFFFF)
+val StoreSurfaceContainerLow = Color(0xFFF7FBFE)
+val StoreSurfaceContainer = Color(0xFFEDF5FB)
+val StoreSurfaceContainerHigh = Color(0xFFE1EFF8)
+val StoreSurfaceContainerHighest = Color(0xFFD4E7F5)
+
+val StoreSkyPrimary = Color(0xFF0284C7)
+val StoreOnSkyPrimary = Color(0xFFFFFFFF)
+val StoreSkyContainer = Color(0xFFD8F0FE)
+val StoreOnSkyContainer = Color(0xFF073B5B)
+
+val StoreTealSecondary = Color(0xFF0D9488)
+val StoreOnTealSecondary = Color(0xFFFFFFFF)
+val StoreTealContainer = Color(0xFFCCFBF1)
+val StoreOnTealContainer = Color(0xFF09423D)
+
+val StoreCyanTertiary = Color(0xFF0891B2)
+val StoreOnCyanTertiary = Color(0xFFFFFFFF)
+val StoreCyanContainer = Color(0xFFCFFAFE)
+val StoreOnCyanContainer = Color(0xFF083D4D)
+
+val StoreSlateInk = Color(0xFF0F172A)
+val StoreMutedSlate = Color(0xFF475569)
+val StoreOutline = Color(0xFF94B4C9)
+val StoreOutlineVariant = Color(0xFFCBDCE8)
+
+val StoreCoralError = Color(0xFFDC2626)
+val StoreOnCoralError = Color(0xFFFFFFFF)
+val StoreCoralErrorContainer = Color(0xFFFEE2E2)
+val StoreOnCoralErrorContainer = Color(0xFF7F1D1D)
+

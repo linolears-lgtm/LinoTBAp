@@ -72,7 +72,8 @@ import com.example.viewmodel.AppViewModel
 @Composable
 fun CommodityManagerScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    embedded: Boolean = false
 ) {
     val adaptive = LocalAdaptiveLayout.current
     val commodities by appViewModel.commodityConfigs.collectAsStateWithLifecycle()
@@ -90,43 +91,45 @@ fun CommodityManagerScreen(
     }
 
     Scaffold(
-        contentWindowInsets = screenScaffoldInsets(),
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Kelola Jenis Barang",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "${commodities.size} komoditas aktif",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    if (!adaptive.isNavigationRailVisible) {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("commodity_manager_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Kembali"
+            if (!embedded) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Kelola Jenis Barang",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "${commodities.size} komoditas aktif",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    },
+                    navigationIcon = {
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("commodity_manager_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+            }
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(

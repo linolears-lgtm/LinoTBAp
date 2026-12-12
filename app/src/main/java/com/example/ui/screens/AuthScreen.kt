@@ -3,7 +3,10 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,19 +53,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +81,9 @@ import com.example.auth.SigningDiagnostics
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.ui.theme.FieldBg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AuthScreen(
@@ -90,7 +99,27 @@ fun AuthScreen(
     var cancelHint by remember { mutableStateOf<String?>(null) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
 
+    val heroBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = context) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val options = BitmapFactory.Options().apply {
+                    inScaled = false
+                    inSampleSize = 2
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeResource(
+                    context.resources,
+                    R.drawable.img_auth_hero_1796679538056,
+                    options
+                )?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        // Yield until the first frame is committed so Credential Manager IPC never stalls SurfaceSyncGroup.
+        withFrameNanos { }
+        delay(200L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -115,13 +144,29 @@ fun AuthScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(340.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF15241D),
+                            FieldBg
+                        )
+                    )
+                )
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_auth_hero_1796679538056),
-                contentDescription = "Gudang komoditas rempah dan timbangan digital",
-                contentScale = ContentScale.Crop,
+            AnimatedVisibility(
+                visible = heroBitmap != null,
+                enter = fadeIn(),
                 modifier = Modifier.fillMaxSize()
-            )
+            ) {
+                heroBitmap?.let { bitmap ->
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = "Gudang komoditas rempah dan timbangan digital",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()

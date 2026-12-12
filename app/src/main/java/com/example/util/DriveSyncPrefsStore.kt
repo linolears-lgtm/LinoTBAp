@@ -7,6 +7,7 @@ data class DriveSyncConfig(
     val isConnected: Boolean = false,
     val autoSyncEnabled: Boolean = false,
     val folderId: String = "",
+    val photosFolderId: String = "",
     val spreadsheetId: String = "",
     val spreadsheetUrl: String = "",
     val backupFileId: String = "",
@@ -24,6 +25,7 @@ class DriveSyncPrefsStore(context: Context) {
             isConnected = prefs.getBoolean("${p}connected", false),
             autoSyncEnabled = prefs.getBoolean("${p}auto_sync", false),
             folderId = prefs.getString("${p}folder_id", "").orEmpty(),
+            photosFolderId = prefs.getString("${p}photos_folder_id", "").orEmpty(),
             spreadsheetId = prefs.getString("${p}sheet_id", "").orEmpty(),
             spreadsheetUrl = prefs.getString("${p}sheet_url", "").orEmpty(),
             backupFileId = prefs.getString("${p}backup_file_id", "").orEmpty(),
@@ -38,6 +40,7 @@ class DriveSyncPrefsStore(context: Context) {
             .putBoolean("${p}connected", config.isConnected)
             .putBoolean("${p}auto_sync", config.autoSyncEnabled)
             .putString("${p}folder_id", config.folderId)
+            .putString("${p}photos_folder_id", config.photosFolderId)
             .putString("${p}sheet_id", config.spreadsheetId)
             .putString("${p}sheet_url", config.spreadsheetUrl)
             .putString("${p}backup_file_id", config.backupFileId)

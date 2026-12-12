@@ -1,53 +1,131 @@
 package com.example.util
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.example.domain.ThousandRoundingMode
 
+enum class DefaultStartupView(
+    val key: String,
+    val title: String,
+    val subtitle: String
+) {
+    HASIL_BUMI(
+        key = "hasil_bumi",
+        title = "Mode Timbang Hasil Bumi",
+        subtitle = "Langsung buka Beranda Timbangan, Nota 30/300 & Buku Besar"
+    ),
+    TOKO(
+        key = "toko",
+        title = "Mode Jualan Toko (POS)",
+        subtitle = "Langsung buka Beranda Kasir Toko, Beli Stok & Buku Stok"
+    ),
+    DUAL_VIEW_TABLET(
+        key = "dual_view_tablet",
+        title = "Dual-View (Khusus Tablet)",
+        subtitle = "Layar ganda Hasil Bumi + Toko di Tablet; otomatis Hasil Bumi di HP"
+    );
+
+    companion object {
+        fun fromKey(raw: String?): DefaultStartupView {
+            return entries.firstOrNull { it.key == raw } ?: DUAL_VIEW_TABLET
+        }
+    }
+}
+
 /**
- * Device-local user preferences such as preferred thousand rounding mode and dismissed update banner.
+ * Stores lightweight local device preferences (Default View on launch, preferred rounding mode,
+ * and per-UID Admin PIN gate state).
  */
 class AppPreferencesStore(context: Context) {
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /**
-     * Returns previously selected thousand rounding mode ([ThousandRoundingMode.DOWN] or
-     * [ThousandRoundingMode.UP]), or null if the user has not chosen a preference yet.
-     */
-    fun getPreferredRoundingMode(): ThousandRoundingMode? {
-        val raw = prefs.getString(KEY_PREFERRED_ROUNDING_MODE, null) ?: return null
-        return when (raw) {
-            ThousandRoundingMode.DOWN.name -> ThousandRoundingMode.DOWN
-            ThousandRoundingMode.UP.name -> ThousandRoundingMode.UP
-            else -> null
-        }
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getDefaultStartupView(): DefaultStartupView {
+        return DefaultStartupView.fromKey(prefs.getString(KEY_DEFAULT_STARTUP_VIEW, null))
     }
 
-    /**
-     * Persists [ThousandRoundingMode.DOWN] or [ThousandRoundingMode.UP] as the default for future notes.
-     */
+    fun setDefaultStartupView(view: DefaultStartupView) {
+        prefs.edit().putString(KEY_DEFAULT_STARTUP_VIEW, view.key).apply()
+    }
+
+    fun getPreferredRoundingMode(): ThousandRoundingMode {
+        val raw = prefs.getString(KEY_PREFERRED_ROUNDING_MODE, null)
+        return ThousandRoundingMode.entries.firstOrNull { it.name == raw } ?: ThousandRoundingMode.DOWN
+    }
+
     fun savePreferredRoundingMode(mode: ThousandRoundingMode) {
-        if (mode == ThousandRoundingMode.DOWN || mode == ThousandRoundingMode.UP) {
-            prefs.edit()
-                .putString(KEY_PREFERRED_ROUNDING_MODE, mode.name)
-                .apply()
-        }
+        prefs.edit().putString(KEY_PREFERRED_ROUNDING_MODE, mode.name).apply()
     }
 
-    fun getDismissedUpdateVersionCode(): Int {
-        return prefs.getInt(KEY_DISMISSED_UPDATE_VERSION_CODE, 0)
+    fun isAdminSessionVerified(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return prefs.getString(KEY_VERIFIED_ADMIN_UID, null) == uid
     }
 
-    fun setDismissedUpdateVersionCode(versionCode: Int) {
+    fun markAdminSessionVerified(uid: String) {
+        if (uid.isBlank()) return
+        prefs.edit().putString(KEY_VERIFIED_ADMIN_UID, uid).apply()
+    }
+
+    fun clearAdminSessionVerification() {
+        prefs.edit().remove(KEY_VERIFIED_ADMIN_UID).apply()
+    }
+
+    private fun normalizeKeyPart(raw: String): String =
+        raw.trim().lowercase(java.util.Locale("id", "ID"))
+            .replace(Regex("\\s+"), " ")
+
+    fun saveLastCashCommodityPrice(
+        commodityName: String,
+        pricePerKg: Double,
+        timestampMillis: Long = System.currentTimeMillis()
+    ) {
+        val norm = normalizeKeyPart(commodityName)
+        if (norm.isEmpty() || pricePerKg <= 0.5) return
         prefs.edit()
-            .putInt(KEY_DISMISSED_UPDATE_VERSION_CODE, versionCode)
+            .putString("${KEY_LAST_CASH_PRICE_PREFIX}$norm", pricePerKg.toString())
+            .putLong("${KEY_LAST_CASH_PRICE_TIME_PREFIX}$norm", timestampMillis)
+            .apply()
+    }
+
+    fun getLastCashCommodityPrice(commodityName: String): Pair<Double, Long>? {
+        val norm = normalizeKeyPart(commodityName)
+        if (norm.isEmpty()) return null
+        val price = prefs.getString("${KEY_LAST_CASH_PRICE_PREFIX}$norm", null)
+            ?.toDoubleOrNull()
+            ?.takeIf { it > 0.5 } ?: return null
+        val ts = prefs.getLong("${KEY_LAST_CASH_PRICE_TIME_PREFIX}$norm", 0L)
+        return price to ts
+    }
+
+    fun getAcknowledgedCashPriceForCustomer(sellerName: String, commodityName: String): Double? {
+        val normSeller = normalizeKeyPart(sellerName)
+        val normCommodity = normalizeKeyPart(commodityName)
+        if (normSeller.isEmpty() || normCommodity.isEmpty()) return null
+        return prefs.getString("${KEY_ACK_PRICE_PREFIX}${normSeller}||${normCommodity}", null)
+            ?.toDoubleOrNull()
+            ?.takeIf { it > 0.5 }
+    }
+
+    fun markCashPriceAcknowledgedForCustomer(
+        sellerName: String,
+        commodityName: String,
+        cashPricePerKg: Double
+    ) {
+        val normSeller = normalizeKeyPart(sellerName)
+        val normCommodity = normalizeKeyPart(commodityName)
+        if (normSeller.isEmpty() || normCommodity.isEmpty() || cashPricePerKg <= 0.5) return
+        prefs.edit()
+            .putString("${KEY_ACK_PRICE_PREFIX}${normSeller}||${normCommodity}", cashPricePerKg.toString())
             .apply()
     }
 
     companion object {
-        private const val PREFS_NAME = "nota_timbang_app_prefs"
+        private const val PREFS_NAME = "bukubesar_general_prefs"
+        private const val KEY_DEFAULT_STARTUP_VIEW = "default_startup_view"
         private const val KEY_PREFERRED_ROUNDING_MODE = "preferred_rounding_mode"
-        private const val KEY_DISMISSED_UPDATE_VERSION_CODE = "dismissed_update_version_code"
+        private const val KEY_VERIFIED_ADMIN_UID = "verified_admin_session_uid"
+        private const val KEY_LAST_CASH_PRICE_PREFIX = "last_cash_price_"
+        private const val KEY_LAST_CASH_PRICE_TIME_PREFIX = "last_cash_price_ts_"
+        private const val KEY_ACK_PRICE_PREFIX = "ack_cash_price_"
     }
 }

@@ -26,7 +26,8 @@ enum class CatalogType {
     SELLER,
     BUYER,
     COMMODITY,
-    EXPENSE_CATEGORY;
+    EXPENSE_CATEGORY,
+    STORE_UNIT;
 
     companion object {
         fun fromRaw(raw: String?): CatalogType =
@@ -47,6 +48,14 @@ data class BusinessProfile(
     val initialBankBalance: Double = 0.0,
     val adminPinHash: String = "",
     val adminPinSalt: String = "",
+    val weighingOnlyMode: Boolean = false,
+    val defaultStaffAllowEceran: Boolean = true,
+    val deviceId: String = "",
+    val subscriptionStatus: String = "trial",
+    val trialEndsAt: Timestamp? = null,
+    val subscriptionExpiryDate: Timestamp? = null,
+    val activeProductId: String = "",
+    val purchaseTokenHash: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -91,12 +100,22 @@ data class WeighingTransaction(
     val bankPaid: Double = 0.0,
     val unpaidAmount: Double = 0.0,
     val settledAmount: Double = 0.0,
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocation> = emptyList(),
+    val noteOffsets: List<NoteOffsetRecord> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
+    val totalOffsetAmount: Double
+        get() = noteOffsets.sumOf { it.amount.coerceAtLeast(0.0) }
     val totalNonCashObligation: Double
-        get() = unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0)
+        get() = (unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0) - totalOffsetAmount)
+            .coerceAtLeast(0.0)
 }
 
 data class SyncedTransaction(
@@ -133,14 +152,25 @@ data class SalesTransaction(
     val deductionType: String = DeductionType.PERCENT.name,
     val deductionValue: Double = 0.0,
     val deductionKg: Double = 0.0,
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocation> = emptyList(),
+    val noteOffsets: List<NoteOffsetRecord> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val hasWeighingDetails: Boolean
         get() = weights.isNotEmpty()
 
+    val totalOffsetAmount: Double
+        get() = noteOffsets.sumOf { it.amount.coerceAtLeast(0.0) }
+
     val totalNonCashObligation: Double
-        get() = unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0)
+        get() = (unpaidAmount.coerceAtLeast(0.0) + settledAmount.coerceAtLeast(0.0) - totalOffsetAmount)
+            .coerceAtLeast(0.0)
 
     fun resolvedDeductionType(): DeductionType = DeductionType.fromRaw(deductionType)
 }
@@ -265,6 +295,56 @@ enum class PaymentMethod(val label: String) {
 
 @Keep
 @IgnoreExtraProperties
+data class PaymentAllocation(
+    val accountId: String = "",
+    val accountName: String = "",
+    val accountType: String = FinancialAccountType.CASH.name,
+    val amount: Double = 0.0,
+    val bankTransferDetail: String = ""
+) {
+    fun resolvedAccountType(): FinancialAccountType = FinancialAccountType.fromRaw(accountType)
+    val isBank: Boolean
+        get() = resolvedAccountType() == FinancialAccountType.BANK
+
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "accountId" to accountId.trim().take(128),
+        "accountName" to accountName.trim().take(80),
+        "accountType" to resolvedAccountType().name,
+        "amount" to amount.coerceAtLeast(0.0),
+        "bankTransferDetail" to bankTransferDetail.trim().take(260)
+    )
+}
+
+/**
+ * Bidirectional non-cash cross-note offset ("Potong Nota") record stored on both participating notes
+ * so printed receipts and ledgers show exact counterpart references without mutating Cash/Bank.
+ */
+@Keep
+@IgnoreExtraProperties
+data class NoteOffsetRecord(
+    val offsetId: String = "",
+    val dateMillis: Long = 0L,
+    val amount: Double = 0.0,
+    val counterpartModule: String = "",
+    val counterpartType: String = "",
+    val counterpartNoteId: String = "",
+    val counterpartLabel: String = "",
+    val note: String = ""
+) {
+    fun toFirestoreMap(): Map<String, Any> = mapOf(
+        "offsetId" to offsetId.trim().take(64),
+        "dateMillis" to dateMillis.coerceAtLeast(0L),
+        "amount" to amount.coerceAtLeast(0.0),
+        "counterpartModule" to counterpartModule.trim().take(32),
+        "counterpartType" to counterpartType.trim().take(32),
+        "counterpartNoteId" to counterpartNoteId.trim().take(128),
+        "counterpartLabel" to counterpartLabel.trim().take(140),
+        "note" to note.trim().take(160)
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
 data class CustomerContact(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -274,10 +354,34 @@ data class CustomerContact(
     val phone: String = "",
     val initialReceivable: Double = 0.0,
     val initialPayable: Double = 0.0,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountHolder: String = "",
+    val extraAddresses: List<String> = emptyList(),
+    val voiceAlias: String = "",
+    val voiceSignature: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedContactType(): ContactType = ContactType.fromRaw(contactType)
+
+    fun hasBankInfo(): Boolean =
+        bankName.isNotBlank() || bankAccountNumber.isNotBlank() || bankAccountHolder.isNotBlank()
+
+    fun parsedExtraAddresses(): List<CustomerExtraAddress> =
+        extraAddresses.mapNotNull { CustomerExtraAddress.decode(it) }
+
+    fun formattedBankIdentity(): String = buildString {
+        if (bankName.isNotBlank()) append(bankName.trim())
+        if (bankAccountNumber.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append("NoRek ${bankAccountNumber.trim()}")
+        }
+        val holder = bankAccountHolder.trim().ifBlank { name.trim() }
+        if (holder.isNotBlank() && isNotEmpty()) {
+            append(" Atas Nama $holder")
+        }
+    }
 }
 
 @Keep
@@ -293,6 +397,11 @@ data class DebtLedgerEntry(
     val entryDateMillis: Long = System.currentTimeMillis(),
     val note: String = "",
     val noteAllocations: List<String> = emptyList(),
+    val accountId: String = "",
+    val accountName: String = "",
+    val bankTransferDetail: String = "",
+    val sourceModule: String = "HASIL_BUMI",
+    val relatedOrderId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -301,6 +410,8 @@ data class DebtLedgerEntry(
     fun resolvedPaymentMethod(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
     fun parsedNoteAllocations(): List<NoteAllocationRecord> =
         noteAllocations.mapNotNull { NoteAllocationRecord.decode(it) }
+    val isStoreModule: Boolean
+        get() = sourceModule.equals("TOKO_BARANG", ignoreCase = true)
 }
 
 /**
@@ -546,6 +657,7 @@ data class DeviceAccess(
     val deviceId: String = "",
     val deviceName: String = "",
     val role: String = DeviceRole.ADMIN.name,
+    val allowEceran: Boolean = true,
     val lastActiveMillis: Long = System.currentTimeMillis(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -563,15 +675,97 @@ data class ExpenseEntry(
     val amount: Double = 0.0,
     val paymentMethod: String = PaymentMethod.CASH.name,
     val note: String = "",
+    val accountId: String = "",
+    val accountName: String = "",
+    val nonCashAdjustment: Boolean = false,
+    val sourceModule: String = "HASIL_BUMI",
+    val linkedAdjustmentId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedPaymentMethod(): PaymentMethod = PaymentMethod.fromRaw(paymentMethod)
+
+    /** True for non-cash inventory loss expenses so Laba Rugi deducts loss without reducing Cash/Bank. */
+    val isNonCashExpense: Boolean
+        get() = nonCashAdjustment || paymentMethod.equals("INVENTORY_LOSS", ignoreCase = true)
 }
 
 data class SyncedExpenseEntry(
     val expense: ExpenseEntry,
     val pendingSync: Boolean
+)
+
+enum class FinancialAccountType(val label: String, val shortLabel: String) {
+    CASH("Kas Tunai", "Tunai"),
+    BANK("Kas Bank", "Bank"),
+    STAFF_ECERAN("Kas Eceran Karyawan", "Kas Eceran");
+
+    companion object {
+        fun fromRaw(raw: String?): FinancialAccountType =
+            entries.firstOrNull { it.name == raw } ?: CASH
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FinancialAccount(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val accountType: String = FinancialAccountType.CASH.name,
+    val bankName: String = "",
+    val accountNumber: String = "",
+    val accountHolderName: String = "",
+    val initialBalance: Double = 0.0,
+    val defaultQuickPay: Boolean = false,
+    val archived: Boolean = false,
+    val linkedStaffId: String = "",
+    val linkedStaffName: String = "",
+    val sortOrder: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun resolvedType(): FinancialAccountType = FinancialAccountType.fromRaw(accountType)
+
+    fun formattedBankIdentity(): String = buildString {
+        val label = bankName.trim().ifBlank { name.trim() }
+        if (label.isNotBlank()) append(label)
+        if (accountNumber.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append("NoRek ${accountNumber.trim()}")
+        }
+        if (accountHolderName.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append("Atas Nama ${accountHolderName.trim()}")
+        }
+    }
+
+    fun displayTitle(): String =
+        name.trim().ifBlank { bankName.trim().ifBlank { resolvedType().label } }
+
+    fun displaySubtitle(): String = when (resolvedType()) {
+        FinancialAccountType.BANK -> formattedBankIdentity()
+        FinancialAccountType.STAFF_ECERAN -> linkedStaffName.trim().let { if (it.isNotEmpty()) "Pegangan: $it" else "" }
+        FinancialAccountType.CASH -> ""
+    }
+
+    fun shortDisplayLabel(): String {
+        val cleanName = name.trim().ifBlank { resolvedType().label }
+        return if (resolvedType() == FinancialAccountType.BANK && accountNumber.isNotBlank()) {
+            val tail = accountNumber.trim().takeLast(4)
+            "$cleanName (••$tail)"
+        } else {
+            cleanName
+        }
+    }
+}
+
+data class AccountBalanceSummary(
+    val account: FinancialAccount,
+    val initialBalance: Double = 0.0,
+    val totalIn: Double = 0.0,
+    val totalOut: Double = 0.0,
+    val currentBalance: Double = 0.0
 )
 
 enum class CashJournalType(
@@ -588,6 +782,16 @@ enum class CashJournalType(
         title = "Setor ke Bank (Tunai → Bank)",
         shortLabel = "Tunai → Bank",
         isTransfer = true
+    ),
+    ACCOUNT_TRANSFER(
+        title = "Pindah Saldo Antar Akun",
+        shortLabel = "Pindah Saldo",
+        isTransfer = true
+    ),
+    INCOME_OTHER(
+        title = "Pemasukan Lain (Bonus/Bunga/dll)",
+        shortLabel = "Pemasukan Lain",
+        isTransfer = false
     ),
     CAPITAL_IN(
         title = "Tambah Modal (+)",
@@ -619,7 +823,8 @@ enum class CashJournalType(
 enum class CashJournalAccount(val label: String) {
     CASH("Kas Tunai"),
     BANK("Kas Bank"),
-    BOTH("Kas Tunai & Bank");
+    STAFF_ECERAN("Kas Eceran Karyawan"),
+    BOTH("Pindah Antar Akun");
 
     companion object {
         fun fromRaw(raw: String?): CashJournalAccount =
@@ -637,6 +842,11 @@ data class CashJournalEntry(
     val account: String = CashJournalAccount.BOTH.name,
     val amount: Double = 0.0,
     val note: String = "",
+    val fromAccountId: String = "",
+    val fromAccountName: String = "",
+    val toAccountId: String = "",
+    val toAccountName: String = "",
+    val incomeCategory: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -657,9 +867,13 @@ data class CashJournalEntry(
         return when (resolvedEntryType()) {
             CashJournalType.BANK_TO_CASH -> amt
             CashJournalType.CASH_TO_BANK -> -amt
-            CashJournalType.CAPITAL_IN, CashJournalType.ADJUSTMENT_IN ->
+            CashJournalType.ACCOUNT_TRANSFER -> 0.0
+            CashJournalType.INCOME_OTHER,
+            CashJournalType.CAPITAL_IN,
+            CashJournalType.ADJUSTMENT_IN ->
                 if (resolvedAccount() == CashJournalAccount.CASH) amt else 0.0
-            CashJournalType.OWNER_DRAW, CashJournalType.ADJUSTMENT_OUT ->
+            CashJournalType.OWNER_DRAW,
+            CashJournalType.ADJUSTMENT_OUT ->
                 if (resolvedAccount() == CashJournalAccount.CASH) -amt else 0.0
         }
     }
@@ -669,9 +883,13 @@ data class CashJournalEntry(
         return when (resolvedEntryType()) {
             CashJournalType.BANK_TO_CASH -> -amt
             CashJournalType.CASH_TO_BANK -> amt
-            CashJournalType.CAPITAL_IN, CashJournalType.ADJUSTMENT_IN ->
+            CashJournalType.ACCOUNT_TRANSFER -> 0.0
+            CashJournalType.INCOME_OTHER,
+            CashJournalType.CAPITAL_IN,
+            CashJournalType.ADJUSTMENT_IN ->
                 if (resolvedAccount() == CashJournalAccount.BANK) amt else 0.0
-            CashJournalType.OWNER_DRAW, CashJournalType.ADJUSTMENT_OUT ->
+            CashJournalType.OWNER_DRAW,
+            CashJournalType.ADJUSTMENT_OUT ->
                 if (resolvedAccount() == CashJournalAccount.BANK) -amt else 0.0
         }
     }

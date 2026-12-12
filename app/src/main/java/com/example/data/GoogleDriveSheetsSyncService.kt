@@ -34,6 +34,12 @@ data class DriveSyncOutcome(
     val summaryMessage: String
 )
 
+data class DrivePhotoUploadOutcome(
+    val appFolderId: String,
+    val photosFolderId: String,
+    val driveFileId: String
+)
+
 object GoogleDriveAuthHelper {
     val REQUIRED_SCOPES: List<Scope> = listOf(
         Scope("https://www.googleapis.com/auth/drive.file"),
@@ -144,6 +150,117 @@ class GoogleDriveSheetsSyncService {
             BackupJsonCodec.decodeArchive(bodyStr)
                 ?: error("Format file backup di Google Drive tidak valid.")
         }
+    }
+
+    suspend fun uploadJpegPhotoToDrive(
+        accessToken: String,
+        existingFolderId: String,
+        existingPhotosFolderId: String,
+        fileName: String,
+        jpegBytes: ByteArray
+    ): Result<DrivePhotoUploadOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            val appFolderId = ensureAppFolder(accessToken, existingFolderId)
+            val photosFolderId = ensurePhotosFolder(accessToken, appFolderId, existingPhotosFolderId)
+            val cleanName = fileName.replace("'", "").ifBlank { "do_photo_${System.currentTimeMillis()}.jpg" }
+
+            val existingQuery =
+                "'$photosFolderId' in parents and name = '$cleanName' and trashed = false"
+            val existingFileId = findFirstFileId(accessToken, existingQuery)
+            val jpegMedia = "image/jpeg".toMediaType()
+
+            val fileId = if (existingFileId != null) {
+                val patchReq = Request.Builder()
+                    .url("$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=media&fields=id")
+                    .header("Authorization", "Bearer $accessToken")
+                    .patch(jpegBytes.toRequestBody(jpegMedia))
+                    .build()
+                JSONObject(executeForString(patchReq)).getString("id")
+            } else {
+                val boundary = "nota_photo_boundary_${System.currentTimeMillis()}"
+                val metadata = JSONObject().apply {
+                    put("name", cleanName)
+                    put("mimeType", "image/jpeg")
+                    put("parents", JSONArray().put(photosFolderId))
+                }
+                val prefixBytes = buildString {
+                    append("--$boundary\r\n")
+                    append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                    append(metadata.toString())
+                    append("\r\n--$boundary\r\n")
+                    append("Content-Type: image/jpeg\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+                val suffixBytes = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+                val fullPayload = ByteArray(prefixBytes.size + jpegBytes.size + suffixBytes.size)
+                System.arraycopy(prefixBytes, 0, fullPayload, 0, prefixBytes.size)
+                System.arraycopy(jpegBytes, 0, fullPayload, prefixBytes.size, jpegBytes.size)
+                System.arraycopy(suffixBytes, 0, fullPayload, prefixBytes.size + jpegBytes.size, suffixBytes.size)
+
+                val createReq = Request.Builder()
+                    .url("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=id")
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(fullPayload.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                    .build()
+                JSONObject(executeForString(createReq)).getString("id")
+            }
+
+            DrivePhotoUploadOutcome(
+                appFolderId = appFolderId,
+                photosFolderId = photosFolderId,
+                driveFileId = fileId
+            )
+        }
+    }
+
+    suspend fun downloadPhotoBytesFromDrive(
+        accessToken: String,
+        driveFileId: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("$DRIVE_API_BASE/files/$driveFileId?alt=media")
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+            client.newCall(req).execute().use { response ->
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (!response.isSuccessful) {
+                    val msg = if (response.code == 401 || response.code == 403) {
+                        "Izin Google Drive kedaluwarsa (${response.code}). Hubungkan ulang Google Drive."
+                    } else {
+                        "Gagal mengunduh foto dari Google Drive (HTTP ${response.code})."
+                    }
+                    error(msg)
+                }
+                if (bytes.isEmpty()) error("File foto kosong di Google Drive.")
+                bytes
+            }
+        }
+    }
+
+    private fun ensurePhotosFolder(
+        accessToken: String,
+        appFolderId: String,
+        existingPhotosFolderId: String
+    ): String {
+        if (existingPhotosFolderId.isNotBlank() && isFileAlive(accessToken, existingPhotosFolderId)) {
+            return existingPhotosFolderId
+        }
+        val query =
+            "'$appFolderId' in parents and name = '$PHOTOS_SUBFOLDER_NAME' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        findFirstFileId(accessToken, query)?.let { return it }
+
+        val metadata = JSONObject().apply {
+            put("name", PHOTOS_SUBFOLDER_NAME)
+            put("mimeType", "application/vnd.google-apps.folder")
+            put("parents", JSONArray().put(appFolderId))
+        }
+        val req = Request.Builder()
+            .url("$DRIVE_API_BASE/files?fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(metadata.toString().toRequestBody(jsonMedia))
+            .build()
+        return JSONObject(executeForString(req)).getString("id")
     }
 
     private fun ensureAppFolder(accessToken: String, existingFolderId: String): String {
@@ -632,6 +749,7 @@ class GoogleDriveSheetsSyncService {
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
         private const val APP_FOLDER_NAME = "Nota Timbang & Buku Besar"
+        private const val PHOTOS_SUBFOLDER_NAME = "Foto Dokumentasi D-O"
         private const val BACKUP_FILE_NAME = "backup_nota_timbang_latest.json"
 
         private const val TAB_SUMMARY = "Ringkasan Neraca"

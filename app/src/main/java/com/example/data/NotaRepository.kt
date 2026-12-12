@@ -14,8 +14,12 @@ import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.FinancialAccount
+import com.example.data.model.FinancialAccountType
 import com.example.data.model.NoteAllocationRecord
 import com.example.data.model.SalesTransaction
+import com.example.data.model.StorePurchase
+import com.example.data.model.StoreSale
 import com.example.data.model.SyncedCashJournalEntry
 import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
@@ -23,6 +27,7 @@ import com.example.data.model.SyncedTransaction
 import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
+import com.example.domain.CrossNoteOffsetPlan
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -232,6 +237,57 @@ class NotaRepository(
                         "initialBankBalance" to (existingProfile?.initialBankBalance ?: 0.0).coerceAtLeast(0.0),
                         "adminPinHash" to cleanHash,
                         "adminPinSalt" to cleanSalt,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveWeighingOnlyMode(
+        weighingOnlyMode: Boolean,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            docPath = docRef.path
+            val exists = existingProfile?.createdAt != null
+            val task = if (exists) {
+                docRef.update(
+                    mapOf(
+                        "weighingOnlyMode" to weighingOnlyMode,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "businessName" to (existingProfile?.businessName?.take(80).orEmpty()
+                            .ifBlank { "UD. Nota Timbang Hasil Bumi" }),
+                        "businessAddress" to existingProfile?.businessAddress?.take(160).orEmpty(),
+                        "businessPhone" to existingProfile?.businessPhone?.take(30).orEmpty(),
+                        "appsScriptUrl" to existingProfile?.appsScriptUrl?.take(300).orEmpty(),
+                        "initialCashBalance" to (existingProfile?.initialCashBalance ?: 0.0).coerceAtLeast(0.0),
+                        "initialBankBalance" to (existingProfile?.initialBankBalance ?: 0.0).coerceAtLeast(0.0),
+                        "weighingOnlyMode" to weighingOnlyMode,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -552,7 +608,7 @@ class NotaRepository(
             val docRef = txCol.document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
                 "transactionDateMillis" to transaction.transactionDateMillis,
                 "sellerName" to cleanSeller,
@@ -577,6 +633,27 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            transaction.cashAccountId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["cashAccountId"] = it
+            }
+            transaction.cashAccountName.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["cashAccountName"] = it
+            }
+            transaction.bankAccountId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["bankAccountId"] = it
+            }
+            transaction.bankAccountName.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["bankAccountName"] = it
+            }
+            transaction.bankTransferDetail.trim().take(260).takeIf { it.isNotEmpty() }?.let {
+                payload["bankTransferDetail"] = it
+            }
+            if (transaction.paymentAllocations.isNotEmpty()) {
+                payload["paymentAllocations"] = transaction.paymentAllocations
+                    .filter { it.amount > 0.0 }
+                    .take(20)
+                    .map { it.toFirestoreMap() }
+            }
 
             val batch = db.batch()
             batch.set(docRef, payload)
@@ -704,6 +781,27 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            sale.cashAccountId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["cashAccountId"] = it
+            }
+            sale.cashAccountName.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["cashAccountName"] = it
+            }
+            sale.bankAccountId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["bankAccountId"] = it
+            }
+            sale.bankAccountName.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["bankAccountName"] = it
+            }
+            sale.bankTransferDetail.trim().take(260).takeIf { it.isNotEmpty() }?.let {
+                payload["bankTransferDetail"] = it
+            }
+            if (sale.paymentAllocations.isNotEmpty()) {
+                payload["paymentAllocations"] = sale.paymentAllocations
+                    .filter { it.amount > 0.0 }
+                    .take(20)
+                    .map { it.toFirestoreMap() }
+            }
 
             if (sale.weights.isNotEmpty()) {
                 require(sale.weights.size <= 300 && sale.weightCellIndices.size == sale.weights.size) {
@@ -821,10 +919,21 @@ class NotaRepository(
     suspend fun saveContact(
         contact: CustomerContact,
         isOnline: Boolean
+    ): Result<CustomerContact> = saveContactForWorkspace(
+        ownerUid = auth.currentUser?.uid.orEmpty(),
+        contact = contact,
+        isOnline = isOnline
+    )
+
+    suspend fun saveContactForWorkspace(
+        ownerUid: String,
+        contact: CustomerContact,
+        isOnline: Boolean
     ): Result<CustomerContact> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/contacts"
+        var docPath = "users/${ownerUid.ifBlank { "unauthenticated" }}/contacts"
         return try {
-            val uid = requireUserId()
+            requireUserId()
+            val targetOwner = ownerUid.trim().ifBlank { requireUserId() }
             val cleanName = contact.name.trim().take(100)
             val cleanAddress = contact.address.trim().take(160)
             val cleanPhone = contact.phone.trim().take(30)
@@ -833,10 +942,21 @@ class NotaRepository(
             val type = contact.resolvedContactType()
             require(cleanName.isNotEmpty()) { "Nama langganan wajib diisi." }
 
-            val colRef = db.collection("users").document(uid).collection("contacts")
+            val colRef = db.collection("users").document(targetOwner).collection("contacts")
             val isExisting = contact.id.isNotBlank()
             val docRef = if (isExisting) colRef.document(contact.id) else colRef.document()
             docPath = docRef.path
+
+            val cleanBankName = contact.bankName.trim().take(60)
+            val cleanBankAccountNumber = contact.bankAccountNumber.trim().take(40)
+            val cleanBankAccountHolder = contact.bankAccountHolder.trim().take(100)
+            val cleanExtraAddresses = contact.extraAddresses
+                .map { it.trim().take(320) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(20)
+            val cleanVoiceAlias = contact.voiceAlias.trim().take(100)
+            val cleanVoiceSignature = contact.voiceSignature.trim().take(600)
 
             val task = if (isExisting) {
                 docRef.update(
@@ -847,19 +967,31 @@ class NotaRepository(
                         "phone" to cleanPhone,
                         "initialReceivable" to cleanReceivable,
                         "initialPayable" to cleanPayable,
+                        "bankName" to cleanBankName,
+                        "bankAccountNumber" to cleanBankAccountNumber,
+                        "bankAccountHolder" to cleanBankAccountHolder,
+                        "extraAddresses" to cleanExtraAddresses,
+                        "voiceAlias" to cleanVoiceAlias,
+                        "voiceSignature" to cleanVoiceSignature,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
             } else {
                 docRef.set(
                     mapOf(
-                        "userId" to uid,
+                        "userId" to targetOwner,
                         "contactType" to type.name,
                         "name" to cleanName,
                         "address" to cleanAddress,
                         "phone" to cleanPhone,
                         "initialReceivable" to cleanReceivable,
                         "initialPayable" to cleanPayable,
+                        "bankName" to cleanBankName,
+                        "bankAccountNumber" to cleanBankAccountNumber,
+                        "bankAccountHolder" to cleanBankAccountHolder,
+                        "extraAddresses" to cleanExtraAddresses,
+                        "voiceAlias" to cleanVoiceAlias,
+                        "voiceSignature" to cleanVoiceSignature,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -876,15 +1008,63 @@ class NotaRepository(
             Result.success(
                 contact.copy(
                     id = docRef.id,
-                    userId = uid,
+                    userId = targetOwner,
                     contactType = type.name,
                     name = cleanName,
                     address = cleanAddress,
                     phone = cleanPhone,
                     initialReceivable = cleanReceivable,
-                    initialPayable = cleanPayable
+                    initialPayable = cleanPayable,
+                    bankName = cleanBankName,
+                    bankAccountNumber = cleanBankAccountNumber,
+                    bankAccountHolder = cleanBankAccountHolder,
+                    extraAddresses = cleanExtraAddresses,
+                    voiceAlias = cleanVoiceAlias,
+                    voiceSignature = cleanVoiceSignature
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun appendCustomerExtraAddress(
+        ownerUid: String,
+        contact: CustomerContact,
+        newExtraAddress: com.example.data.model.CustomerExtraAddress,
+        isOnline: Boolean
+    ): Result<CustomerContact> {
+        var docPath = "users/$ownerUid/contacts/${contact.id}"
+        return try {
+            requireUserId()
+            require(ownerUid.isNotBlank() && contact.id.isNotBlank()) { "Data pelanggan tidak valid." }
+            val encoded = newExtraAddress.encode()
+            require(encoded.isNotBlank() && newExtraAddress.address.isNotBlank()) { "Alamat pengiriman wajib diisi." }
+            val updatedList = (contact.extraAddresses + encoded)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(20)
+            val docRef = db.collection("users").document(ownerUid)
+                .collection("contacts").document(contact.id)
+            docPath = docRef.path
+            val task = docRef.update(
+                mapOf(
+                    "extraAddresses" to updatedList,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(contact.copy(extraAddresses = updatedList))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -987,12 +1167,29 @@ class NotaRepository(
             if (encodedAllocations.isNotEmpty()) {
                 payload["noteAllocations"] = encodedAllocations
             }
+            entry.accountId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["accountId"] = it
+            }
+            entry.accountName.trim().take(80).takeIf { it.isNotEmpty() }?.let {
+                payload["accountName"] = it
+            }
+            entry.bankTransferDetail.trim().take(260).takeIf { it.isNotEmpty() }?.let {
+                payload["bankTransferDetail"] = it
+            }
+            val cleanSourceModule = entry.sourceModule.trim().uppercase(Locale.US)
+                .takeIf { it == "HASIL_BUMI" || it == "TOKO_BARANG" } ?: "HASIL_BUMI"
+            payload["sourceModule"] = cleanSourceModule
+            entry.relatedOrderId.trim().take(128).takeIf { it.isNotEmpty() }?.let {
+                payload["relatedOrderId"] = it
+            }
 
             val batch = db.batch()
             batch.set(docRef, payload)
 
             validAllocations.forEach { alloc ->
-                val noteCol = if (alloc.note.isPurchase) "transactions" else "sales"
+                val noteCol = alloc.note.collectionName.ifBlank {
+                    if (alloc.note.isPurchase) "transactions" else "sales"
+                }
                 val noteRef = userRef.collection(noteCol).document(alloc.note.noteId)
                 val nextUnpaid = alloc.remainingAfter.coerceAtLeast(0.0)
                 val nextSettled = (alloc.note.currentSettled + alloc.allocatedAmount).coerceAtLeast(0.0)
@@ -1034,11 +1231,64 @@ class NotaRepository(
         }
     }
 
+    suspend fun applyCrossNoteOffset(
+        plan: CrossNoteOffsetPlan,
+        isOnline: Boolean
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/crossNoteOffset"
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            val payableRef = userRef.collection(plan.payableNote.kind.collectionName)
+                .document(plan.payableNote.id)
+            val receivableRef = userRef.collection(plan.receivableNote.kind.collectionName)
+                .document(plan.receivableNote.id)
+            docPath = "${payableRef.path} <-> ${receivableRef.path}"
+
+            val batch = db.batch()
+            batch.update(
+                payableRef,
+                mapOf(
+                    "unpaidAmount" to plan.payableNextUnpaid.coerceAtLeast(0.0),
+                    "settledAmount" to plan.payableNextSettled.coerceAtLeast(0.0),
+                    "noteOffsets" to plan.payableNextOffsets.take(30).map { it.toFirestoreMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                receivableRef,
+                mapOf(
+                    "unpaidAmount" to plan.receivableNextUnpaid.coerceAtLeast(0.0),
+                    "settledAmount" to plan.receivableNextSettled.coerceAtLeast(0.0),
+                    "noteOffsets" to plan.receivableNextOffsets.take(30).map { it.toFirestoreMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val task = batch.commit()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.UPDATE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteDebtEntry(
         entry: DebtLedgerEntry,
         purchases: List<WeighingTransaction>,
         sales: List<SalesTransaction>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        storePurchases: List<StorePurchase> = emptyList(),
+        storeSales: List<StoreSale> = emptyList()
     ): Result<Unit> {
         val entryId = entry.id
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/debtEntries/$entryId"
@@ -1056,14 +1306,19 @@ class NotaRepository(
             if (parsedAllocations.isNotEmpty()) {
                 val purchaseById = purchases.associateBy { it.id }
                 val saleById = sales.associateBy { it.id }
-                val isSupplier = entry.resolvedContactType() == ContactType.SUPPLIER
+                val storePurchaseById = storePurchases.associateBy { it.id }
+                val storeSaleById = storeSales.associateBy { it.id }
 
                 parsedAllocations.forEach { alloc ->
-                    if (isSupplier) {
-                        val tx = purchaseById[alloc.noteId]
-                        if (tx != null) {
-                            val maxObligation = (tx.totalPrice - tx.cashPaid - tx.bankPaid).coerceAtLeast(0.0)
-                            val revert = minOf(alloc.amount, tx.settledAmount.coerceAtLeast(0.0))
+                    val tx = purchaseById[alloc.noteId]
+                    val sale = saleById[alloc.noteId]
+                    val sp = storePurchaseById[alloc.noteId]
+                    val ss = storeSaleById[alloc.noteId]
+
+                    when {
+                        tx != null -> {
+                            val maxObligation = (tx.totalPrice - tx.cashPaid - tx.bankPaid - tx.totalOffsetAmount).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, (tx.settledAmount - tx.totalOffsetAmount).coerceAtLeast(0.0))
                             if (revert > 0.005) {
                                 val nextSettled = (tx.settledAmount - revert).coerceAtLeast(0.0)
                                 val nextUnpaid = (tx.unpaidAmount + revert).coerceIn(0.0, maxObligation)
@@ -1077,16 +1332,49 @@ class NotaRepository(
                                 )
                             }
                         }
-                    } else {
-                        val sale = saleById[alloc.noteId]
-                        if (sale != null) {
-                            val maxObligation = (sale.totalRevenue - sale.cashReceived - sale.bankReceived).coerceAtLeast(0.0)
-                            val revert = minOf(alloc.amount, sale.settledAmount.coerceAtLeast(0.0))
+
+                        sale != null -> {
+                            val maxObligation = (sale.totalRevenue - sale.cashReceived - sale.bankReceived - sale.totalOffsetAmount).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, (sale.settledAmount - sale.totalOffsetAmount).coerceAtLeast(0.0))
                             if (revert > 0.005) {
                                 val nextSettled = (sale.settledAmount - revert).coerceAtLeast(0.0)
                                 val nextUnpaid = (sale.unpaidAmount + revert).coerceIn(0.0, maxObligation)
                                 batch.update(
                                     userRef.collection("sales").document(sale.id),
+                                    mapOf(
+                                        "unpaidAmount" to nextUnpaid,
+                                        "settledAmount" to nextSettled,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+
+                        sp != null -> {
+                            val maxObligation = (sp.totalAmount - sp.cashPaid - sp.bankPaid - sp.totalOffsetAmount).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, (sp.settledAmount - sp.totalOffsetAmount).coerceAtLeast(0.0))
+                            if (revert > 0.005) {
+                                val nextSettled = (sp.settledAmount - revert).coerceAtLeast(0.0)
+                                val nextUnpaid = (sp.unpaidAmount + revert).coerceIn(0.0, maxObligation)
+                                batch.update(
+                                    userRef.collection("storePurchases").document(sp.id),
+                                    mapOf(
+                                        "unpaidAmount" to nextUnpaid,
+                                        "settledAmount" to nextSettled,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                            }
+                        }
+
+                        ss != null -> {
+                            val maxObligation = (ss.totalAmount - ss.cashReceived - ss.bankReceived - ss.totalOffsetAmount).coerceAtLeast(0.0)
+                            val revert = minOf(alloc.amount, (ss.settledAmount - ss.totalOffsetAmount).coerceAtLeast(0.0))
+                            if (revert > 0.005) {
+                                val nextSettled = (ss.settledAmount - revert).coerceAtLeast(0.0)
+                                val nextUnpaid = (ss.unpaidAmount + revert).coerceIn(0.0, maxObligation)
+                                batch.update(
+                                    userRef.collection("storeSales").document(ss.id),
                                     mapOf(
                                         "unpaidAmount" to nextUnpaid,
                                         "settledAmount" to nextSettled,
@@ -1149,7 +1437,8 @@ class NotaRepository(
         deviceName: String,
         role: DeviceRole,
         existsInCloud: Boolean,
-        isOnline: Boolean
+        isOnline: Boolean,
+        allowEceran: Boolean = true
     ): Result<DeviceAccess> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/devices/$deviceId"
         return try {
@@ -1168,6 +1457,7 @@ class NotaRepository(
                     mapOf(
                         "deviceName" to cleanName,
                         "role" to role.name,
+                        "allowEceran" to allowEceran,
                         "lastActiveMillis" to now,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1179,6 +1469,7 @@ class NotaRepository(
                         "deviceId" to cleanId,
                         "deviceName" to cleanName,
                         "role" to role.name,
+                        "allowEceran" to allowEceran,
                         "lastActiveMillis" to now,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1200,6 +1491,7 @@ class NotaRepository(
                     deviceId = cleanId,
                     deviceName = cleanName,
                     role = role.name,
+                    allowEceran = allowEceran,
                     lastActiveMillis = now
                 )
             )
@@ -1272,11 +1564,13 @@ class NotaRepository(
 
     suspend fun saveWeighingDraft(
         draft: WeighingDraft,
-        isOnline: Boolean
+        isOnline: Boolean,
+        workspaceUid: String = ""
     ): Result<WeighingDraft> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts"
+        var docPath = "users/${workspaceUid.ifBlank { auth.currentUser?.uid ?: "unauthenticated" }}/weighingDrafts"
         return try {
-            val uid = requireUserId()
+            val authUid = requireUserId()
+            val uid = workspaceUid.ifBlank { authUid }
             val kind = draft.resolvedDraftKind()
             val capacity = kind.defaultGridCapacity
             val cleanParty = draft.partyName.trim().take(100)
@@ -1376,12 +1670,14 @@ class NotaRepository(
         originalDraft: WeighingDraft,
         editedDraft: WeighingDraft,
         editedByDeviceName: String,
-        isOnline: Boolean
+        isOnline: Boolean,
+        workspaceUid: String = ""
     ): Result<WeighingDraft> {
         val draftId = originalDraft.id
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/weighingDrafts/$draftId"
+        var docPath = "users/${workspaceUid.ifBlank { auth.currentUser?.uid ?: "unauthenticated" }}/weighingDrafts/$draftId"
         return try {
-            val uid = requireUserId()
+            val authUid = requireUserId()
+            val uid = workspaceUid.ifBlank { authUid }
             require(draftId.isNotBlank()) { "ID draf tidak valid." }
             require(originalDraft.canBeEditedByStaff()) {
                 "Nota ini sudah tidak dapat diubah."
@@ -1553,7 +1849,7 @@ class NotaRepository(
             val docRef = colRef.document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
                 "expenseDateMillis" to entry.expenseDateMillis.coerceAtLeast(0L),
                 "categoryName" to cleanCategory,
@@ -1563,6 +1859,10 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            val cleanAccountId = entry.accountId.trim().take(128)
+            val cleanAccountName = entry.accountName.trim().take(80)
+            if (cleanAccountId.isNotEmpty()) payload["accountId"] = cleanAccountId
+            if (cleanAccountName.isNotEmpty()) payload["accountName"] = cleanAccountName
 
             val batch = db.batch()
             batch.set(docRef, payload)
@@ -1599,7 +1899,9 @@ class NotaRepository(
                     userId = uid,
                     categoryName = cleanCategory,
                     paymentMethod = cleanMethod,
-                    note = cleanNote
+                    note = cleanNote,
+                    accountId = cleanAccountId,
+                    accountName = cleanAccountName
                 )
             )
         } catch (e: CancellationException) {
@@ -1622,6 +1924,8 @@ class NotaRepository(
             val cleanCategory = entry.categoryName.trim().take(80)
             val cleanNote = entry.note.trim().take(160)
             val cleanMethod = entry.resolvedPaymentMethod().name
+            val cleanAccountId = entry.accountId.trim().take(128)
+            val cleanAccountName = entry.accountName.trim().take(80)
             require(cleanCategory.isNotEmpty()) { "Peruntukan pengeluaran wajib diisi." }
             require(entry.amount > 0.0) { "Nominal pengeluaran harus lebih dari 0." }
 
@@ -1629,12 +1933,14 @@ class NotaRepository(
                 .collection("expenses").document(entry.id)
             docPath = docRef.path
 
-            val updates = mapOf(
+            val updates = linkedMapOf<String, Any>(
                 "expenseDateMillis" to entry.expenseDateMillis.coerceAtLeast(0L),
                 "categoryName" to cleanCategory,
                 "amount" to entry.amount,
                 "paymentMethod" to cleanMethod,
                 "note" to cleanNote,
+                "accountId" to cleanAccountId,
+                "accountName" to cleanAccountName,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
@@ -1757,12 +2063,23 @@ class NotaRepository(
             }
             val cleanNote = entry.note.trim().take(160)
             val dateMillis = entry.entryDateMillis.coerceAtLeast(0L)
+            val cleanFromId = entry.fromAccountId.trim().take(128)
+            val cleanFromName = entry.fromAccountName.trim().take(80)
+            val cleanToId = entry.toAccountId.trim().take(128)
+            val cleanToName = entry.toAccountName.trim().take(80)
+            val cleanIncomeCategory = entry.incomeCategory.trim().take(80)
+
+            if (resolvedType == CashJournalType.ACCOUNT_TRANSFER) {
+                require(cleanFromId.isNotEmpty() && cleanToId.isNotEmpty() && cleanFromId != cleanToId) {
+                    "Akun asal dan akun tujuan pindah saldo harus dipilih dan tidak boleh sama."
+                }
+            }
 
             val docRef = db.collection("users").document(uid)
                 .collection("cashJournals").document()
             docPath = docRef.path
 
-            val payload = mapOf(
+            val payload = linkedMapOf<String, Any>(
                 "userId" to uid,
                 "entryDateMillis" to dateMillis,
                 "entryType" to resolvedType.name,
@@ -1772,6 +2089,11 @@ class NotaRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanFromId.isNotEmpty()) payload["fromAccountId"] = cleanFromId
+            if (cleanFromName.isNotEmpty()) payload["fromAccountName"] = cleanFromName
+            if (cleanToId.isNotEmpty()) payload["toAccountId"] = cleanToId
+            if (cleanToName.isNotEmpty()) payload["toAccountName"] = cleanToName
+            if (cleanIncomeCategory.isNotEmpty()) payload["incomeCategory"] = cleanIncomeCategory
 
             val task = docRef.set(payload)
             if (isOnline) {
@@ -1789,7 +2111,12 @@ class NotaRepository(
                     entryDateMillis = dateMillis,
                     entryType = resolvedType.name,
                     account = resolvedAccount.name,
-                    note = cleanNote
+                    note = cleanNote,
+                    fromAccountId = cleanFromId,
+                    fromAccountName = cleanFromName,
+                    toAccountId = cleanToId,
+                    toAccountName = cleanToName,
+                    incomeCategory = cleanIncomeCategory
                 )
             )
         } catch (e: CancellationException) {
@@ -1818,17 +2145,33 @@ class NotaRepository(
             }
             val cleanNote = entry.note.trim().take(160)
             val dateMillis = entry.entryDateMillis.coerceAtLeast(0L)
+            val cleanFromId = entry.fromAccountId.trim().take(128)
+            val cleanFromName = entry.fromAccountName.trim().take(80)
+            val cleanToId = entry.toAccountId.trim().take(128)
+            val cleanToName = entry.toAccountName.trim().take(80)
+            val cleanIncomeCategory = entry.incomeCategory.trim().take(80)
+
+            if (resolvedType == CashJournalType.ACCOUNT_TRANSFER) {
+                require(cleanFromId.isNotEmpty() && cleanToId.isNotEmpty() && cleanFromId != cleanToId) {
+                    "Akun asal dan akun tujuan pindah saldo harus dipilih dan tidak boleh sama."
+                }
+            }
 
             val docRef = db.collection("users").document(uid)
                 .collection("cashJournals").document(entry.id)
             docPath = docRef.path
 
-            val updates = mapOf(
+            val updates = linkedMapOf<String, Any>(
                 "entryDateMillis" to dateMillis,
                 "entryType" to resolvedType.name,
                 "account" to resolvedAccount.name,
                 "amount" to entry.amount,
                 "note" to cleanNote,
+                "fromAccountId" to cleanFromId,
+                "fromAccountName" to cleanFromName,
+                "toAccountId" to cleanToId,
+                "toAccountName" to cleanToName,
+                "incomeCategory" to cleanIncomeCategory,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
@@ -1847,7 +2190,12 @@ class NotaRepository(
                     entryDateMillis = dateMillis,
                     entryType = resolvedType.name,
                     account = resolvedAccount.name,
-                    note = cleanNote
+                    note = cleanNote,
+                    fromAccountId = cleanFromId,
+                    fromAccountName = cleanFromName,
+                    toAccountId = cleanToId,
+                    toAccountName = cleanToName,
+                    incomeCategory = cleanIncomeCategory
                 )
             )
         } catch (e: CancellationException) {
@@ -1883,12 +2231,585 @@ class NotaRepository(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Multi-Account Financial Accounts (Cash, Bank, Optional Staff Eceran)
+    // -------------------------------------------------------------------------
+
+    fun observeFinancialAccounts(userId: String): Flow<List<FinancialAccount>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("financialAccounts")
+        val path = colRef.path
+        emitAll(
+            colRef.orderBy("sortOrder", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        runCatching {
+                            doc.toObject(
+                                FinancialAccount::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )?.copy(id = doc.id)
+                        }.getOrNull()
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveFinancialAccount(
+        account: FinancialAccount,
+        existingAccounts: List<FinancialAccount>,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Result<FinancialAccount> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/financialAccounts"
+        return try {
+            val uid = requireUserId()
+            val cleanName = account.name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Nama akun wajib diisi." }
+            val resolvedType = account.resolvedType()
+            val cleanBankName = account.bankName.trim().take(60)
+            val cleanAccountNumber = account.accountNumber.trim().take(40)
+            val cleanHolder = account.accountHolderName.trim().take(100)
+            val cleanInitial = account.initialBalance.coerceAtLeast(0.0)
+            val cleanLinkedStaffId = account.linkedStaffId.trim().take(128)
+            val cleanLinkedStaffName = account.linkedStaffName.trim().take(80)
+            val cleanSortOrder = account.sortOrder.coerceIn(0L, 10000L)
+
+            val colRef = db.collection("users").document(uid).collection("financialAccounts")
+            val isExistingStored = account.id.isNotBlank() &&
+                existingAccounts.any { it.id == account.id }
+
+            // If user is creating a brand-new Cash/Bank account while none exist yet in Firestore,
+            // preserve legacy profile initialCash/initialBank by seeding the primary default account first
+            // (unless this very account IS default_cash_main / default_bank_main being persisted).
+            val batch = db.batch()
+            val hasStoredSameType = existingAccounts.any { it.resolvedType() == resolvedType }
+            val isVirtualDefaultId = account.id == com.example.domain.AccountBalanceCalculator.DEFAULT_CASH_ACCOUNT_ID ||
+                account.id == com.example.domain.AccountBalanceCalculator.DEFAULT_BANK_ACCOUNT_ID
+
+            if (!hasStoredSameType && !isVirtualDefaultId &&
+                (resolvedType == FinancialAccountType.CASH || resolvedType == FinancialAccountType.BANK)
+            ) {
+                val legacyId = if (resolvedType == FinancialAccountType.CASH) {
+                    com.example.domain.AccountBalanceCalculator.DEFAULT_CASH_ACCOUNT_ID
+                } else {
+                    com.example.domain.AccountBalanceCalculator.DEFAULT_BANK_ACCOUNT_ID
+                }
+                val legacyName = if (resolvedType == FinancialAccountType.CASH) "Kas Tunai Utama" else "Kas Bank Utama"
+                val legacyInitial = if (resolvedType == FinancialAccountType.CASH) {
+                    existingProfile?.initialCashBalance?.coerceAtLeast(0.0) ?: 0.0
+                } else {
+                    existingProfile?.initialBankBalance?.coerceAtLeast(0.0) ?: 0.0
+                }
+                val legacyRef = colRef.document(legacyId)
+                batch.set(
+                    legacyRef,
+                    linkedMapOf<String, Any>(
+                        "userId" to uid,
+                        "name" to legacyName,
+                        "accountType" to resolvedType.name,
+                        "bankName" to if (resolvedType == FinancialAccountType.BANK) legacyName else "",
+                        "accountNumber" to "",
+                        "accountHolderName" to "",
+                        "initialBalance" to legacyInitial,
+                        "defaultQuickPay" to !account.defaultQuickPay,
+                        "archived" to false,
+                        "linkedStaffId" to "",
+                        "linkedStaffName" to "",
+                        "sortOrder" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val docRef = when {
+                isExistingStored -> colRef.document(account.id)
+                isVirtualDefaultId -> colRef.document(account.id)
+                else -> colRef.document()
+            }
+            docPath = docRef.path
+
+            val effectiveDefault = if (resolvedType == FinancialAccountType.STAFF_ECERAN) {
+                false
+            } else {
+                account.defaultQuickPay || (!hasStoredSameType && isVirtualDefaultId)
+            }
+
+            // If this account is marked defaultQuickPay, clear defaultQuickPay on sibling accounts of same type
+            if (effectiveDefault && resolvedType != FinancialAccountType.STAFF_ECERAN) {
+                existingAccounts
+                    .filter { it.resolvedType() == resolvedType && it.id != docRef.id && it.defaultQuickPay }
+                    .forEach { sibling ->
+                        batch.update(
+                            colRef.document(sibling.id),
+                            mapOf(
+                                "defaultQuickPay" to false,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+            }
+
+            if (isExistingStored) {
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "name" to cleanName,
+                        "accountType" to resolvedType.name,
+                        "bankName" to cleanBankName,
+                        "accountNumber" to cleanAccountNumber,
+                        "accountHolderName" to cleanHolder,
+                        "initialBalance" to cleanInitial,
+                        "defaultQuickPay" to effectiveDefault,
+                        "archived" to account.archived,
+                        "linkedStaffId" to cleanLinkedStaffId,
+                        "linkedStaffName" to cleanLinkedStaffName,
+                        "sortOrder" to cleanSortOrder,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                val nextSortOrder = if (cleanSortOrder > 0L) {
+                    cleanSortOrder
+                } else {
+                    ((existingAccounts.maxOfOrNull { it.sortOrder } ?: 0L) + 1L).coerceAtMost(10000L)
+                }
+                batch.set(
+                    docRef,
+                    linkedMapOf<String, Any>(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "accountType" to resolvedType.name,
+                        "bankName" to cleanBankName,
+                        "accountNumber" to cleanAccountNumber,
+                        "accountHolderName" to cleanHolder,
+                        "initialBalance" to cleanInitial,
+                        "defaultQuickPay" to effectiveDefault,
+                        "archived" to account.archived,
+                        "linkedStaffId" to cleanLinkedStaffId,
+                        "linkedStaffName" to cleanLinkedStaffName,
+                        "sortOrder" to nextSortOrder,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val task = batch.commit()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+
+            Result.success(
+                account.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    name = cleanName,
+                    accountType = resolvedType.name,
+                    bankName = cleanBankName,
+                    accountNumber = cleanAccountNumber,
+                    accountHolderName = cleanHolder,
+                    initialBalance = cleanInitial,
+                    defaultQuickPay = effectiveDefault,
+                    linkedStaffId = cleanLinkedStaffId,
+                    linkedStaffName = cleanLinkedStaffName
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setDefaultQuickPayAccount(
+        account: FinancialAccount,
+        existingAccounts: List<FinancialAccount>,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Result<Unit> {
+        return saveFinancialAccount(
+            account = account.copy(defaultQuickPay = true, archived = false),
+            existingAccounts = existingAccounts,
+            existingProfile = existingProfile,
+            isOnline = isOnline
+        ).map { Unit }
+    }
+
+    suspend fun toggleStaffEceranAccount(
+        staffId: String,
+        staffName: String,
+        enabled: Boolean,
+        existingAccounts: List<FinancialAccount>,
+        isOnline: Boolean
+    ): Result<FinancialAccount?> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/financialAccounts"
+        return try {
+            val uid = requireUserId()
+            val cleanStaffId = staffId.trim().take(128)
+            val cleanStaffName = staffName.trim().take(80).ifBlank { "Karyawan" }
+            require(cleanStaffId.isNotEmpty()) { "ID karyawan tidak valid." }
+
+            val colRef = db.collection("users").document(uid).collection("financialAccounts")
+            val existingWallet = existingAccounts.firstOrNull {
+                it.resolvedType() == FinancialAccountType.STAFF_ECERAN &&
+                    it.linkedStaffId.equals(cleanStaffId, ignoreCase = true)
+            }
+
+            if (existingWallet != null) {
+                val docRef = colRef.document(existingWallet.id)
+                docPath = docRef.path
+                val task = docRef.update(
+                    mapOf(
+                        "archived" to !enabled,
+                        "linkedStaffName" to cleanStaffName,
+                        "name" to "Kas Eceran • $cleanStaffName".take(80),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (isOnline) task.await() else task.addOnFailureListener {
+                    handleFirestoreError(it, OperationType.UPDATE, docPath)
+                }
+                Result.success(existingWallet.copy(archived = !enabled, linkedStaffName = cleanStaffName))
+            } else if (enabled) {
+                val safeSlug = cleanStaffId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(64)
+                val docId = "staff_eceran_$safeSlug".take(120)
+                val docRef = colRef.document(docId)
+                docPath = docRef.path
+                val nextSort = ((existingAccounts.maxOfOrNull { it.sortOrder } ?: 10L) + 1L).coerceAtMost(10000L)
+                val walletName = "Kas Eceran • $cleanStaffName".take(80)
+                val payload = linkedMapOf<String, Any>(
+                    "userId" to uid,
+                    "name" to walletName,
+                    "accountType" to FinancialAccountType.STAFF_ECERAN.name,
+                    "bankName" to "",
+                    "accountNumber" to "",
+                    "accountHolderName" to "",
+                    "initialBalance" to 0.0,
+                    "defaultQuickPay" to false,
+                    "archived" to false,
+                    "linkedStaffId" to cleanStaffId,
+                    "linkedStaffName" to cleanStaffName,
+                    "sortOrder" to nextSort,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val task = docRef.set(payload)
+                if (isOnline) task.await() else task.addOnFailureListener {
+                    handleFirestoreError(it, OperationType.CREATE, docPath)
+                }
+                Result.success(
+                    FinancialAccount(
+                        id = docId,
+                        userId = uid,
+                        name = walletName,
+                        accountType = FinancialAccountType.STAFF_ECERAN.name,
+                        linkedStaffId = cleanStaffId,
+                        linkedStaffName = cleanStaffName,
+                        sortOrder = nextSort
+                    )
+                )
+            } else {
+                Result.success(null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFinancialAccount(accountId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/financialAccounts/$accountId"
+        return try {
+            val uid = requireUserId()
+            require(accountId.isNotBlank()) { "ID akun tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("financialAccounts").document(accountId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== MODULE 2: NON-OPERATIONAL FINANCE (CAPEX, PRIVE, PERSONAL) ====================
+
+    fun observeNonOperationalEntries(userId: String): Flow<List<com.example.data.model.NonOperationalEntry>> = flow {
+        require(userId.isNotBlank()) { "User ID kosong" }
+        val colRef = db.collection("users").document(userId).collection("nonOperationalEntries")
+        val path = colRef.path
+        emitAll(
+            colRef
+                .orderBy("entryDateMillis", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        com.example.data.model.NonOperationalEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveNonOperationalEntry(
+        entry: com.example.data.model.NonOperationalEntry,
+        isOnline: Boolean
+    ): Result<com.example.data.model.NonOperationalEntry> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/nonOperationalEntries"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = entry.title.trim().take(120)
+            require(cleanTitle.isNotEmpty()) { "Nama aset / keterangan wajib diisi." }
+            require(entry.amount > 0.0) { "Nominal harus lebih dari Rp 0." }
+            val resolvedType = entry.resolvedType()
+            val resolvedSource = entry.resolvedFundingSource()
+            val colRef = db.collection("users").document(uid).collection("nonOperationalEntries")
+            val docRef = if (entry.id.isNotBlank()) colRef.document(entry.id) else colRef.document()
+            docPath = docRef.path
+
+            val payload = linkedMapOf<String, Any>(
+                "userId" to uid,
+                "entryDateMillis" to entry.entryDateMillis.coerceAtLeast(0L),
+                "entryType" to resolvedType.name,
+                "title" to cleanTitle,
+                "assetCategory" to entry.assetCategory.trim().take(60),
+                "fundingSource" to resolvedSource.name,
+                "accountId" to if (resolvedSource.affectsBusinessCash) entry.accountId.trim().take(128) else "",
+                "accountName" to if (resolvedSource.affectsBusinessCash) entry.accountName.trim().take(80) else "Dompet Pribadi",
+                "amount" to entry.amount,
+                "note" to entry.note.trim().take(240),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (entry.id.isBlank()) {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            val task = if (entry.id.isBlank()) docRef.set(payload) else docRef.set(payload, com.google.firebase.firestore.SetOptions.merge())
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.WRITE, docPath)
+                }
+            }
+            Result.success(
+                entry.copy(
+                    id = docRef.id,
+                    userId = uid,
+                    title = cleanTitle,
+                    entryType = resolvedType.name,
+                    fundingSource = resolvedSource.name
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNonOperationalEntry(entryId: String, isOnline: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/nonOperationalEntries/$entryId"
+        return try {
+            val uid = requireUserId()
+            require(entryId.isNotBlank()) { "ID jurnal tidak valid." }
+            val docRef = db.collection("users").document(uid)
+                .collection("nonOperationalEntries").document(entryId)
+            docPath = docRef.path
+            val task = docRef.delete()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnFailureListener { err ->
+                    handleFirestoreError(err, OperationType.DELETE, docPath)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveStoreUnit(
+        ownerUid: String,
+        unitName: String,
+        existingUnitCatalogEntries: List<CatalogEntry>,
+        seedUnitsIfEmpty: List<String>,
+        isOnline: Boolean
+    ): Result<String> {
+        val cleanUnit = unitName.trim().take(30)
+        if (cleanUnit.isEmpty()) return Result.failure(IllegalArgumentException("Nama satuan wajib diisi."))
+        var docPath = "users/$ownerUid/catalog"
+        return try {
+            val uid = requireUserId()
+            require(uid == ownerUid) { "Hanya Admin yang dapat mengelola satuan Toko." }
+            val colRef = db.collection("users").document(ownerUid).collection("catalog")
+            val batch = db.batch()
+
+            if (existingUnitCatalogEntries.isEmpty()) {
+                seedUnitsIfEmpty
+                    .map { it.trim().take(30) }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase(Locale("id", "ID")) }
+                    .forEach { seed ->
+                        val docId = buildCatalogDocId(CatalogType.STORE_UNIT, seed)
+                        batch.set(
+                            colRef.document(docId),
+                            mapOf(
+                                "userId" to ownerUid,
+                                "entryType" to CatalogType.STORE_UNIT.name,
+                                "name" to seed,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+            }
+
+            val newDocId = buildCatalogDocId(CatalogType.STORE_UNIT, cleanUnit)
+            docPath = "users/$ownerUid/catalog/$newDocId"
+            batch.set(
+                colRef.document(newDocId),
+                mapOf(
+                    "userId" to ownerUid,
+                    "entryType" to CatalogType.STORE_UNIT.name,
+                    "name" to cleanUnit,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val task = batch.commit()
+            if (isOnline) task.await()
+            Result.success(cleanUnit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renameStoreUnitCatalog(
+        ownerUid: String,
+        oldUnit: String,
+        newUnit: String,
+        existingUnitCatalogEntries: List<CatalogEntry>,
+        currentEffectiveUnits: List<String>,
+        isOnline: Boolean
+    ): Result<String> {
+        val cleanOld = oldUnit.trim()
+        val cleanNew = newUnit.trim().take(30)
+        if (cleanNew.isEmpty()) return Result.failure(IllegalArgumentException("Nama satuan baru wajib diisi."))
+        var docPath = "users/$ownerUid/catalog"
+        return try {
+            val uid = requireUserId()
+            require(uid == ownerUid) { "Hanya Admin yang dapat mengubah nama satuan Toko." }
+            val colRef = db.collection("users").document(ownerUid).collection("catalog")
+            val batch = db.batch()
+            val idLocale = Locale("id", "ID")
+
+            if (existingUnitCatalogEntries.isEmpty()) {
+                val replacedList = currentEffectiveUnits
+                    .map { unit ->
+                        if (unit.trim().equals(cleanOld, ignoreCase = true)) cleanNew else unit.trim()
+                    }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase(idLocale) }
+                replacedList.forEach { u ->
+                    val docId = buildCatalogDocId(CatalogType.STORE_UNIT, u)
+                    batch.set(
+                        colRef.document(docId),
+                        mapOf(
+                            "userId" to ownerUid,
+                            "entryType" to CatalogType.STORE_UNIT.name,
+                            "name" to u,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            } else {
+                existingUnitCatalogEntries
+                    .filter { it.name.trim().equals(cleanOld, ignoreCase = true) && it.id.isNotBlank() }
+                    .forEach { oldEntry ->
+                        batch.delete(colRef.document(oldEntry.id))
+                    }
+                val newDocId = buildCatalogDocId(CatalogType.STORE_UNIT, cleanNew)
+                docPath = "users/$ownerUid/catalog/$newDocId"
+                batch.set(
+                    colRef.document(newDocId),
+                    mapOf(
+                        "userId" to ownerUid,
+                        "entryType" to CatalogType.STORE_UNIT.name,
+                        "name" to cleanNew,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val task = batch.commit()
+            if (isOnline) task.await()
+            Result.success(cleanNew)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     private fun buildCatalogDocId(type: CatalogType, rawName: String): String {
         val prefix = when (type) {
             CatalogType.SELLER -> "seller_"
             CatalogType.BUYER -> "buyer_"
             CatalogType.COMMODITY -> "commodity_"
             CatalogType.EXPENSE_CATEGORY -> "expense_cat_"
+            CatalogType.STORE_UNIT -> "store_unit_"
         }
         val slug = rawName.trim()
             .lowercase(Locale("id", "ID"))

@@ -266,28 +266,40 @@ private fun TransactionDetailBody(
                     color = MaterialTheme.colorScheme.secondary
                 )
                 paymentHistory.forEach { ph ->
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ph.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = Formatters.formatDateTime(ph.dateMillis),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                text = ph.label,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = Formatters.formatRupiah(ph.amount),
+                                style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                        if (ph.detail.isNotBlank()) {
                             Text(
-                                text = Formatters.formatDateTime(ph.dateMillis),
+                                text = ph.detail,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.tertiary
                             )
                         }
-                        Text(
-                            text = Formatters.formatRupiah(ph.amount),
-                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                     }
                 }
                 if (tx.unpaidAmount > 0.5) {
@@ -311,10 +323,19 @@ private fun TransactionDetailBody(
                     )
                 }
                 if (tx.cashPaid > 0.0) {
-                    RiwayatDetailRow("Bayar Kas Tunai", Formatters.formatRupiah(tx.cashPaid))
+                    val cashLbl = if (tx.cashAccountName.isNotBlank()) "Tunai (${tx.cashAccountName})" else "Bayar Kas Tunai"
+                    RiwayatDetailRow(cashLbl, Formatters.formatRupiah(tx.cashPaid))
                 }
                 if (tx.bankPaid > 0.0) {
-                    RiwayatDetailRow("Bayar Kas Bank", Formatters.formatRupiah(tx.bankPaid))
+                    val bankLbl = if (tx.bankAccountName.isNotBlank()) "Bank (${tx.bankAccountName})" else "Bayar Kas Bank"
+                    RiwayatDetailRow(bankLbl, Formatters.formatRupiah(tx.bankPaid))
+                    if (tx.bankTransferDetail.isNotBlank()) {
+                        Text(
+                            text = tx.bankTransferDetail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
                 }
                 if (tx.unpaidAmount > 0.5) {
                     RiwayatDetailRow(
@@ -630,28 +651,40 @@ private fun SaleDetailBody(
                     color = MaterialTheme.colorScheme.secondary
                 )
                 paymentHistory.forEach { ph ->
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ph.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = Formatters.formatDateTime(ph.dateMillis),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                text = ph.label,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = Formatters.formatRupiah(ph.amount),
+                                style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                        if (ph.detail.isNotBlank()) {
                             Text(
-                                text = Formatters.formatDateTime(ph.dateMillis),
+                                text = ph.detail,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.tertiary
                             )
                         }
-                        Text(
-                            text = Formatters.formatRupiah(ph.amount),
-                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                     }
                 }
                 if (sale.unpaidAmount > 0.5) {
@@ -670,8 +703,17 @@ private fun SaleDetailBody(
                         valueColor = MaterialTheme.colorScheme.secondary
                     )
                 }
-                RiwayatDetailRow("Masuk Kas Tunai", Formatters.formatRupiah(sale.cashReceived))
-                RiwayatDetailRow("Masuk Kas Bank", Formatters.formatRupiah(sale.bankReceived))
+                val cashLbl = if (sale.cashAccountName.isNotBlank()) "Tunai (${sale.cashAccountName})" else "Masuk Kas Tunai"
+                val bankLbl = if (sale.bankAccountName.isNotBlank()) "Bank (${sale.bankAccountName})" else "Masuk Kas Bank"
+                RiwayatDetailRow(cashLbl, Formatters.formatRupiah(sale.cashReceived))
+                RiwayatDetailRow(bankLbl, Formatters.formatRupiah(sale.bankReceived))
+                if (sale.bankTransferDetail.isNotBlank()) {
+                    Text(
+                        text = sale.bankTransferDetail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
                 if (sale.unpaidAmount > 0.5) {
                     RiwayatDetailRow(
                         "Sisa Belum Bayar",

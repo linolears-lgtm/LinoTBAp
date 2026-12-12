@@ -54,17 +54,22 @@ import com.example.data.model.DebtActionMode
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
+import com.example.data.model.StorePurchase
+import com.example.data.model.StoreSale
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
+import com.example.domain.MultiAccountFinancialSnapshot
 import com.example.domain.NoteAllocationMode
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
 import com.example.domain.PlannedNoteAllocation
+import com.example.domain.TransferDetailFormatter
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.InlineSignedBalanceChip
 import com.example.ui.components.KeyboardAwareFormDialog
 import com.example.ui.components.bringIntoViewOnFocus
+import com.example.ui.screens.ledger.AccountPickerDropdown
 import com.example.ui.theme.TabularNumericStyle
 import kotlin.math.abs
 
@@ -74,23 +79,93 @@ fun DebtMovementDialog(
     allPurchases: List<WeighingTransaction>,
     allSales: List<SalesTransaction>,
     defaultActionMode: DebtActionMode,
+    accountSnapshot: MultiAccountFinancialSnapshot = MultiAccountFinancialSnapshot(),
+    allStorePurchases: List<StorePurchase> = emptyList(),
+    allStoreSales: List<StoreSale> = emptyList(),
+    defaultSourceModule: String = "HASIL_BUMI",
     onDismiss: () -> Unit,
     onSave: (DebtLedgerEntry, List<PlannedNoteAllocation>) -> Unit
 ) {
     var actionMode by remember(party.key, defaultActionMode) { mutableStateOf(defaultActionMode) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+    var selectedCashAccountId by remember(accountSnapshot.defaultCashAccount?.account?.id) {
+        mutableStateOf(
+            accountSnapshot.defaultCashAccount?.account?.id
+                ?: accountSnapshot.cashAccounts.firstOrNull()?.account?.id.orEmpty()
+        )
+    }
+    var selectedBankAccountId by remember(accountSnapshot.defaultBankAccount?.account?.id) {
+        mutableStateOf(
+            accountSnapshot.defaultBankAccount?.account?.id
+                ?: accountSnapshot.bankAccounts.firstOrNull()?.account?.id.orEmpty()
+        )
+    }
+    var counterpartyBankName by remember(party.key, party.savedContact?.bankName) {
+        mutableStateOf(party.savedContact?.bankName.orEmpty())
+    }
+    var counterpartyAccountNumber by remember(party.key, party.savedContact?.bankAccountNumber) {
+        mutableStateOf(party.savedContact?.bankAccountNumber.orEmpty())
+    }
+    var counterpartyAccountHolder by remember(party.key, party.savedContact?.bankAccountHolder) {
+        mutableStateOf(
+            party.savedContact?.bankAccountHolder?.ifBlank { party.name } ?: party.name
+        )
+    }
     var amountInput by remember { mutableStateOf("") }
     var noteInput by remember { mutableStateOf("") }
     var allocationMode by remember { mutableStateOf(NoteAllocationMode.AUTO_OLDEST) }
     var selectedManualIds by remember(party.key) { mutableStateOf(setOf<String>()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val unpaidCandidates = remember(party.key, actionMode, allPurchases, allSales) {
+    val activeCashAccount = remember(accountSnapshot.cashAccounts, selectedCashAccountId) {
+        accountSnapshot.cashAccounts.firstOrNull { it.account.id == selectedCashAccountId }
+            ?: accountSnapshot.defaultCashAccount
+            ?: accountSnapshot.cashAccounts.firstOrNull()
+    }
+    val activeBankAccount = remember(accountSnapshot.bankAccounts, selectedBankAccountId) {
+        accountSnapshot.bankAccounts.firstOrNull { it.account.id == selectedBankAccountId }
+            ?: accountSnapshot.defaultBankAccount
+            ?: accountSnapshot.bankAccounts.firstOrNull()
+    }
+    val activeAccountLabel = if (selectedMethod == PaymentMethod.BANK) {
+        activeBankAccount?.account?.name?.ifBlank { selectedMethod.label } ?: selectedMethod.label
+    } else {
+        activeCashAccount?.account?.name?.ifBlank { selectedMethod.label } ?: selectedMethod.label
+    }
+    val bankTransferDetail = remember(
+        selectedMethod,
+        actionMode,
+        activeBankAccount,
+        counterpartyBankName,
+        counterpartyAccountNumber,
+        counterpartyAccountHolder
+    ) {
+        if (selectedMethod != PaymentMethod.BANK) ""
+        else if (actionMode == DebtActionMode.BAYAR) {
+            TransferDetailFormatter.buildPurchaseTransferDetail(
+                warehouseBank = activeBankAccount?.account,
+                customerBankName = counterpartyBankName,
+                customerAccountNumber = counterpartyAccountNumber,
+                customerAccountHolder = counterpartyAccountHolder
+            )
+        } else {
+            TransferDetailFormatter.buildSaleTransferDetail(
+                warehouseBank = activeBankAccount?.account,
+                customerBankName = counterpartyBankName,
+                customerAccountNumber = counterpartyAccountNumber,
+                customerAccountHolder = counterpartyAccountHolder
+            )
+        }
+    }
+
+    val unpaidCandidates = remember(party.key, actionMode, allPurchases, allSales, allStorePurchases, allStoreSales) {
         PartyBalanceCalculator.buildUnpaidNoteCandidates(
             party = party,
             actionMode = actionMode,
             purchases = allPurchases,
-            sales = allSales
+            sales = allSales,
+            storePurchases = allStorePurchases,
+            storeSales = allStoreSales
         )
     }
 
@@ -224,15 +299,25 @@ fun DebtMovementDialog(
                         }.take(160)
                     }
 
+                    val chosenAccount = if (selectedMethod == PaymentMethod.BANK) activeBankAccount else activeCashAccount
+                    val resolvedSourceModule = when {
+                        allocationPlan.allocations.isNotEmpty() && allocationPlan.allocations.all { it.note.isStoreModule } -> "TOKO_BARANG"
+                        allocationPlan.allocations.isNotEmpty() && allocationPlan.allocations.none { it.note.isStoreModule } -> "HASIL_BUMI"
+                        else -> defaultSourceModule
+                    }
                     onSave(
                         DebtLedgerEntry(
                             contactType = party.contactType.name,
                             contactName = party.name,
                             entryType = storedType.name,
                             paymentMethod = selectedMethod.name,
+                            accountId = chosenAccount?.account?.id.orEmpty(),
+                            accountName = chosenAccount?.account?.name.orEmpty(),
+                            bankTransferDetail = bankTransferDetail,
                             amount = amount,
                             entryDateMillis = System.currentTimeMillis(),
-                            note = autoNote
+                            note = autoNote,
+                            sourceModule = resolvedSourceModule
                         ),
                         allocationPlan.allocations
                     )
@@ -388,6 +473,102 @@ fun DebtMovementDialog(
                     )
                 }
 
+                // Specific Cash or Bank Account selector
+                if (selectedMethod == PaymentMethod.CASH && accountSnapshot.cashAccounts.isNotEmpty()) {
+                    AccountPickerDropdown(
+                        label = if (actionMode == DebtActionMode.BAYAR) "Keluar dari Akun Kas Tunai" else "Masuk ke Akun Kas Tunai",
+                        accounts = accountSnapshot.cashAccounts,
+                        selectedAccountId = activeCashAccount?.account?.id.orEmpty(),
+                        onSelect = { selectedCashAccountId = it.account.id },
+                        testTagPrefix = "debt_cash_account"
+                    )
+                } else if (selectedMethod == PaymentMethod.BANK) {
+                    if (accountSnapshot.bankAccounts.isNotEmpty()) {
+                        AccountPickerDropdown(
+                            label = if (actionMode == DebtActionMode.BAYAR) "Rekening Bank Gudang (Pengirim)" else "Rekening Bank Gudang (Penerima)",
+                            accounts = accountSnapshot.bankAccounts,
+                            selectedAccountId = activeBankAccount?.account?.id.orEmpty(),
+                            onSelect = { selectedBankAccountId = it.account.id },
+                            testTagPrefix = "debt_bank_account"
+                        )
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = cs.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, cs.tertiary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (actionMode == DebtActionMode.BAYAR) {
+                                    "REKENING TUJUAN (${party.name.uppercase()})"
+                                } else {
+                                    "REKENING PENGIRIM (${party.name.uppercase()})"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.tertiary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedTextField(
+                                value = counterpartyBankName,
+                                onValueChange = { counterpartyBankName = it.take(80) },
+                                label = { Text("Nama Bank Lawan") },
+                                placeholder = { Text("Contoh: BANK BRI / BNI / MANDIRI") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
+                                    .testTag("debt_counterparty_bank_name")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = counterpartyAccountNumber,
+                                    onValueChange = { counterpartyAccountNumber = it.take(60) },
+                                    label = { Text("No. Rekening") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = TabularNumericStyle.copy(fontSize = 13.sp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bringIntoViewOnFocus()
+                                        .testTag("debt_counterparty_bank_number")
+                                )
+                                OutlinedTextField(
+                                    value = counterpartyAccountHolder,
+                                    onValueChange = { counterpartyAccountHolder = it.take(100) },
+                                    label = { Text("Atas Nama") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bringIntoViewOnFocus()
+                                        .testTag("debt_counterparty_bank_holder")
+                                )
+                            }
+                            if (bankTransferDetail.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = cs.tertiaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Ket. Nota: $bankTransferDetail",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (errorText != null) {
                     Text(
                         text = errorText.orEmpty(),
@@ -518,12 +699,29 @@ fun DebtMovementDialog(
                                         )
 
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${Formatters.formatDateTime(note.dateMillis)} • ${note.commodityName}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = if (note.isStoreModule) cs.tertiaryContainer else cs.secondaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = if (note.isStoreModule) "Toko" else "Hasil Bumi",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                                        color = if (note.isStoreModule) cs.onTertiaryContainer else cs.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${Formatters.formatDateTime(note.dateMillis)} • ${note.commodityName}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
                                             Text(
                                                 text = "Sisa nota: ${Formatters.formatRupiah(note.currentUnpaid)}",
                                                 style = TabularNumericStyle.copy(fontSize = 11.sp),
@@ -628,7 +826,7 @@ fun DebtMovementDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "SIMULASI PERUBAHAN SALDO (${selectedMethod.label.uppercase()})",
+                            text = "SIMULASI PERUBAHAN SALDO (${activeAccountLabel.uppercase()})",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = cs.onSurfaceVariant
                         )
@@ -655,9 +853,9 @@ fun DebtMovementDialog(
                         if (parsedAmount > 0.5) {
                             HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
                             val cashEffect = if (actionMode == DebtActionMode.BAYAR) {
-                                "${selectedMethod.label} berkurang ${Formatters.formatRupiah(parsedAmount)}"
+                                "$activeAccountLabel berkurang ${Formatters.formatRupiah(parsedAmount)}"
                             } else {
-                                "${selectedMethod.label} bertambah ${Formatters.formatRupiah(parsedAmount)}"
+                                "$activeAccountLabel bertambah ${Formatters.formatRupiah(parsedAmount)}"
                             }
                             Text(
                                 text = cashEffect,

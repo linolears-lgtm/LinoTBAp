@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.FinancialAccountType
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.UiState
@@ -91,6 +92,7 @@ import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.domain.GlobalPeriodMode
 import com.example.domain.GlobalReportCalculator
+import com.example.domain.MultiAccountFinancialSnapshot
 import com.example.ui.components.AdminPinDeleteConfirmDialog
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
@@ -98,6 +100,7 @@ import com.example.ui.components.KeyboardAwareFormDialog
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.ledger.AccountPickerDropdown
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
@@ -127,6 +130,7 @@ fun ExpenseBookScreen(
     val expensesState by appViewModel.expensesState.collectAsStateWithLifecycle()
     val savedExpenseCategories by appViewModel.savedExpenseCategories.collectAsStateWithLifecycle()
     val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -856,6 +860,7 @@ fun ExpenseBookScreen(
         ExpenseFormDialog(
             initialEntry = null,
             savedCategories = savedExpenseCategories,
+            accountSnapshot = multiAccountSnapshot,
             onDismiss = { showCreateDialog = false },
             onSubmit = { newEntry ->
                 appViewModel.saveExpense(
@@ -870,6 +875,7 @@ fun ExpenseBookScreen(
         ExpenseFormDialog(
             initialEntry = target,
             savedCategories = savedExpenseCategories,
+            accountSnapshot = multiAccountSnapshot,
             onDismiss = { editingExpense = null },
             onSubmit = { updatedEntry ->
                 appViewModel.updateExpense(
@@ -1002,9 +1008,11 @@ private fun ExpenseItemCard(
                             color = methodAccent.copy(alpha = 0.14f)
                         ) {
                             Text(
-                                text = method.label,
+                                text = exp.accountName.ifBlank { method.label },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = methodAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
@@ -1077,10 +1085,14 @@ private fun ExpenseItemCard(
 private fun ExpenseFormDialog(
     initialEntry: ExpenseEntry?,
     savedCategories: List<String>,
+    accountSnapshot: MultiAccountFinancialSnapshot,
     onDismiss: () -> Unit,
     onSubmit: (ExpenseEntry) -> Unit
 ) {
     val isEdit = initialEntry != null
+    val availableAccounts = remember(accountSnapshot) {
+        accountSnapshot.cashAccounts + accountSnapshot.bankAccounts + accountSnapshot.staffEceranAccounts
+    }
     var categoryName by remember(initialEntry) {
         mutableStateOf(initialEntry?.categoryName.orEmpty())
     }
@@ -1093,8 +1105,27 @@ private fun ExpenseFormDialog(
             }
         )
     }
-    var selectedMethod by remember(initialEntry) {
-        mutableStateOf(initialEntry?.resolvedPaymentMethod() ?: PaymentMethod.CASH)
+    var selectedAccountId by remember(initialEntry, availableAccounts) {
+        val initId = initialEntry?.accountId?.takeIf { id -> availableAccounts.any { it.account.id == id } }
+            ?: if (initialEntry?.resolvedPaymentMethod() == PaymentMethod.BANK) {
+                accountSnapshot.defaultBankAccount?.account?.id
+            } else {
+                accountSnapshot.defaultCashAccount?.account?.id
+            }
+            ?: availableAccounts.firstOrNull()?.account?.id.orEmpty()
+        mutableStateOf(initId)
+    }
+    val selectedAccount = remember(availableAccounts, selectedAccountId) {
+        availableAccounts.firstOrNull { it.account.id == selectedAccountId } ?: availableAccounts.firstOrNull()
+    }
+    var selectedMethod by remember(initialEntry, selectedAccount) {
+        mutableStateOf(
+            when (selectedAccount?.account?.resolvedType()) {
+                FinancialAccountType.BANK -> PaymentMethod.BANK
+                FinancialAccountType.CASH, FinancialAccountType.STAFF_ECERAN -> PaymentMethod.CASH
+                null -> initialEntry?.resolvedPaymentMethod() ?: PaymentMethod.CASH
+            }
+        )
     }
     var expenseDateMillis by remember(initialEntry) {
         mutableLongStateOf(initialEntry?.expenseDateMillis ?: System.currentTimeMillis())
@@ -1127,12 +1158,19 @@ private fun ExpenseFormDialog(
                             validationError = "Nominal pengeluaran harus lebih dari Rp 0."
                         }
                         else -> {
+                            val resolvedMethod = when (selectedAccount?.account?.resolvedType()) {
+                                FinancialAccountType.BANK -> PaymentMethod.BANK
+                                FinancialAccountType.CASH, FinancialAccountType.STAFF_ECERAN -> PaymentMethod.CASH
+                                null -> selectedMethod
+                            }
                             val entry = ExpenseEntry(
                                 id = initialEntry?.id.orEmpty(),
                                 userId = initialEntry?.userId.orEmpty(),
                                 categoryName = cleanCategory.take(120),
                                 amount = parsedAmount,
-                                paymentMethod = selectedMethod.name,
+                                paymentMethod = resolvedMethod.name,
+                                accountId = selectedAccount?.account?.id.orEmpty(),
+                                accountName = selectedAccount?.account?.name.orEmpty(),
                                 note = noteInput.trim().take(300),
                                 expenseDateMillis = expenseDateMillis,
                                 createdAt = initialEntry?.createdAt,
@@ -1205,33 +1243,50 @@ private fun ExpenseFormDialog(
                     .testTag("expense_amount_input")
             )
 
-            // Payment source chips
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Sumber Dana (Potong Saldo)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Payment source selector (multi-account Cash / Bank / Staff Eceran)
+            if (availableAccounts.isNotEmpty()) {
+                AccountPickerDropdown(
+                    label = "Sumber Dana (Potong Saldo Akun)",
+                    accounts = availableAccounts,
+                    selectedAccountId = selectedAccount?.account?.id.orEmpty(),
+                    onSelect = { picked ->
+                        selectedAccountId = picked.account.id
+                        selectedMethod = if (picked.account.resolvedType() == FinancialAccountType.BANK) {
+                            PaymentMethod.BANK
+                        } else {
+                            PaymentMethod.CASH
+                        }
+                    },
+                    testTagPrefix = "expense_account_picker"
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedMethod == PaymentMethod.CASH,
-                        onClick = { selectedMethod = PaymentMethod.CASH },
-                        label = { Text("Kas Tunai") },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("expense_method_cash")
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Sumber Dana (Potong Saldo)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    FilterChip(
-                        selected = selectedMethod == PaymentMethod.BANK,
-                        onClick = { selectedMethod = PaymentMethod.BANK },
-                        label = { Text("Kas Bank") },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("expense_method_bank")
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedMethod == PaymentMethod.CASH,
+                            onClick = { selectedMethod = PaymentMethod.CASH },
+                            label = { Text("Kas Tunai") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("expense_method_cash")
+                        )
+                        FilterChip(
+                            selected = selectedMethod == PaymentMethod.BANK,
+                            onClick = { selectedMethod = PaymentMethod.BANK },
+                            label = { Text("Kas Bank") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("expense_method_bank")
+                        )
+                    }
                 }
             }
 

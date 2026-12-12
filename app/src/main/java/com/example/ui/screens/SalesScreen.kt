@@ -86,15 +86,19 @@ import com.example.data.model.UiState
 import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.domain.PartyBalanceCalculator
+import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
 import com.example.domain.ThousandRoundingMode
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.MultiAccountPaymentSection
 import com.example.ui.components.PartyBalanceNotaBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.ledger.CompactAccountChipRow
+import com.example.ui.screens.ledger.CounterpartyBankTransferCard
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.domain.ReceiptDataBuilder
@@ -124,6 +128,7 @@ fun SalesScreen(
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
 
     val matchedBuyerSummary = remember(partySummaries, state.buyerName) {
         if (state.buyerName.isBlank()) {
@@ -155,6 +160,14 @@ fun SalesScreen(
             sales = existingSales,
             defaultCommodity = savedCommodities.firstOrNull()
         )
+    }
+
+    LaunchedEffect(multiAccountSnapshot) {
+        salesViewModel.syncDefaultAccounts(multiAccountSnapshot)
+    }
+
+    LaunchedEffect(matchedBuyerSummary?.key, matchedBuyerSummary?.savedContact, state.buyerName) {
+        salesViewModel.prefillCounterpartyBank(matchedBuyerSummary?.savedContact, state.buyerName)
     }
 
     LaunchedEffect(state.highlightPaymentSelection, state.highlightPriceInput, useSplitPane) {
@@ -1156,88 +1169,54 @@ fun SalesScreen(
                                 }
                             }
 
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                val isFullCash = state.paymentSelection == PaymentFlowSelection.FULL_CASH
-                                val isFullBank = state.paymentSelection == PaymentFlowSelection.FULL_BANK
-                                val isNotFullyPaid = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID
+                            val salesAccounts = (multiAccountSnapshot.cashAccounts + multiAccountSnapshot.bankAccounts).map { it.account }
+                            val salesDrafts = PaymentAllocationHelper.deriveDisplayDrafts(
+                                explicitDrafts = state.paymentDrafts,
+                                cashAmount = state.cashReceived,
+                                bankAmount = state.bankReceived,
+                                selectedCashAccountId = state.selectedCashAccountId,
+                                selectedBankAccountId = state.selectedBankAccountId,
+                                paymentSelection = state.paymentSelection,
+                                allAccounts = salesAccounts,
+                                idPrefix = "hb_sales"
+                            )
+                            val salesPaySummary = PaymentAllocationHelper.summarize(salesDrafts, state.remainingAfterOffset)
 
-                                FilterChip(
-                                    selected = isFullCash,
-                                    onClick = { salesViewModel.receiveFullCash() },
-                                    label = { Text("Lunas Tunai", fontSize = 11.sp, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.Payments,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("sales_full_cash_chip")
-                                )
-                                FilterChip(
-                                    selected = isFullBank,
-                                    onClick = { salesViewModel.receiveFullBank() },
-                                    label = { Text("Lunas Bank", fontSize = 11.sp, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.AccountBalance,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("sales_full_bank_chip")
-                                )
-                                FilterChip(
-                                    selected = isNotFullyPaid,
-                                    onClick = { salesViewModel.selectNotFullyPaid() },
-                                    label = { Text("Belum Bayar Penuh", fontSize = 11.sp, maxLines = 1) },
-                                    modifier = Modifier.testTag("sales_unpaid_chip")
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = state.cashReceivedInput,
-                                    onValueChange = { salesViewModel.updateCashReceivedInput(it) },
-                                    label = { Text("Masuk Kas Tunai") },
-                                    prefix = { Text("Rp ") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Next
-                                    ),
-                                    visualTransformation = CurrencyVisualTransformation,
-                                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .bringIntoViewOnFocus()
-                                        .testTag("sales_cash_received_input")
-                                )
-                                OutlinedTextField(
-                                    value = state.bankReceivedInput,
-                                    onValueChange = { salesViewModel.updateBankReceivedInput(it) },
-                                    label = { Text("Masuk Kas Bank") },
-                                    prefix = { Text("Rp ") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Decimal,
-                                        imeAction = ImeAction.Done
-                                    ),
-                                    visualTransformation = CurrencyVisualTransformation,
-                                    textStyle = TabularNumericStyle.copy(fontSize = 14.sp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .bringIntoViewOnFocus()
-                                        .testTag("sales_bank_received_input")
-                                )
-                            }
+                            MultiAccountPaymentSection(
+                                drafts = salesDrafts,
+                                summary = salesPaySummary,
+                                targetInvoiceAmount = state.remainingAfterOffset,
+                                availableAccounts = salesAccounts,
+                                isOutgoingPayment = false,
+                                allowUnpaid = true,
+                                unpaidLabel = "Belum Bayar Penuh (Masuk Piutang)",
+                                creditChipLabel = "Belum Bayar Penuh",
+                                counterpartyBankTitle = "Rekening Pengirim Pembeli (Bisa Diubah)",
+                                counterpartyBankName = state.counterpartyBankName,
+                                counterpartyAccountNumber = state.counterpartyAccountNumber,
+                                counterpartyAccountHolder = state.counterpartyAccountHolder,
+                                transferPreview = state.bankTransferDetail,
+                                onCounterpartyBankChange = salesViewModel::updateCounterpartyBank,
+                                onSelectFullCash = { salesViewModel.receiveFullCash() },
+                                onSelectFullBank = { salesViewModel.receiveFullBank() },
+                                onSelectUnpaid = { salesViewModel.selectNotFullyPaid() },
+                                onUpdateRowAccount = { idx, acc ->
+                                    salesViewModel.updatePaymentRowAccount(idx, acc, salesAccounts)
+                                },
+                                onUpdateRowAmount = { idx, digits ->
+                                    salesViewModel.updatePaymentRowAmount(idx, digits, salesAccounts)
+                                },
+                                onFillRowRemaining = { idx ->
+                                    salesViewModel.fillPaymentRowRemaining(idx, salesAccounts)
+                                },
+                                onAddPaymentRow = { salesViewModel.addPaymentMethodRow(salesAccounts) },
+                                onRemovePaymentRow = { idx ->
+                                    salesViewModel.removePaymentRow(idx, salesAccounts)
+                                },
+                                explicitUnpaidSelected = state.paymentSelection == PaymentFlowSelection.NOT_FULLY_PAID,
+                                isSelectionPending = state.paymentSelection == PaymentFlowSelection.UNSELECTED,
+                                testTagPrefix = "sales_multi_pay"
+                            )
 
                             if (state.totalRevenue > 0.0) {
                                 val offsetNote = if (state.balanceOffset > 0.5) {

@@ -7,6 +7,8 @@ import com.example.data.model.DebtEntryType
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
+import com.example.data.model.StorePurchase
+import com.example.data.model.StoreSale
 import com.example.data.model.WeighingTransaction
 import java.util.Locale
 import kotlin.math.abs
@@ -23,7 +25,9 @@ data class UnpaidNoteCandidate(
     val commodityName: String,
     val totalValue: Double,
     val currentUnpaid: Double,
-    val currentSettled: Double
+    val currentSettled: Double,
+    val collectionName: String = if (isPurchase) "transactions" else "sales",
+    val isStoreModule: Boolean = false
 )
 
 data class PlannedNoteAllocation(
@@ -258,54 +262,111 @@ object PartyBalanceCalculator {
         party: PartyLedgerSummary,
         actionMode: DebtActionMode,
         purchases: List<WeighingTransaction>,
-        sales: List<SalesTransaction>
+        sales: List<SalesTransaction>,
+        storePurchases: List<StorePurchase> = emptyList(),
+        storeSales: List<StoreSale> = emptyList()
     ): List<UnpaidNoteCandidate> {
         val normName = normalizeName(party.name)
-        return when {
-            actionMode == DebtActionMode.BAYAR && party.contactType == ContactType.SUPPLIER -> {
+        val result = mutableListOf<UnpaidNoteCandidate>()
+
+        when (actionMode) {
+            DebtActionMode.BAYAR -> {
                 purchases
                     .filter {
                         it.id.isNotBlank() &&
                             it.unpaidAmount > 0.5 &&
                             normalizeName(it.sellerName) == normName
                     }
-                    .sortedBy { it.transactionDateMillis }
-                    .map { tx ->
-                        UnpaidNoteCandidate(
-                            noteId = tx.id,
-                            isPurchase = true,
-                            dateMillis = tx.transactionDateMillis,
-                            commodityName = tx.commodityName,
-                            totalValue = tx.totalPrice,
-                            currentUnpaid = tx.unpaidAmount.coerceAtLeast(0.0),
-                            currentSettled = tx.settledAmount.coerceAtLeast(0.0)
+                    .forEach { tx ->
+                        result.add(
+                            UnpaidNoteCandidate(
+                                noteId = tx.id,
+                                isPurchase = true,
+                                dateMillis = tx.transactionDateMillis,
+                                commodityName = tx.commodityName,
+                                totalValue = tx.totalPrice,
+                                currentUnpaid = tx.unpaidAmount.coerceAtLeast(0.0),
+                                currentSettled = tx.settledAmount.coerceAtLeast(0.0),
+                                collectionName = "transactions",
+                                isStoreModule = false
+                            )
+                        )
+                    }
+                storePurchases
+                    .filter {
+                        it.id.isNotBlank() &&
+                            it.unpaidAmount > 0.5 &&
+                            normalizeName(it.supplierName) == normName
+                    }
+                    .forEach { sp ->
+                        val itemSummary = sp.items.firstOrNull()?.productName.orEmpty().ifBlank { "Stok Toko" }
+                        val ref = sp.voucherNumber.ifBlank { itemSummary }
+                        result.add(
+                            UnpaidNoteCandidate(
+                                noteId = sp.id,
+                                isPurchase = true,
+                                dateMillis = sp.purchaseDateMillis,
+                                commodityName = "[Toko] Beli $ref",
+                                totalValue = sp.totalAmount,
+                                currentUnpaid = sp.unpaidAmount.coerceAtLeast(0.0),
+                                currentSettled = sp.settledAmount.coerceAtLeast(0.0),
+                                collectionName = "storePurchases",
+                                isStoreModule = true
+                            )
                         )
                     }
             }
 
-            actionMode == DebtActionMode.TERIMA && party.contactType == ContactType.BUYER -> {
+            DebtActionMode.TERIMA -> {
                 sales
                     .filter {
                         it.id.isNotBlank() &&
                             it.unpaidAmount > 0.5 &&
                             normalizeName(it.buyerName) == normName
                     }
-                    .sortedBy { it.saleDateMillis }
-                    .map { sale ->
-                        UnpaidNoteCandidate(
-                            noteId = sale.id,
-                            isPurchase = false,
-                            dateMillis = sale.saleDateMillis,
-                            commodityName = sale.commodityName,
-                            totalValue = sale.totalRevenue,
-                            currentUnpaid = sale.unpaidAmount.coerceAtLeast(0.0),
-                            currentSettled = sale.settledAmount.coerceAtLeast(0.0)
+                    .forEach { sale ->
+                        result.add(
+                            UnpaidNoteCandidate(
+                                noteId = sale.id,
+                                isPurchase = false,
+                                dateMillis = sale.saleDateMillis,
+                                commodityName = sale.commodityName,
+                                totalValue = sale.totalRevenue,
+                                currentUnpaid = sale.unpaidAmount.coerceAtLeast(0.0),
+                                currentSettled = sale.settledAmount.coerceAtLeast(0.0),
+                                collectionName = "sales",
+                                isStoreModule = false
+                            )
+                        )
+                    }
+                storeSales
+                    .filter {
+                        it.id.isNotBlank() &&
+                            it.isApproved &&
+                            !it.quickCashSale &&
+                            it.unpaidAmount > 0.5 &&
+                            normalizeName(it.customerName) == normName
+                    }
+                    .forEach { ss ->
+                        val firstItem = ss.items.firstOrNull()?.productName.orEmpty().ifBlank { "Belanja" }
+                        val ref = ss.orderNumber.ifBlank { firstItem }
+                        result.add(
+                            UnpaidNoteCandidate(
+                                noteId = ss.id,
+                                isPurchase = false,
+                                dateMillis = ss.saleDateMillis,
+                                commodityName = "[Toko] $ref ($firstItem)",
+                                totalValue = ss.totalAmount,
+                                currentUnpaid = ss.unpaidAmount.coerceAtLeast(0.0),
+                                currentSettled = ss.settledAmount.coerceAtLeast(0.0),
+                                collectionName = "storeSales",
+                                isStoreModule = true
+                            )
                         )
                     }
             }
-
-            else -> emptyList()
         }
+        return result.sortedBy { it.dateMillis }
     }
 
     fun computeNoteAllocationPlan(

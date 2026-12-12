@@ -15,8 +15,39 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function authEmailLower() {
+      return (isSignedIn() && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isActiveStaff(userId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(userId)/staffMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(userId)/staffMembers/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function isOwnerOrStaff(userId) {
+      return isOwner(userId) || isActiveStaff(userId);
+    }
+
+    function isAuthorizedUpline(downlineUid) {
+      return isSignedIn() &&
+        authEmailLower() != '' &&
+        exists(/databases/$(database)/documents/uplineLinks/$(downlineUid + '_' + authEmailLower())) &&
+        get(/databases/$(database)/documents/uplineLinks/$(downlineUid + '_' + authEmailLower())).data.active == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 160 && !id.matches('.*/.*');
+    }
+
+    function isValidLinkId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 280 && !id.matches('.*/.*');
     }
 
     function incoming() {
@@ -44,10 +75,14 @@ service cloud.firestore {
         (!('initialBankBalance' in data) || (data.initialBankBalance is number && data.initialBankBalance >= 0)) &&
         (!('adminPinHash' in data) || (data.adminPinHash is string && data.adminPinHash.size() <= 128)) &&
         (!('adminPinSalt' in data) || (data.adminPinSalt is string && data.adminPinSalt.size() <= 64)) &&
-        (!('latestAppVersionCode' in data) || (data.latestAppVersionCode is int && data.latestAppVersionCode >= 0 && data.latestAppVersionCode <= 1000000)) &&
-        (!('latestAppVersionName' in data) || (data.latestAppVersionName is string && data.latestAppVersionName.size() <= 30)) &&
-        (!('appUpdateUrl' in data) || (data.appUpdateUrl is string && data.appUpdateUrl.size() <= 400 && (data.appUpdateUrl == '' || data.appUpdateUrl.matches('^https://.*')))) &&
-        (!('appUpdateNotes' in data) || (data.appUpdateNotes is string && data.appUpdateNotes.size() <= 400)) &&
+        (!('weighingOnlyMode' in data) || data.weighingOnlyMode is bool) &&
+        (!('defaultStaffAllowEceran' in data) || data.defaultStaffAllowEceran is bool) &&
+        (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128)) &&
+        (!('subscriptionStatus' in data) || (data.subscriptionStatus is string && data.subscriptionStatus in ['trial', 'active', 'expired'])) &&
+        (!('trialEndsAt' in data) || data.trialEndsAt is timestamp) &&
+        (!('subscriptionExpiryDate' in data) || data.subscriptionExpiryDate == null || data.subscriptionExpiryDate is timestamp) &&
+        (!('activeProductId' in data) || (data.activeProductId is string && data.activeProductId.size() <= 80)) &&
+        (!('purchaseTokenHash' in data) || (data.purchaseTokenHash is string && data.purchaseTokenHash.size() <= 128)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -113,6 +148,13 @@ service cloud.firestore {
         (!('bankPaid' in data) || (data.bankPaid is number && data.bankPaid >= 0)) &&
         (!('unpaidAmount' in data) || (data.unpaidAmount is number && data.unpaidAmount >= 0)) &&
         (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
+        (!('cashAccountId' in data) || (data.cashAccountId is string && data.cashAccountId.size() <= 128)) &&
+        (!('cashAccountName' in data) || (data.cashAccountName is string && data.cashAccountName.size() <= 80)) &&
+        (!('bankAccountId' in data) || (data.bankAccountId is string && data.bankAccountId.size() <= 128)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 80)) &&
+        (!('bankTransferDetail' in data) || (data.bankTransferDetail is string && data.bankTransferDetail.size() <= 260)) &&
+        (!('paymentAllocations' in data) || (data.paymentAllocations is list && data.paymentAllocations.size() <= 20)) &&
+        (!('noteOffsets' in data) || (data.noteOffsets is list && data.noteOffsets.size() <= 30)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -159,6 +201,13 @@ service cloud.firestore {
         (!('deductionType' in data) || (data.deductionType is string && data.deductionType in ['PERCENT', 'KG'])) &&
         (!('deductionValue' in data) || (data.deductionValue is number && data.deductionValue >= 0)) &&
         (!('deductionKg' in data) || (data.deductionKg is number && data.deductionKg >= 0)) &&
+        (!('cashAccountId' in data) || (data.cashAccountId is string && data.cashAccountId.size() <= 128)) &&
+        (!('cashAccountName' in data) || (data.cashAccountName is string && data.cashAccountName.size() <= 80)) &&
+        (!('bankAccountId' in data) || (data.bankAccountId is string && data.bankAccountId.size() <= 128)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 80)) &&
+        (!('bankTransferDetail' in data) || (data.bankTransferDetail is string && data.bankTransferDetail.size() <= 260)) &&
+        (!('paymentAllocations' in data) || (data.paymentAllocations is list && data.paymentAllocations.size() <= 20)) &&
+        (!('noteOffsets' in data) || (data.noteOffsets is list && data.noteOffsets.size() <= 30)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -166,9 +215,8 @@ service cloud.firestore {
     function isValidCatalogEntry(data, userId) {
       return data.userId is string &&
         data.userId == userId &&
-        data.userId == request.auth.uid &&
         data.entryType is string &&
-        data.entryType in ['SELLER', 'BUYER', 'COMMODITY', 'EXPENSE_CATEGORY'] &&
+        data.entryType in ['SELLER', 'BUYER', 'COMMODITY', 'EXPENSE_CATEGORY', 'STORE_UNIT'] &&
         data.name is string &&
         data.name.size() >= 1 &&
         data.name.size() <= 100 &&
@@ -179,7 +227,6 @@ service cloud.firestore {
     function isValidCustomerContact(data, userId) {
       return data.userId is string &&
         data.userId == userId &&
-        data.userId == request.auth.uid &&
         data.contactType is string &&
         data.contactType in ['SUPPLIER', 'BUYER'] &&
         data.name is string &&
@@ -193,6 +240,12 @@ service cloud.firestore {
         data.initialReceivable >= 0 &&
         data.initialPayable is number &&
         data.initialPayable >= 0 &&
+        (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 60)) &&
+        (!('bankAccountNumber' in data) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 40)) &&
+        (!('bankAccountHolder' in data) || (data.bankAccountHolder is string && data.bankAccountHolder.size() <= 100)) &&
+        (!('extraAddresses' in data) || (data.extraAddresses is list && data.extraAddresses.size() <= 20)) &&
+        (!('voiceAlias' in data) || (data.voiceAlias is string && data.voiceAlias.size() <= 100)) &&
+        (!('voiceSignature' in data) || (data.voiceSignature is string && data.voiceSignature.size() <= 600)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -217,6 +270,11 @@ service cloud.firestore {
         data.note is string &&
         data.note.size() <= 160 &&
         (!('noteAllocations' in data) || (data.noteAllocations is list && data.noteAllocations.size() <= 50 && (data.noteAllocations.size() == 0 || data.noteAllocations[0] is string))) &&
+        (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128)) &&
+        (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 80)) &&
+        (!('bankTransferDetail' in data) || (data.bankTransferDetail is string && data.bankTransferDetail.size() <= 260)) &&
+        (!('sourceModule' in data) || (data.sourceModule is string && data.sourceModule in ['HASIL_BUMI', 'TOKO_BARANG'])) &&
+        (!('relatedOrderId' in data) || (data.relatedOrderId is string && data.relatedOrderId.size() <= 128)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -232,6 +290,7 @@ service cloud.firestore {
         data.deviceName.size() <= 80 &&
         data.role is string &&
         data.role in ['ADMIN', 'STAFF_NOTA_30', 'STAFF_NOTA_30_300'] &&
+        (!('allowEceran' in data) || data.allowEceran is bool) &&
         data.lastActiveMillis is int &&
         data.lastActiveMillis >= 0 &&
         isValidTimestamp(data.createdAt) &&
@@ -254,7 +313,6 @@ service cloud.firestore {
     function isValidWeighingDraft(data, userId) {
       return data.userId is string &&
         data.userId == userId &&
-        data.userId == request.auth.uid &&
         (!('draftKind' in data) || (data.draftKind is string && data.draftKind in ['ECERAN', 'NOTA_30', 'NOTA_300'])) &&
         (!('gridCapacity' in data) || (data.gridCapacity is int && data.gridCapacity in [1, 30, 300])) &&
         data.weighingDateMillis is int &&
@@ -273,7 +331,6 @@ service cloud.firestore {
         data.weights[0] is number &&
         data.weightCellIndices is list &&
         data.weightCellIndices.size() == data.weights.size() &&
-        data.weightCellIndices.size() <= 300 &&
         data.weightCellIndices[0] is int &&
         (
           !('draftKind' in data) ||
@@ -293,16 +350,6 @@ service cloud.firestore {
         data.autoSackDeductionKg >= 0 &&
         data.netAfterSackKg is number &&
         data.netAfterSackKg >= 0 &&
-        (!('deductionType' in data) || (data.deductionType is string && data.deductionType in ['PERCENT', 'KG'])) &&
-        (!('deductionValue' in data) || (data.deductionValue is number && data.deductionValue >= 0)) &&
-        (!('deductionKg' in data) || (data.deductionKg is number && data.deductionKg >= 0)) &&
-        (!('netWeightKg' in data) || (data.netWeightKg is number && data.netWeightKg >= 0)) &&
-        (!('pricePerKg' in data) || (data.pricePerKg is number && data.pricePerKg >= 0)) &&
-        (!('totalPrice' in data) || (data.totalPrice is number && data.totalPrice >= 0)) &&
-        (!('cashPaid' in data) || (data.cashPaid is number && data.cashPaid >= 0)) &&
-        (!('bankPaid' in data) || (data.bankPaid is number && data.bankPaid >= 0)) &&
-        (!('unpaidAmount' in data) || (data.unpaidAmount is number && data.unpaidAmount >= 0)) &&
-        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
         (
           ('draftKind' in data && data.draftKind == 'ECERAN') ||
           (!('pricePerKg' in data) && !('totalPrice' in data) && !('cashPaid' in data) && !('bankPaid' in data) && !('unpaidAmount' in data))
@@ -312,9 +359,41 @@ service cloud.firestore {
         data.createdByDeviceName is string &&
         data.createdByDeviceName.size() <= 80 &&
         (!('staffEditCount' in data) || (data.staffEditCount is int && data.staffEditCount >= 0 && data.staffEditCount <= 1)) &&
-        (!('editedAtMillis' in data) || (data.editedAtMillis is int && data.editedAtMillis >= 0)) &&
-        (!('editedByDeviceName' in data) || (data.editedByDeviceName is string && data.editedByDeviceName.size() <= 80)) &&
         (!('originalSnapshot' in data) || isValidDraftOriginalSnapshot(data.originalSnapshot)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidWeighingRecord(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.recordDateMillis is int &&
+        data.recordDateMillis >= 0 &&
+        data.gridCapacity is int &&
+        data.gridCapacity in [30, 300] &&
+        data.partyName is string &&
+        data.partyName.size() >= 1 &&
+        data.partyName.size() <= 100 &&
+        data.commodityName is string &&
+        data.commodityName.size() >= 1 &&
+        data.commodityName.size() <= 80 &&
+        data.weights is list &&
+        data.weights.size() >= 1 &&
+        data.weights.size() <= 300 &&
+        data.weights[0] is number &&
+        data.weightCellIndices is list &&
+        data.weightCellIndices.size() == data.weights.size() &&
+        data.grossWeightKg is number &&
+        data.grossWeightKg >= 0 &&
+        data.sackCount is int &&
+        data.sackCount >= 0 &&
+        data.sackCount <= 600 &&
+        data.netWeightKg is number &&
+        data.netWeightKg >= 0 &&
+        (!('moistureDeductionKg' in data) || (data.moistureDeductionKg is number && data.moistureDeductionKg >= 0)) &&
+        (!('dirtDeductionKg' in data) || (data.dirtDeductionKg is number && data.dirtDeductionKg >= 0)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -331,9 +410,14 @@ service cloud.firestore {
         data.amount is number &&
         data.amount > 0 &&
         data.paymentMethod is string &&
-        data.paymentMethod in ['CASH', 'BANK'] &&
+        data.paymentMethod in ['CASH', 'BANK', 'INVENTORY_LOSS'] &&
         data.note is string &&
-        data.note.size() <= 160 &&
+        data.note.size() <= 200 &&
+        (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128)) &&
+        (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 80)) &&
+        (!('nonCashAdjustment' in data) || data.nonCashAdjustment is bool) &&
+        (!('sourceModule' in data) || (data.sourceModule is string && data.sourceModule in ['HASIL_BUMI', 'TOKO_BARANG'])) &&
+        (!('linkedAdjustmentId' in data) || (data.linkedAdjustmentId is string && data.linkedAdjustmentId.size() <= 128)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -345,13 +429,26 @@ service cloud.firestore {
         data.entryDateMillis is int &&
         data.entryDateMillis >= 0 &&
         data.entryType is string &&
-        data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK', 'CAPITAL_IN', 'OWNER_DRAW', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] &&
+        data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK', 'ACCOUNT_TRANSFER', 'INCOME_OTHER', 'CAPITAL_IN', 'OWNER_DRAW', 'ADJUSTMENT_IN', 'ADJUSTMENT_OUT'] &&
         data.account is string &&
-        data.account in ['CASH', 'BANK', 'BOTH'] &&
+        data.account in ['CASH', 'BANK', 'STAFF_ECERAN', 'BOTH'] &&
         (
-          (data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK'] && data.account == 'BOTH') ||
-          (!(data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK']) && data.account in ['CASH', 'BANK'])
+          (data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK', 'ACCOUNT_TRANSFER'] && data.account == 'BOTH') ||
+          (!(data.entryType in ['BANK_TO_CASH', 'CASH_TO_BANK', 'ACCOUNT_TRANSFER']) && data.account in ['CASH', 'BANK', 'STAFF_ECERAN'])
         ) &&
+        (
+          data.entryType != 'ACCOUNT_TRANSFER' ||
+          (
+            'fromAccountId' in data && data.fromAccountId is string && data.fromAccountId.size() >= 1 && data.fromAccountId.size() <= 128 &&
+            'toAccountId' in data && data.toAccountId is string && data.toAccountId.size() >= 1 && data.toAccountId.size() <= 128 &&
+            data.fromAccountId != data.toAccountId
+          )
+        ) &&
+        (!('fromAccountId' in data) || (data.fromAccountId is string && data.fromAccountId.size() <= 128)) &&
+        (!('fromAccountName' in data) || (data.fromAccountName is string && data.fromAccountName.size() <= 80)) &&
+        (!('toAccountId' in data) || (data.toAccountId is string && data.toAccountId.size() <= 128)) &&
+        (!('toAccountName' in data) || (data.toAccountName is string && data.toAccountName.size() <= 80)) &&
+        (!('incomeCategory' in data) || (data.incomeCategory is string && data.incomeCategory.size() <= 80)) &&
         data.amount is number &&
         data.amount > 0 &&
         data.note is string &&
@@ -360,7 +457,418 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidFinancialAccount(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 80 &&
+        data.accountType is string &&
+        data.accountType in ['CASH', 'BANK', 'STAFF_ECERAN'] &&
+        (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 60)) &&
+        (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 40)) &&
+        (!('accountHolderName' in data) || (data.accountHolderName is string && data.accountHolderName.size() <= 100)) &&
+        data.initialBalance is number &&
+        data.initialBalance >= 0 &&
+        data.defaultQuickPay is bool &&
+        data.archived is bool &&
+        (!('linkedStaffId' in data) || (data.linkedStaffId is string && data.linkedStaffId.size() <= 128)) &&
+        (!('linkedStaffName' in data) || (data.linkedStaffName is string && data.linkedStaffName.size() <= 80)) &&
+        data.sortOrder is int &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 10000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamOrder(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.orderNumber is string &&
+        data.orderNumber.size() <= 60 &&
+        (!('sourceSaleId' in data) || (data.sourceSaleId is string && data.sourceSaleId.size() <= 128)) &&
+        data.recipientName is string &&
+        data.recipientName.size() <= 100 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        data.targetMemberIds is list &&
+        data.targetMemberIds.size() >= 1 &&
+        data.targetMemberIds.size() <= 50 &&
+        (!('acknowledgedBy' in data) || data.acknowledgedBy is map) &&
+        data.hasImage is bool &&
+        data.completed is bool &&
+        data.createdByName is string &&
+        data.createdByName.size() <= 80 &&
+        data.createdAtMillis is int &&
+        data.createdAtMillis >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIntercomSession(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.initiatorUid is string &&
+        data.initiatorDeviceId is string &&
+        data.initiatorName is string &&
+        data.initiatorName.size() >= 1 &&
+        data.initiatorName.size() <= 80 &&
+        data.initiatorAdmin is bool &&
+        data.targetMemberIds is list &&
+        data.targetMemberIds.size() >= 1 &&
+        data.targetMemberIds.size() <= 50 &&
+        data.status is string &&
+        data.status in ['LIVE', 'ENDED'] &&
+        (!('answeredBy' in data) || data.answeredBy is map) &&
+        data.startedAtMillis is int &&
+        data.startedAtMillis >= 0 &&
+        (!('endedAtMillis' in data) || (data.endedAtMillis is int && data.endedAtMillis >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUplineSummary(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.businessName is string &&
+        data.businessName.size() <= 80 &&
+        data.commoditiesStock is list &&
+        data.commoditiesStock.size() <= 200 &&
+        data.dailyWeighings is list &&
+        data.dailyWeighings.size() <= 300 &&
+        data.summaryUpdatedAtMillis is int &&
+        data.summaryUpdatedAtMillis >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNonOperationalEntry(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.entryDateMillis is int &&
+        data.entryDateMillis >= 0 &&
+        data.entryType is string &&
+        data.entryType in ['CAPEX', 'PRIVE', 'PERSONAL'] &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 120 &&
+        (!('assetCategory' in data) || (data.assetCategory is string && data.assetCategory.size() <= 60)) &&
+        data.fundingSource is string &&
+        data.fundingSource in ['CASH', 'BANK', 'PERSONAL_WALLET'] &&
+        (!('accountId' in data) || (data.accountId is string && data.accountId.size() <= 128)) &&
+        (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 80)) &&
+        data.amount is number &&
+        data.amount > 0 &&
+        data.note is string &&
+        data.note.size() <= 240 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStoreProduct(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 120 &&
+        data.unit is string &&
+        data.unit.size() >= 1 &&
+        data.unit.size() <= 30 &&
+        data.stockQty is number &&
+        (!('openingStockQty' in data) || data.openingStockQty is number) &&
+        (!('openingUnitCost' in data) || (data.openingUnitCost is number && data.openingUnitCost >= 0)) &&
+        (!('openingStockDateMillis' in data) || (data.openingStockDateMillis is int && data.openingStockDateMillis >= 0)) &&
+        data.referenceBuyPrice is number &&
+        data.referenceBuyPrice >= 0 &&
+        data.referenceSellPrice is number &&
+        data.referenceSellPrice >= 0 &&
+        (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 320000)) &&
+        (!('archived' in data) || data.archived is bool) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStorePurchase(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        (!('voucherNumber' in data) || (data.voucherNumber is string && data.voucherNumber.size() <= 60)) &&
+        data.purchaseDateMillis is int &&
+        data.purchaseDateMillis >= 0 &&
+        data.supplierName is string &&
+        data.supplierName.size() >= 1 &&
+        data.supplierName.size() <= 100 &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        data.totalAmount is number &&
+        data.totalAmount >= 0 &&
+        data.cashPaid is number &&
+        data.cashPaid >= 0 &&
+        data.bankPaid is number &&
+        data.bankPaid >= 0 &&
+        data.unpaidAmount is number &&
+        data.unpaidAmount >= 0 &&
+        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
+        (!('cashAccountId' in data) || (data.cashAccountId is string && data.cashAccountId.size() <= 128)) &&
+        (!('cashAccountName' in data) || (data.cashAccountName is string && data.cashAccountName.size() <= 80)) &&
+        (!('bankAccountId' in data) || (data.bankAccountId is string && data.bankAccountId.size() <= 128)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 80)) &&
+        (!('bankTransferDetail' in data) || (data.bankTransferDetail is string && data.bankTransferDetail.size() <= 260)) &&
+        (!('paymentAllocations' in data) || (data.paymentAllocations is list && data.paymentAllocations.size() <= 20)) &&
+        (!('noteOffsets' in data) || (data.noteOffsets is list && data.noteOffsets.size() <= 30)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStoreSale(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.saleDateMillis is int &&
+        data.saleDateMillis >= 0 &&
+        data.orderNumber is string &&
+        data.orderNumber.size() >= 1 &&
+        data.orderNumber.size() <= 60 &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 100 &&
+        (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 200)) &&
+        (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+        data.quickCashSale is bool &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        data.totalAmount is number &&
+        data.totalAmount >= 0 &&
+        (!('subtotalBeforeRounding' in data) || (data.subtotalBeforeRounding is number && data.subtotalBeforeRounding >= 0)) &&
+        (!('roundingAdjustment' in data) || data.roundingAdjustment is number) &&
+        (!('fifoCostTotal' in data) || (data.fifoCostTotal is number && data.fifoCostTotal >= 0)) &&
+        data.cashReceived is number &&
+        data.cashReceived >= 0 &&
+        data.bankReceived is number &&
+        data.bankReceived >= 0 &&
+        data.unpaidAmount is number &&
+        data.unpaidAmount >= 0 &&
+        (!('settledAmount' in data) || (data.settledAmount is number && data.settledAmount >= 0)) &&
+        (!('cashTendered' in data) || (data.cashTendered is number && data.cashTendered >= 0)) &&
+        (!('cashChange' in data) || (data.cashChange is number && data.cashChange >= 0)) &&
+        data.approvalStatus is string &&
+        data.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED'] &&
+        data.createdByUid is string &&
+        data.createdByUid.size() >= 1 &&
+        data.createdByUid.size() <= 128 &&
+        data.createdByName is string &&
+        data.createdByName.size() <= 80 &&
+        (!('cashAccountId' in data) || (data.cashAccountId is string && data.cashAccountId.size() <= 128)) &&
+        (!('cashAccountName' in data) || (data.cashAccountName is string && data.cashAccountName.size() <= 80)) &&
+        (!('bankAccountId' in data) || (data.bankAccountId is string && data.bankAccountId.size() <= 128)) &&
+        (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 80)) &&
+        (!('bankTransferDetail' in data) || (data.bankTransferDetail is string && data.bankTransferDetail.size() <= 260)) &&
+        (!('paymentAllocations' in data) || (data.paymentAllocations is list && data.paymentAllocations.size() <= 20)) &&
+        (!('noteOffsets' in data) || (data.noteOffsets is list && data.noteOffsets.size() <= 30)) &&
+        (!('deferredDelivery' in data) || data.deferredDelivery is bool) &&
+        (!('documentationPhotoFileName' in data) || (data.documentationPhotoFileName is string && data.documentationPhotoFileName.size() <= 120)) &&
+        (!('documentationPhotoDriveFileId' in data) || (data.documentationPhotoDriveFileId is string && data.documentationPhotoDriveFileId.size() <= 128)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStoreStockAdjustment(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.adjustmentDateMillis is int &&
+        data.adjustmentDateMillis >= 0 &&
+        data.voucherNumber is string &&
+        data.voucherNumber.size() >= 1 &&
+        data.voucherNumber.size() <= 60 &&
+        data.adjustmentType is string &&
+        data.adjustmentType in ['STOCK_LOSS', 'MANUFACTURE'] &&
+        data.sourceProductId is string &&
+        data.sourceProductId.size() >= 1 &&
+        data.sourceProductId.size() <= 128 &&
+        data.sourceProductName is string &&
+        data.sourceProductName.size() >= 1 &&
+        data.sourceProductName.size() <= 120 &&
+        data.sourceUnit is string &&
+        data.sourceUnit.size() >= 1 &&
+        data.sourceUnit.size() <= 30 &&
+        data.sourceQty is number &&
+        data.sourceQty > 0 &&
+        data.sourceFifoUnitCost is number &&
+        data.sourceFifoUnitCost >= 0 &&
+        data.totalFifoCost is number &&
+        data.totalFifoCost >= 0 &&
+        (!('targetProductId' in data) || (data.targetProductId is string && data.targetProductId.size() <= 128)) &&
+        (!('targetProductName' in data) || (data.targetProductName is string && data.targetProductName.size() <= 120)) &&
+        (!('targetUnit' in data) || (data.targetUnit is string && data.targetUnit.size() <= 30)) &&
+        (!('targetQty' in data) || (data.targetQty is number && data.targetQty >= 0)) &&
+        (!('targetDerivedUnitCost' in data) || (data.targetDerivedUnitCost is number && data.targetDerivedUnitCost >= 0)) &&
+        (!('linkedExpenseId' in data) || (data.linkedExpenseId is string && data.linkedExpenseId.size() <= 128)) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 240)) &&
+        (
+          data.adjustmentType != 'MANUFACTURE' ||
+          (
+            'targetProductId' in data && data.targetProductId.size() >= 1 &&
+            'targetProductName' in data && data.targetProductName.size() >= 1 &&
+            'targetQty' in data && data.targetQty > 0
+          )
+        ) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDeliveryNote(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.deliveryNumber is string &&
+        data.deliveryNumber.size() >= 1 &&
+        data.deliveryNumber.size() <= 60 &&
+        data.saleId is string &&
+        data.saleId.size() >= 1 &&
+        data.saleId.size() <= 128 &&
+        data.deliveryDateMillis is int &&
+        data.deliveryDateMillis >= 0 &&
+        data.customerName is string &&
+        data.customerName.size() >= 1 &&
+        data.customerName.size() <= 100 &&
+        data.recipientName is string &&
+        data.recipientName.size() >= 1 &&
+        data.recipientName.size() <= 100 &&
+        data.destinationAddress is string &&
+        data.destinationAddress.size() >= 1 &&
+        data.destinationAddress.size() <= 240 &&
+        data.recipientPhone is string &&
+        data.recipientPhone.size() <= 40 &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        data.partialDelivery is bool &&
+        (!('deferredDeliveryOrder' in data) || data.deferredDeliveryOrder is bool) &&
+        (!('documentationPhotoFileName' in data) || (data.documentationPhotoFileName is string && data.documentationPhotoFileName.size() <= 120)) &&
+        (!('documentationPhotoDriveFileId' in data) || (data.documentationPhotoDriveFileId is string && data.documentationPhotoDriveFileId.size() <= 128)) &&
+        data.createdByName is string &&
+        data.createdByName.size() <= 80 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+        (!('printCount' in data) || (data.printCount is int && data.printCount >= 0 && data.printCount <= 10000)) &&
+        (!('lastPrintedAtMillis' in data) || (data.lastPrintedAtMillis is int && data.lastPrintedAtMillis >= 0)) &&
+        (!('forwardedDeductionNote' in data) || (data.forwardedDeductionNote is string && data.forwardedDeductionNote.size() <= 240)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // -------------------------------------------------------------------------
+    // Top-level lookup & link collections (strictly zero-trust)
+    // -------------------------------------------------------------------------
+
+    match /registered_devices/{deviceId} {
+      // Exact device lookup for trial anti-abuse; immutable once registered
+      allow get: if isSignedIn() && isValidId(deviceId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(deviceId) &&
+        incoming().deviceId == deviceId &&
+        incoming().firstUid == request.auth.uid &&
+        isValidTimestamp(incoming().registeredAt) &&
+        incoming().keys().hasOnly(['deviceId', 'firstUid', 'registeredAt']);
+      allow update, delete: if false;
+    }
+
+    match /workspaceDirectory/{emailKey} {
+      // Exact email get only (never list) so signed-in staff can find Admin UID + public PIN salt
+      allow get: if isSignedIn() && isValidEmailKey(emailKey);
+      allow list: if false;
+
+      allow create, update: if isSignedIn() &&
+        isValidEmailKey(emailKey) &&
+        authEmailLower() == emailKey &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().adminEmail == emailKey &&
+        incoming().businessName is string && incoming().businessName.size() <= 80 &&
+        incoming().teamPinSalt is string && incoming().teamPinSalt.size() <= 64 &&
+        incoming().pairingEnabled is bool &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'adminUid', 'adminEmail', 'businessName', 'teamPinSalt', 'pairingEnabled', 'createdAt', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && existing().adminUid == request.auth.uid;
+    }
+
+    match /staffLinks/{staffUid} {
+      allow get: if isOwner(staffUid) && isValidId(staffUid);
+      allow list: if false;
+
+      allow create, update: if isOwner(staffUid) &&
+        isValidId(staffUid) &&
+        incoming().staffUid == staffUid &&
+        incoming().adminUid is string && incoming().adminUid.size() >= 1 && incoming().adminUid.size() <= 128 &&
+        incoming().adminEmail is string && incoming().adminEmail.size() <= 160 &&
+        incoming().businessName is string && incoming().businessName.size() <= 80 &&
+        incoming().deviceName is string && incoming().deviceName.size() <= 80 &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'staffUid', 'adminUid', 'adminEmail', 'businessName', 'deviceName', 'createdAt', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(staffUid) && isValidId(staffUid);
+    }
+
+    match /uplineLinks/{linkId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.downlineUid == request.auth.uid ||
+        (authEmailLower() != '' && resource.data.uplineEmail == authEmailLower())
+      );
+
+      allow create: if isSignedIn() &&
+        isValidLinkId(linkId) &&
+        incoming().downlineUid == request.auth.uid &&
+        incoming().uplineEmail is string &&
+        incoming().uplineEmail.size() >= 3 &&
+        incoming().uplineEmail.size() <= 160 &&
+        linkId == (request.auth.uid + '_' + incoming().uplineEmail) &&
+        incoming().downlineEmail is string && incoming().downlineEmail.size() <= 160 &&
+        incoming().downlineBusinessName is string && incoming().downlineBusinessName.size() <= 80 &&
+        incoming().active is bool &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'downlineUid', 'downlineEmail', 'downlineBusinessName', 'uplineEmail', 'active', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isSignedIn() &&
+        isValidLinkId(linkId) &&
+        existing().downlineUid == request.auth.uid &&
+        incoming().downlineUid == existing().downlineUid &&
+        incoming().uplineEmail == existing().uplineEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().active is bool &&
+        incoming().downlineBusinessName is string && incoming().downlineBusinessName.size() <= 80 &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['downlineBusinessName', 'active', 'updatedAt']);
+
+      allow delete: if isSignedIn() && (
+        existing().downlineUid == request.auth.uid ||
+        (authEmailLower() != '' && existing().uplineEmail == authEmailLower())
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // User workspace root & subcollections
+    // -------------------------------------------------------------------------
+
     match /users/{userId} {
+      // Strictly owner-only: protects financial balances & admin PIN hash
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
@@ -377,13 +885,19 @@ service cloud.firestore {
           'initialBankBalance',
           'adminPinHash',
           'adminPinSalt',
-          'latestAppVersionCode',
-          'latestAppVersionName',
-          'appUpdateUrl',
-          'appUpdateNotes',
+          'weighingOnlyMode',
+          'defaultStaffAllowEceran',
+          'deviceId',
+          'subscriptionStatus',
+          'trialEndsAt',
+          'subscriptionExpiryDate',
+          'activeProductId',
+          'purchaseTokenHash',
           'createdAt',
           'updatedAt'
         ]) &&
+        (!('trialEndsAt' in incoming()) || incoming().trialEndsAt <= request.time + duration.value(91, 'd')) &&
+        (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus != 'active' || ('purchaseTokenHash' in incoming() && incoming().purchaseTokenHash.size() >= 8)) &&
         isValidBusinessProfile(incoming(), userId);
 
       allow update: if isOwner(userId) &&
@@ -391,6 +905,13 @@ service cloud.firestore {
         isValidBusinessProfile(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
+        // Anti-tampering: trialEndsAt & deviceId are immutable once initialized
+        (!('trialEndsAt' in existing()) || incoming().trialEndsAt == existing().trialEndsAt) &&
+        (!('trialEndsAt' in incoming()) || ('trialEndsAt' in existing()) || incoming().trialEndsAt <= request.time + duration.value(91, 'd')) &&
+        (!('deviceId' in existing()) || existing().deviceId == '' || incoming().deviceId == existing().deviceId) &&
+        // Anti-tampering: cannot revert from expired back to trial, and active requires billing proof
+        (!('subscriptionStatus' in existing()) || existing().subscriptionStatus != 'expired' || incoming().subscriptionStatus != 'trial') &&
+        (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus != 'active' || ('purchaseTokenHash' in incoming() && incoming().purchaseTokenHash.size() >= 8 && 'activeProductId' in incoming() && incoming().activeProductId.size() >= 3)) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'businessName',
           'businessAddress',
@@ -400,37 +921,255 @@ service cloud.firestore {
           'initialBankBalance',
           'adminPinHash',
           'adminPinSalt',
-          'latestAppVersionCode',
-          'latestAppVersionName',
-          'appUpdateUrl',
-          'appUpdateNotes',
+          'weighingOnlyMode',
+          'defaultStaffAllowEceran',
+          'deviceId',
+          'subscriptionStatus',
+          'trialEndsAt',
+          'subscriptionExpiryDate',
+          'activeProductId',
+          'purchaseTokenHash',
           'updatedAt'
         ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      match /commodities/{commodityId} {
-        allow get: if isOwner(userId) && isValidId(commodityId);
+      // Server-side PIN verifier (admin write/read only; staff NEVER reads this doc)
+      match /security/pinVerifier {
+        allow get: if isOwner(userId);
+        allow list: if false;
+        allow create, update: if isOwner(userId) &&
+          incoming().userId == userId &&
+          incoming().teamPinHash is string &&
+          incoming().teamPinHash.size() >= 16 &&
+          incoming().teamPinHash.size() <= 128 &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().keys().hasOnly(['userId', 'teamPinHash', 'createdAt', 'updatedAt']);
+        allow delete: if isOwner(userId);
+      }
+
+      // Non-sensitive workspace metadata readable by active staff
+      match /workspacePublic/info {
+        allow get: if isOwnerOrStaff(userId);
+        allow list: if false;
+        allow create, update: if isOwner(userId) &&
+          incoming().userId == userId &&
+          incoming().businessName is string && incoming().businessName.size() <= 80 &&
+          (!('businessAddress' in incoming()) || (incoming().businessAddress is string && incoming().businessAddress.size() <= 160)) &&
+          (!('businessPhone' in incoming()) || (incoming().businessPhone is string && incoming().businessPhone.size() <= 30)) &&
+          (!('defaultStaffAllowEceran' in incoming()) || incoming().defaultStaffAllowEceran is bool) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().keys().hasOnly([
+            'userId', 'businessName', 'businessAddress', 'businessPhone', 'defaultStaffAllowEceran', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // Personal-email paired staff accounts
+      match /staffMembers/{staffUid} {
+        allow get: if isOwner(userId) || (isSignedIn() && request.auth.uid == staffUid);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(staffUid) &&
+          incoming().userId == userId &&
+          incoming().staffUid == staffUid &&
+          incoming().staffEmail is string && incoming().staffEmail.size() <= 160 &&
+          incoming().deviceId is string && incoming().deviceId.size() <= 128 &&
+          incoming().deviceName is string && incoming().deviceName.size() >= 1 && incoming().deviceName.size() <= 80 &&
+          incoming().status in ['ACTIVE', 'REVOKED'] &&
+          incoming().allowEceran is bool &&
+          incoming().submittedPinHash is string && incoming().submittedPinHash.size() <= 128 &&
+          incoming().lastActiveMillis is int && incoming().lastActiveMillis >= 0 &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().keys().hasOnly([
+            'userId', 'staffUid', 'staffEmail', 'deviceId', 'deviceName',
+            'status', 'allowEceran', 'submittedPinHash', 'lastActiveMillis', 'createdAt', 'updatedAt'
+          ]) &&
+          (
+            isOwner(userId) ||
+            (
+              isSignedIn() &&
+              request.auth.uid == staffUid &&
+              incoming().status == 'ACTIVE' &&
+              exists(/databases/$(database)/documents/users/$(userId)/security/pinVerifier) &&
+              incoming().submittedPinHash == get(/databases/$(database)/documents/users/$(userId)/security/pinVerifier).data.teamPinHash
+            )
+          );
+
+        allow update: if isValidId(staffUid) &&
+          incoming().userId == existing().userId &&
+          incoming().staffUid == existing().staffUid &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          (
+            (
+              isOwner(userId) &&
+              incoming().status in ['ACTIVE', 'REVOKED'] &&
+              incoming().allowEceran is bool &&
+              incoming().deviceName is string && incoming().deviceName.size() >= 1 && incoming().deviceName.size() <= 80 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'status', 'allowEceran', 'lastActiveMillis', 'updatedAt'])
+            ) ||
+            (
+              isSignedIn() &&
+              request.auth.uid == staffUid &&
+              existing().status == 'ACTIVE' &&
+              incoming().status == 'ACTIVE' &&
+              incoming().allowEceran == existing().allowEceran &&
+              incoming().deviceName is string && incoming().deviceName.size() >= 1 && incoming().deviceName.size() <= 80 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'deviceId', 'lastActiveMillis', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isOwner(userId) || (isSignedIn() && request.auth.uid == staffUid);
+      }
+
+      // Price-free stock & daily weighing summary for authorized Uplines
+      match /uplineSummary/current {
+        allow get: if isOwner(userId) || isAuthorizedUpline(userId);
+        allow list: if false;
+        allow create, update: if isOwner(userId) &&
+          isValidUplineSummary(incoming(), userId) &&
+          incoming().keys().hasOnly([
+            'userId', 'businessName', 'commoditiesStock', 'dailyWeighings',
+            'summaryUpdatedAtMillis', 'createdAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      // Non-ledger weighing records (Admin-only archive outside Buku Besar)
+      match /weighingRecords/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
         allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
-          isValidId(commodityId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'name',
-            'sackThresholdKg',
-            'autoSackTareKg',
-            'createdAt',
-            'updatedAt'
-          ]) &&
+          isValidId(recordId) &&
+          isValidWeighingRecord(incoming(), userId) &&
           incoming().keys().hasOnly([
-            'userId',
-            'name',
-            'sackThresholdKg',
-            'autoSackTareKg',
-            'createdAt',
-            'updatedAt'
-          ]) &&
+            'userId', 'recordDateMillis', 'gridCapacity', 'partyName', 'commodityName',
+            'weights', 'weightCellIndices', 'grossWeightKg', 'sackCount',
+            'sackTarePerSackKg', 'autoSackDeductionKg', 'moistureDeductionKg',
+            'dirtDeductionKg', 'netWeightKg', 'note', 'sourceDeviceName',
+            'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(recordId) &&
+          isValidWeighingRecord(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt;
+
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      // Price-free team order checklists
+      match /teamOrders/{orderId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(orderId);
+        allow list: if isOwnerOrStaff(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(orderId) &&
+          isValidTeamOrder(incoming(), userId) &&
+          incoming().keys().hasOnly([
+            'userId', 'orderNumber', 'sourceSaleId', 'recipientName', 'note', 'items',
+            'targetMemberIds', 'acknowledgedBy', 'hasImage', 'completed',
+            'createdByName', 'createdAtMillis', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwnerOrStaff(userId) &&
+          isValidId(orderId) &&
+          isValidTeamOrder(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            isOwner(userId) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['items', 'acknowledgedBy', 'completed', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      // On-demand compressed JPEG order image
+      match /teamOrderImages/{orderId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(orderId);
+        allow list: if false;
+
+        allow create, update: if isOwner(userId) &&
+          isValidId(orderId) &&
+          incoming().userId == userId &&
+          incoming().orderId == orderId &&
+          incoming().imageBase64 is string &&
+          incoming().imageBase64.size() >= 1 &&
+          incoming().imageBase64.size() <= 650000 &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().keys().hasOnly(['userId', 'orderId', 'imageBase64', 'createdAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      // 2-way voice intercom sessions + ADPCM chunks
+      match /intercomSessions/{sessionId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(sessionId);
+        allow list: if isOwnerOrStaff(userId);
+
+        allow create: if isOwnerOrStaff(userId) &&
+          isValidId(sessionId) &&
+          incoming().initiatorUid == request.auth.uid &&
+          incoming().initiatorAdmin == isOwner(userId) &&
+          isValidIntercomSession(incoming(), userId) &&
+          incoming().keys().hasOnly([
+            'userId', 'initiatorUid', 'initiatorDeviceId', 'initiatorName',
+            'initiatorAdmin', 'targetMemberIds', 'status', 'answeredBy',
+            'startedAtMillis', 'endedAtMillis', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwnerOrStaff(userId) &&
+          isValidId(sessionId) &&
+          isValidIntercomSession(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().initiatorUid == existing().initiatorUid &&
+          incoming().initiatorAdmin == existing().initiatorAdmin &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answeredBy', 'endedAtMillis', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        match /chunks/{chunkId} {
+          allow get, list: if isOwnerOrStaff(userId);
+          allow create: if isOwnerOrStaff(userId) &&
+            isValidId(chunkId) &&
+            incoming().userId == userId &&
+            incoming().sessionId == sessionId &&
+            incoming().senderUid == request.auth.uid &&
+            incoming().senderDeviceId is string && incoming().senderDeviceId.size() <= 128 &&
+            incoming().senderName is string && incoming().senderName.size() <= 80 &&
+            incoming().seq is int && incoming().seq >= 0 &&
+            incoming().sampleRate is int && incoming().sampleRate >= 4000 && incoming().sampleRate <= 24000 &&
+            incoming().adpcmBase64 is string && incoming().adpcmBase64.size() <= 24000 &&
+            incoming().rmsLevel is number && incoming().rmsLevel >= 0 && incoming().rmsLevel <= 1.5 &&
+            incoming().sentAtMillis is int && incoming().sentAtMillis >= 0 &&
+            isValidTimestamp(incoming().createdAt) &&
+            incoming().keys().hasOnly([
+              'userId', 'sessionId', 'senderUid', 'senderDeviceId', 'senderName',
+              'seq', 'sampleRate', 'adpcmBase64', 'rmsLevel', 'sentAtMillis', 'createdAt'
+            ]);
+          allow update: if false;
+          allow delete: if isOwnerOrStaff(userId);
+        }
+      }
+
+      // Operational collections readable by active staff
+      match /commodities/{commodityId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(commodityId);
+        allow list: if isOwnerOrStaff(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(commodityId) &&
+          incoming().keys().hasAll(['userId', 'name', 'sackThresholdKg', 'autoSackTareKg', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'sackThresholdKg', 'autoSackTareKg', 'createdAt', 'updatedAt']) &&
           isValidCommodityConfig(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -438,196 +1177,16 @@ service cloud.firestore {
           isValidCommodityConfig(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name',
-            'sackThresholdKg',
-            'autoSackTareKg',
-            'updatedAt'
-          ]);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sackThresholdKg', 'autoSackTareKg', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(commodityId);
       }
 
-      match /transactions/{transactionId} {
-        allow get: if isOwner(userId) && isValidId(transactionId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-          isValidId(transactionId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'transactionDateMillis',
-            'sellerName',
-            'commodityName',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'netWeightKg',
-            'pricePerKg',
-            'totalPrice',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'transactionDateMillis',
-            'sellerName',
-            'commodityName',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'gridCapacity',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'netWeightKg',
-            'pricePerKg',
-            'totalPrice',
-            'cashPaid',
-            'bankPaid',
-            'unpaidAmount',
-            'settledAmount',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          isValidTransaction(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-          isValidId(transactionId) &&
-          isValidTransaction(incoming(), userId) &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'transactionDateMillis',
-            'sellerName',
-            'commodityName',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'gridCapacity',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'netWeightKg',
-            'pricePerKg',
-            'totalPrice',
-            'cashPaid',
-            'bankPaid',
-            'unpaidAmount',
-            'settledAmount',
-            'updatedAt'
-          ]);
-
-        allow delete: if isOwner(userId) && isValidId(transactionId);
-      }
-
-      match /sales/{saleId} {
-        allow get: if isOwner(userId) && isValidId(saleId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-          isValidId(saleId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'saleDateMillis',
-            'buyerName',
-            'commodityName',
-            'stockSoldKg',
-            'actualSoldKg',
-            'varianceKg',
-            'sellPricePerKg',
-            'totalRevenue',
-            'fifoCostTotal',
-            'fifoBreakdownSummary',
-            'profitAmount',
-            'cashReceived',
-            'bankReceived',
-            'unpaidAmount',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'saleDateMillis',
-            'buyerName',
-            'commodityName',
-            'stockSoldKg',
-            'actualSoldKg',
-            'varianceKg',
-            'sellPricePerKg',
-            'totalRevenue',
-            'fifoCostTotal',
-            'fifoBreakdownSummary',
-            'profitAmount',
-            'cashReceived',
-            'bankReceived',
-            'unpaidAmount',
-            'settledAmount',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          isValidSalesTransaction(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-          isValidId(saleId) &&
-          isValidSalesTransaction(incoming(), userId) &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'saleDateMillis',
-            'buyerName',
-            'commodityName',
-            'stockSoldKg',
-            'actualSoldKg',
-            'varianceKg',
-            'sellPricePerKg',
-            'totalRevenue',
-            'fifoCostTotal',
-            'fifoBreakdownSummary',
-            'profitAmount',
-            'cashReceived',
-            'bankReceived',
-            'unpaidAmount',
-            'settledAmount',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'updatedAt'
-          ]);
-
-        allow delete: if isOwner(userId) && isValidId(saleId);
-      }
-
       match /catalog/{entryId} {
-        allow get: if isOwner(userId) && isValidId(entryId);
-        allow list: if isOwner(userId);
+        allow get: if isOwnerOrStaff(userId) && isValidId(entryId);
+        allow list: if isOwnerOrStaff(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if isOwnerOrStaff(userId) &&
           isValidId(entryId) &&
           incoming().keys().hasAll(['userId', 'entryType', 'name', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'entryType', 'name', 'createdAt', 'updatedAt']) &&
@@ -643,131 +1202,14 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(entryId);
       }
 
-      match /contacts/{contactId} {
-        allow get: if isOwner(userId) && isValidId(contactId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-          isValidId(contactId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'contactType',
-            'name',
-            'address',
-            'phone',
-            'initialReceivable',
-            'initialPayable',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'contactType',
-            'name',
-            'address',
-            'phone',
-            'initialReceivable',
-            'initialPayable',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          isValidCustomerContact(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-          isValidId(contactId) &&
-          isValidCustomerContact(incoming(), userId) &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'contactType',
-            'name',
-            'address',
-            'phone',
-            'initialReceivable',
-            'initialPayable',
-            'updatedAt'
-          ]);
-
-        allow delete: if isOwner(userId) && isValidId(contactId);
-      }
-
-      match /debtEntries/{entryId} {
-        allow get: if isOwner(userId) && isValidId(entryId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-          isValidId(entryId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'contactType',
-            'contactName',
-            'entryType',
-            'paymentMethod',
-            'amount',
-            'entryDateMillis',
-            'note',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'contactType',
-            'contactName',
-            'entryType',
-            'paymentMethod',
-            'amount',
-            'entryDateMillis',
-            'note',
-            'noteAllocations',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          isValidDebtLedgerEntry(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-          isValidId(entryId) &&
-          isValidDebtLedgerEntry(incoming(), userId) &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'contactType',
-            'contactName',
-            'entryType',
-            'paymentMethod',
-            'amount',
-            'entryDateMillis',
-            'note',
-            'noteAllocations',
-            'updatedAt'
-          ]);
-
-        allow delete: if isOwner(userId) && isValidId(entryId);
-      }
-
       match /devices/{deviceId} {
-        allow get: if isOwner(userId) && isValidId(deviceId);
-        allow list: if isOwner(userId);
+        allow get: if isOwnerOrStaff(userId) && isValidId(deviceId);
+        allow list: if isOwnerOrStaff(userId);
 
         allow create: if isOwner(userId) &&
           isValidId(deviceId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'deviceId',
-            'deviceName',
-            'role',
-            'lastActiveMillis',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'deviceId',
-            'deviceName',
-            'role',
-            'lastActiveMillis',
-            'createdAt',
-            'updatedAt'
-          ]) &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'deviceName', 'role', 'lastActiveMillis', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'deviceName', 'role', 'allowEceran', 'lastActiveMillis', 'createdAt', 'updatedAt']) &&
           isValidDeviceAccess(incoming(), userId, deviceId);
 
         allow update: if isOwner(userId) &&
@@ -776,78 +1218,37 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().deviceId == existing().deviceId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'deviceName',
-            'role',
-            'lastActiveMillis',
-            'updatedAt'
-          ]);
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'role', 'allowEceran', 'lastActiveMillis', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(deviceId);
       }
 
       match /weighingDrafts/{draftId} {
-        allow get: if isOwner(userId) && isValidId(draftId);
-        allow list: if isOwner(userId);
+        allow get: if isOwnerOrStaff(userId) && isValidId(draftId);
+        allow list: if isOwnerOrStaff(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if isOwnerOrStaff(userId) &&
           isValidId(draftId) &&
           incoming().keys().hasAll([
-            'userId',
-            'weighingDateMillis',
-            'partyName',
-            'commodityName',
-            'note',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'netAfterSackKg',
-            'createdByDeviceId',
-            'createdByDeviceName',
-            'createdAt',
-            'updatedAt'
+            'userId', 'weighingDateMillis', 'partyName', 'commodityName', 'note',
+            'weights', 'weightCellIndices', 'grossWeightKg', 'sackCount',
+            'sackTarePerSackKg', 'autoSackDeductionKg', 'netAfterSackKg',
+            'createdByDeviceId', 'createdByDeviceName', 'createdAt', 'updatedAt'
           ]) &&
           incoming().keys().hasOnly([
-            'userId',
-            'draftKind',
-            'gridCapacity',
-            'weighingDateMillis',
-            'partyName',
-            'commodityName',
-            'note',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'netAfterSackKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'netWeightKg',
-            'pricePerKg',
-            'totalPrice',
-            'cashPaid',
-            'bankPaid',
-            'unpaidAmount',
-            'settledAmount',
-            'createdByDeviceId',
-            'createdByDeviceName',
-            'staffEditCount',
-            'editedAtMillis',
-            'editedByDeviceName',
-            'createdAt',
-            'updatedAt'
+            'userId', 'draftKind', 'gridCapacity', 'weighingDateMillis', 'partyName',
+            'commodityName', 'note', 'weights', 'weightCellIndices', 'grossWeightKg',
+            'sackCount', 'sackTarePerSackKg', 'autoSackDeductionKg', 'netAfterSackKg',
+            'deductionType', 'deductionValue', 'deductionKg', 'netWeightKg',
+            'pricePerKg', 'totalPrice', 'cashPaid', 'bankPaid', 'unpaidAmount',
+            'settledAmount', 'createdByDeviceId', 'createdByDeviceName',
+            'staffEditCount', 'editedAtMillis', 'editedByDeviceName', 'createdAt', 'updatedAt'
           ]) &&
           (!('staffEditCount' in incoming()) || incoming().staffEditCount == 0) &&
           !('originalSnapshot' in incoming()) &&
           isValidWeighingDraft(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if isOwnerOrStaff(userId) &&
           isValidId(draftId) &&
           isValidWeighingDraft(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -860,126 +1261,174 @@ service cloud.firestore {
           incoming().staffEditCount == 1 &&
           'originalSnapshot' in incoming() &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'weighingDateMillis',
-            'partyName',
-            'commodityName',
-            'note',
-            'weights',
-            'weightCellIndices',
-            'grossWeightKg',
-            'sackCount',
-            'sackTarePerSackKg',
-            'autoSackDeductionKg',
-            'netAfterSackKg',
-            'deductionType',
-            'deductionValue',
-            'deductionKg',
-            'netWeightKg',
-            'pricePerKg',
-            'totalPrice',
-            'cashPaid',
-            'bankPaid',
-            'unpaidAmount',
-            'settledAmount',
-            'createdByDeviceName',
-            'staffEditCount',
-            'editedAtMillis',
-            'editedByDeviceName',
-            'originalSnapshot',
-            'updatedAt'
+            'weighingDateMillis', 'partyName', 'commodityName', 'note',
+            'weights', 'weightCellIndices', 'grossWeightKg', 'sackCount',
+            'sackTarePerSackKg', 'autoSackDeductionKg', 'netAfterSackKg',
+            'deductionType', 'deductionValue', 'deductionKg', 'netWeightKg',
+            'pricePerKg', 'totalPrice', 'cashPaid', 'bankPaid', 'unpaidAmount',
+            'settledAmount', 'createdByDeviceName', 'staffEditCount',
+            'editedAtMillis', 'editedByDeviceName', 'originalSnapshot', 'updatedAt'
           ]);
 
+        // Only Admin can delete drafts (staff cannot delete after submitting)
         allow delete: if isOwner(userId) && isValidId(draftId);
+      }
+
+      // Strictly financial collections — OWNER ONLY (blocked for staff & uplines)
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(transactionId) && isValidTransaction(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /sales/{saleId} {
+        allow get: if isOwner(userId) && isValidId(saleId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(saleId) && isValidSalesTransaction(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(saleId) && isValidSalesTransaction(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(saleId);
+      }
+
+      match /contacts/{contactId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(contactId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isValidId(contactId) && isValidCustomerContact(incoming(), userId) && (
+          isOwner(userId) ||
+          (isActiveStaff(userId) && incoming().initialReceivable == 0 && incoming().initialPayable == 0)
+        );
+        allow update: if isValidId(contactId) && isValidCustomerContact(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt && (
+            isOwner(userId) ||
+            (isActiveStaff(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['extraAddresses', 'address', 'phone', 'updatedAt']))
+          );
+        allow delete: if isOwner(userId) && isValidId(contactId);
+      }
+
+      match /debtEntries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) && isValidDebtLedgerEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId) && isValidDebtLedgerEntry(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(entryId);
       }
 
       match /expenses/{expenseId} {
         allow get: if isOwner(userId) && isValidId(expenseId);
         allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-          isValidId(expenseId) &&
-          incoming().keys().hasAll([
-            'userId',
-            'expenseDateMillis',
-            'categoryName',
-            'amount',
-            'paymentMethod',
-            'note',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          incoming().keys().hasOnly([
-            'userId',
-            'expenseDateMillis',
-            'categoryName',
-            'amount',
-            'paymentMethod',
-            'note',
-            'createdAt',
-            'updatedAt'
-          ]) &&
-          isValidExpenseEntry(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-          isValidId(expenseId) &&
-          isValidExpenseEntry(incoming(), userId) &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'expenseDateMillis',
-            'categoryName',
-            'amount',
-            'paymentMethod',
-            'note',
-            'updatedAt'
-          ]);
-
+        allow create: if isOwner(userId) && isValidId(expenseId) && isValidExpenseEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(expenseId) && isValidExpenseEntry(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
         allow delete: if isOwner(userId) && isValidId(expenseId);
       }
 
       match /cashJournals/{entryId} {
         allow get: if isOwner(userId) && isValidId(entryId);
         allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) && isValidCashJournalEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId) && isValidCashJournalEntry(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
 
+      match /financialAccounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId);
+        allow list: if isOwner(userId);
         allow create: if isOwner(userId) &&
-          isValidId(entryId) &&
+          isValidId(accountId) &&
           incoming().keys().hasAll([
-            'userId',
-            'entryDateMillis',
-            'entryType',
-            'account',
-            'amount',
-            'note',
-            'createdAt',
-            'updatedAt'
+            'userId', 'name', 'accountType', 'initialBalance',
+            'defaultQuickPay', 'archived', 'sortOrder', 'createdAt', 'updatedAt'
           ]) &&
           incoming().keys().hasOnly([
-            'userId',
-            'entryDateMillis',
-            'entryType',
-            'account',
-            'amount',
-            'note',
-            'createdAt',
-            'updatedAt'
+            'userId', 'name', 'accountType', 'bankName', 'accountNumber',
+            'accountHolderName', 'initialBalance', 'defaultQuickPay', 'archived',
+            'linkedStaffId', 'linkedStaffName', 'sortOrder', 'createdAt', 'updatedAt'
           ]) &&
-          isValidCashJournalEntry(incoming(), userId);
-
+          isValidFinancialAccount(incoming(), userId);
         allow update: if isOwner(userId) &&
-          isValidId(entryId) &&
-          isValidCashJournalEntry(incoming(), userId) &&
+          isValidId(accountId) &&
+          isValidFinancialAccount(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'entryDateMillis',
-            'entryType',
-            'account',
-            'amount',
-            'note',
-            'updatedAt'
+            'name', 'accountType', 'bankName', 'accountNumber', 'accountHolderName',
+            'initialBalance', 'defaultQuickPay', 'archived', 'linkedStaffId',
+            'linkedStaffName', 'sortOrder', 'updatedAt'
           ]);
+        allow delete: if isOwner(userId) && isValidId(accountId);
+      }
 
+      // Module 2: Non-Operational Finance (CAPEX, Prive, Personal) — OWNER ONLY
+      match /nonOperationalEntries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) && isValidNonOperationalEntry(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(entryId) && isValidNonOperationalEntry(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
         allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      // Module 3: Store Products Master — Owner CRUD, Staff Read-Only
+      match /storeProducts/{productId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(productId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isOwner(userId) && isValidId(productId) && isValidStoreProduct(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(productId) && isValidStoreProduct(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(productId);
+      }
+
+      // Module 3: Store Stock Purchasing — OWNER ONLY
+      match /storePurchases/{purchaseId} {
+        allow get: if isOwner(userId) && isValidId(purchaseId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(purchaseId) && isValidStorePurchase(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(purchaseId) && isValidStorePurchase(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(purchaseId);
+      }
+
+      // Module 3: Store Sales — Owner full CRUD, Active Staff can read & submit PENDING sales only
+      match /storeSales/{saleId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(saleId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isValidId(saleId) && isValidStoreSale(incoming(), userId) && (
+          isOwner(userId) ||
+          (isActiveStaff(userId) && incoming().approvalStatus == 'PENDING' && incoming().createdByUid == request.auth.uid)
+        );
+        allow update: if isOwner(userId) && isValidId(saleId) && isValidStoreSale(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(saleId);
+      }
+
+      // Module 3: Delivery Notes (Surat Jalan) — Owner CRUD, Active Staff Read + Create + Print Counter Update
+      match /deliveryNotes/{deliveryId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(deliveryId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isOwnerOrStaff(userId) && isValidId(deliveryId) && isValidDeliveryNote(incoming(), userId);
+        allow update: if isOwnerOrStaff(userId) && isValidId(deliveryId) && isValidDeliveryNote(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt && (
+            isOwner(userId) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'printCount', 'lastPrintedAtMillis', 'documentationPhotoFileName', 'documentationPhotoDriveFileId', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(deliveryId);
+      }
+
+      // Module 3: Store Stock Adjustments (Lapor Hilang & Manufaktur / Rubah Satuan) — Owner CRUD, Staff Read-Only
+      match /storeStockAdjustments/{adjustmentId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(adjustmentId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isOwner(userId) && isValidId(adjustmentId) && isValidStoreStockAdjustment(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(adjustmentId) && isValidStoreStockAdjustment(incoming(), userId) &&
+          incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
+        allow delete: if isOwner(userId) && isValidId(adjustmentId);
       }
     }
   }

@@ -22,14 +22,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +51,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -67,11 +73,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import com.example.BuildConfig
+import com.example.data.model.AccountBalanceSummary
+import com.example.data.model.CashJournalType
 import com.example.data.model.DeviceAccess
 import com.example.data.model.DeviceRole
+import com.example.data.model.StaffMember
+import com.example.data.model.StaffMemberStatus
+import com.example.domain.AccountBalanceCalculator
 import com.example.domain.Formatters
 import com.example.ui.components.ForgotAdminPinResetDialog
 import com.example.ui.components.KeyboardAwareFormDialog
@@ -83,7 +96,9 @@ import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.rememberPlayInAppUpdateController
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.ledger.CashJournalEntryDialog
 import com.example.ui.theme.LocalAdaptiveLayout
+import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 
@@ -91,12 +106,17 @@ import kotlinx.coroutines.launch
 @Composable
 fun DeviceAccessScreen(
     appViewModel: AppViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    embedded: Boolean = false
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val adaptive = LocalAdaptiveLayout.current
     val accessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
     val devices by appViewModel.registeredDevices.collectAsStateWithLifecycle()
+    val staffMembers by appViewModel.staffMembers.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
+    val financialSummary by appViewModel.financialSummary.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
     val playUpdateController = rememberPlayInAppUpdateController()
 
@@ -109,6 +129,8 @@ fun DeviceAccessScreen(
     var pendingLockCurrentRole by remember { mutableStateOf<DeviceRole?>(null) }
     var pendingRenameDevice by remember { mutableStateOf<DeviceAccess?>(null) }
     var pendingDeleteDevice by remember { mutableStateOf<DeviceAccess?>(null) }
+    var pendingDeleteStaff by remember { mutableStateOf<StaffMember?>(null) }
+    var topUpStaffWalletAccountId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(statusBanner) {
         val msg = statusBanner
@@ -126,43 +148,45 @@ fun DeviceAccessScreen(
     }
 
     Scaffold(
-        contentWindowInsets = screenScaffoldInsets(),
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else screenScaffoldInsets(),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Akses & Perangkat",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "Single Auth • Multi-Level Admin & Karyawan",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    if (!adaptive.isNavigationRailVisible) {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("devices_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Kembali"
+            if (!embedded) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "Akses & Perangkat",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                text = "PIN Admin & Akses Karyawan Email Pribadi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    },
+                    navigationIcon = {
+                        if (!adaptive.isNavigationRailVisible) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("devices_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Kembali"
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -252,7 +276,119 @@ fun DeviceAccessScreen(
                                     )
                                 }
                             }
+
+                            if (appViewModel.currentUserEmail.isNotBlank()) {
+                                HorizontalDivider(color = accent.copy(alpha = 0.25f))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Email Admin untuk Pairing Karyawan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = appViewModel.currentUserEmail,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(appViewModel.currentUserEmail))
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Email Admin disalin untuk pairing karyawan.")
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("copy_admin_email_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Salin Email Admin",
+                                            tint = accent
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
+
+                // Section Header: Email-Linked Staff Accounts (Primary Dual-Auth Mode)
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "KARYAWAN EMAIL PRIBADI (${staffMembers.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Karyawan login memakai akun Google sendiri lalu menautkan Email Admin & PIN di atas. Atur izin Nota Eceran atau cabut akses kapan saja.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (staffMembers.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Belum ada karyawan yang menautkan email pribadinya. Pastikan PIN Admin sudah aktif, lalu di HP Karyawan login Google sendiri dan pilih \"Untuk Karyawan\" untuk memasukkan Email Admin & PIN Admin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(staffMembers, key = { "staff_${it.staffUid}" }) { member ->
+                        val staffLabel = member.deviceName.ifBlank { member.staffEmail.ifBlank { "Karyawan" } }
+                        val staffWallet = AccountBalanceCalculator.findStaffEceranAccount(
+                            accounts = multiAccountSnapshot.allAccountSummaries,
+                            staffIdOrDeviceId = member.staffUid,
+                            staffName = staffLabel
+                        )
+                        StaffMemberAccessCard(
+                            member = member,
+                            eceranWallet = staffWallet,
+                            onToggleAllowEceran = { allowed ->
+                                appViewModel.updateStaffMemberAccess(
+                                    member = member,
+                                    status = member.resolvedStatus(),
+                                    allowEceran = allowed
+                                )
+                            },
+                            onToggleEceranWallet = { enabled ->
+                                appViewModel.toggleStaffEceranWallet(
+                                    staffId = member.staffUid,
+                                    staffName = staffLabel,
+                                    enabled = enabled
+                                )
+                            },
+                            onTopUpEceranWallet = {
+                                topUpStaffWalletAccountId = staffWallet?.account?.id
+                            },
+                            onToggleActive = { activeNow ->
+                                appViewModel.updateStaffMemberAccess(
+                                    member = member,
+                                    status = if (activeNow) StaffMemberStatus.ACTIVE else StaffMemberStatus.REVOKED,
+                                    allowEceran = member.allowEceran
+                                )
+                            },
+                            onDeleteClick = { pendingDeleteStaff = member }
+                        )
                     }
                 }
 
@@ -357,185 +493,8 @@ fun DeviceAccessScreen(
                     }
                 }
 
-                // Quick Lock Current Device Card
-                item {
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Kunci Perangkat Ini untuk Karyawan",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Mode Karyawan hanya mengakses Nota Eceran, Draf Nota 30, dan Draf Nota 300. Seluruh input masuk antrean Review Karyawan untuk diperiksa 1-per-1 oleh Admin.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (!accessState.hasAdminPin) {
-                                OutlinedButton(
-                                    onClick = { showPinDialog = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("lock_current_device_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Buat PIN Admin untuk Mulai Mengunci",
-                                        color = MaterialTheme.colorScheme.secondary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { pendingLockCurrentRole = DeviceRole.STAFF_NOTA_30_300 },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("lock_current_device_nota30_300_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Kunci ke Mode Karyawan (Eceran, Nota 30 & 300)",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Section Header: Registered Devices
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "PERANGKAT TERDAFTAR (${sortedDevices.size})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Ubah peran HP karyawan secara jarak jauh (real-time) dari HP Admin ini.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (sortedDevices.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Belum ada perangkat lain yang terdaftar. Install aplikasi di HP karyawan lalu login dengan akun Google yang sama.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    }
-                } else if (adaptive.useTwoColumnCards) {
-                    items(
-                        items = sortedDevices.chunked(2),
-                        key = { pair -> pair.joinToString("_") { it.deviceId } }
-                    ) { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            pair.forEach { device ->
-                                val isCurrent = device.deviceId == accessState.currentDeviceId
-                                Box(modifier = Modifier.weight(1f)) {
-                                    DeviceAccessCard(
-                                        device = device,
-                                        isCurrentDevice = isCurrent,
-                                        hasAdminPin = accessState.hasAdminPin,
-                                        onToggleRole = { targetRole ->
-                                            if (isCurrent && targetRole.isStaff) {
-                                                if (!accessState.hasAdminPin) {
-                                                    showPinDialog = true
-                                                } else {
-                                                    pendingLockCurrentRole = targetRole
-                                                }
-                                            } else {
-                                                appViewModel.updateDeviceRole(
-                                                    device = device,
-                                                    newRole = targetRole,
-                                                    onError = { err ->
-                                                        scope.launch { snackbarHostState.showSnackbar(err) }
-                                                    }
-                                                )
-                                            }
-                                        },
-                                        onRenameClick = { pendingRenameDevice = device },
-                                        onDeleteClick = { pendingDeleteDevice = device }
-                                    )
-                                }
-                            }
-                            if (pair.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                } else {
-                    items(
-                        items = sortedDevices,
-                        key = { it.deviceId }
-                    ) { device ->
-                        val isCurrent = device.deviceId == accessState.currentDeviceId
-                        DeviceAccessCard(
-                            device = device,
-                            isCurrentDevice = isCurrent,
-                            hasAdminPin = accessState.hasAdminPin,
-                            onToggleRole = { targetRole ->
-                                if (isCurrent && targetRole.isStaff) {
-                                    if (!accessState.hasAdminPin) {
-                                        showPinDialog = true
-                                    } else {
-                                        pendingLockCurrentRole = targetRole
-                                    }
-                                } else {
-                                    appViewModel.updateDeviceRole(
-                                        device = device,
-                                        newRole = targetRole,
-                                        onError = { err ->
-                                            scope.launch { snackbarHostState.showSnackbar(err) }
-                                        }
-                                    )
-                                }
-                            },
-                            onRenameClick = { pendingRenameDevice = device },
-                            onDeleteClick = { pendingDeleteDevice = device }
-                        )
-                    }
-                }
+                // Single-login shared-email staff locking has been removed:
+                // all staff must sign in with their own Google email and pair via Admin Email + Admin PIN.
             }
         }
     }
@@ -670,6 +629,202 @@ fun DeviceAccessScreen(
             }
         )
     }
+
+    val deleteStaffTarget = pendingDeleteStaff
+    if (deleteStaffTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteStaff = null },
+            title = { Text("Hapus Karyawan dari Tim?") },
+            text = {
+                Text(
+                    "Karyawan \"${deleteStaffTarget.deviceName.ifBlank { deleteStaffTarget.staffEmail }}\" akan dihapus dan langsung terkunci dari gudang Anda."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        appViewModel.deleteStaffMember(deleteStaffTarget)
+                        pendingDeleteStaff = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteStaff = null }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    val topUpTargetId = topUpStaffWalletAccountId
+    if (topUpTargetId != null) {
+        CashJournalEntryDialog(
+            initialType = CashJournalType.ACCOUNT_TRANSFER,
+            initialFromAccountId = multiAccountSnapshot.defaultCashAccount?.account?.id,
+            initialToAccountId = topUpTargetId,
+            currentCashBalance = financialSummary.currentCashBalance,
+            currentBankBalance = financialSummary.currentBankBalance,
+            accountSnapshot = multiAccountSnapshot,
+            onDismiss = { topUpStaffWalletAccountId = null },
+            onSave = { entry ->
+                appViewModel.saveCashJournal(entry)
+                topUpStaffWalletAccountId = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun StaffMemberAccessCard(
+    member: StaffMember,
+    eceranWallet: AccountBalanceSummary?,
+    onToggleAllowEceran: (Boolean) -> Unit,
+    onToggleEceranWallet: (Boolean) -> Unit,
+    onTopUpEceranWallet: () -> Unit,
+    onToggleActive: (Boolean) -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val active = member.activeMember
+    val accent = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+            .testTag("staff_member_card_${member.staffUid}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.18f),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (active) Icons.Filled.Person else Icons.Filled.Block,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = member.deviceName.ifBlank { "HP Karyawan" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = member.staffEmail.ifBlank { member.staffUid.take(12) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = if (active) "AKTIF" else "DICABUT",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Izinkan Nota Eceran",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (member.allowEceran) "Karyawan bisa input Eceran, Nota 30 & Nota 300" else "Khusus Nota 30 & Nota 300 (Eceran disembunyikan)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = member.allowEceran,
+                    onCheckedChange = onToggleAllowEceran,
+                    modifier = Modifier.testTag("staff_allow_eceran_switch_${member.staffUid}")
+                )
+            }
+
+            if (active || eceranWallet != null) {
+                StaffEceranWalletSection(
+                    tagSuffix = "staff_${member.staffUid}",
+                    wallet = eceranWallet,
+                    onToggleWallet = onToggleEceranWallet,
+                    onTopUpClick = onTopUpEceranWallet
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onToggleActive(!active) },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .testTag("staff_toggle_active_${member.staffUid}")
+                ) {
+                    Text(
+                        text = if (active) "Cabut Akses" else "Aktifkan Kembali",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(
+                    onClick = onDeleteClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("staff_delete_${member.staffUid}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = "Hapus Karyawan",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -677,7 +832,11 @@ private fun DeviceAccessCard(
     device: DeviceAccess,
     isCurrentDevice: Boolean,
     hasAdminPin: Boolean,
+    eceranWallet: AccountBalanceSummary?,
     onToggleRole: (DeviceRole) -> Unit,
+    onToggleAllowEceran: (Boolean) -> Unit,
+    onToggleEceranWallet: (Boolean) -> Unit,
+    onTopUpEceranWallet: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -832,6 +991,41 @@ private fun DeviceAccessCard(
                     )
                 }
 
+                if (role.isStaff) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Izinkan Nota Eceran",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (device.allowEceran) "Tampil Eceran, Nota 30 & 300" else "Sembunyikan Eceran (khusus Nota 30 & 300)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = device.allowEceran,
+                            onCheckedChange = onToggleAllowEceran,
+                            modifier = Modifier.testTag("device_allow_eceran_switch_${device.deviceId}")
+                        )
+                    }
+
+                    StaffEceranWalletSection(
+                        tagSuffix = "device_${device.deviceId}",
+                        wallet = eceranWallet,
+                        onToggleWallet = onToggleEceranWallet,
+                        onTopUpClick = onTopUpEceranWallet
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -860,6 +1054,112 @@ private fun DeviceAccessCard(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffEceranWalletSection(
+    tagSuffix: String,
+    wallet: AccountBalanceSummary?,
+    onToggleWallet: (Boolean) -> Unit,
+    onTopUpClick: () -> Unit
+) {
+    val enabled = wallet != null
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Kas Eceran Karyawan (Opsional)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = if (enabled) {
+                        "Aktif khusus karyawan ini — otomatis terpotong saat review nota eceran"
+                    } else {
+                        "Aktifkan jika ingin memantau uang pegangan beli eceran karyawan ini"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleWallet,
+                modifier = Modifier.testTag("staff_eceran_wallet_switch_$tagSuffix")
+            )
+        }
+
+        if (wallet != null) {
+            val balanceColor = if (wallet.currentBalance < 0.0) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.tertiary
+            }
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = balanceColor.copy(alpha = 0.11f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, balanceColor.copy(alpha = 0.4f), MaterialTheme.shapes.medium)
+                    .testTag("staff_eceran_wallet_summary_$tagSuffix")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountBalanceWallet,
+                        contentDescription = "Saldo Kas Eceran",
+                        tint = balanceColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = wallet.account.displayTitle(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = Formatters.formatRupiah(wallet.currentBalance),
+                            style = TabularNumericStyle.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = balanceColor
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onTopUpClick,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("staff_eceran_wallet_topup_$tagSuffix")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapHoriz,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Isi Saldo",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

@@ -113,6 +113,7 @@ fun DebtListScreen(
     val salesState by appViewModel.salesState.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+    val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -474,6 +475,7 @@ fun DebtListScreen(
             allPurchases = allPurchases.map { it.transaction },
             allSales = allSales.map { it.sale },
             defaultActionMode = if (isReceivableMode) DebtActionMode.TERIMA else DebtActionMode.BAYAR,
+            accountSnapshot = multiAccountSnapshot,
             onDismiss = { movementTargetParty = null },
             onSave = { entry, allocations ->
                 appViewModel.saveDebtEntry(entry, allocations) {

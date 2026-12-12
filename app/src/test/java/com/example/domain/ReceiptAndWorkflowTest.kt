@@ -338,11 +338,14 @@ class ReceiptAndWorkflowTest {
     }
 
     @Test
-    fun `4-digit Admin PIN format and Sheets 100+ tx reminder rules work cleanly`() {
+    fun `4-to-8 alphanumeric Admin PIN format and Sheets 100+ tx reminder rules work cleanly`() {
         assertTrue(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("1234"))
+        assertTrue(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("12345"))
+        assertTrue(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("12ab"))
+        assertTrue(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("Bos2026X"))
         assertFalse(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("123"))
-        assertFalse(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("12345"))
-        assertFalse(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("12ab"))
+        assertFalse(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("123456789"))
+        assertFalse(com.example.util.PinSecurityHelper.isValidNewAdminPinFormat("12-ab"))
 
         // 100 transactions or fewer -> no reminder
         assertFalse(shouldTriggerSheetsSyncReminder(100, isDriveConnected = false, lastSyncMillis = 0L))

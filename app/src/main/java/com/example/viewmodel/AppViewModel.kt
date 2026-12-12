@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudSyncRepository
+import com.example.data.CoordinationRepository
 import com.example.data.DriveSyncOutcome
 import com.example.data.FirestoreBackupRestorer
 import com.example.data.GoogleDriveAuthHelper
@@ -18,6 +19,7 @@ import com.example.data.local.LocalStorageStats
 import com.example.data.local.toDto
 import com.example.data.model.BusinessProfile
 import com.example.data.model.CashJournalEntry
+import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
 import com.example.data.model.CommodityConfig
 import com.example.data.model.ContactType
@@ -28,22 +30,35 @@ import com.example.data.model.DeviceRole
 import com.example.data.model.ExpenseEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.SalesTransaction
+import com.example.data.model.StaffLink
+import com.example.data.model.StaffMember
+import com.example.data.model.StaffMemberStatus
 import com.example.data.model.SyncedCashJournalEntry
 import com.example.data.model.SyncedExpenseEntry
 import com.example.data.model.SyncedSale
 import com.example.data.model.SyncedTransaction
 import com.example.data.model.SyncedWeighingDraft
+import com.example.data.model.SyncedWeighingRecord
 import com.example.data.model.UiState
+import com.example.data.model.UplineLink
+import com.example.data.model.UplineSummary
 import com.example.data.model.WeighingDraft
+import com.example.data.model.WeighingRecord
 import com.example.data.model.WeighingTransaction
+import com.example.data.model.WorkspaceAccessMode
+import com.example.data.model.WorkspacePublicInfo
+import com.example.domain.AccountBalanceCalculator
 import com.example.domain.CashMutationCalculator
 import com.example.domain.CommodityRules
+import com.example.domain.TransferDetailFormatter
 import com.example.domain.CommodityStockSummary
 import com.example.domain.FifoCalculator
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PartyLedgerSummary
+import com.example.domain.UplineSummaryCalculator
 import com.example.domain.shouldTriggerSheetsSyncReminder
 import com.example.util.DeviceIdentityStore
+import com.example.util.DoPhotoStorageManager
 import com.example.util.DriveSyncConfig
 import com.example.util.DriveSyncPrefsStore
 import com.example.util.NetworkMonitor
@@ -53,8 +68,10 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -62,6 +79,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -84,6 +103,11 @@ data class FinancialSummary(
     val initialBankBalance: Double = 0.0,
     val currentCashBalance: Double = 0.0,
     val currentBankBalance: Double = 0.0,
+    val staffEceranBalance: Double = 0.0,
+    val cashAccountCount: Int = 1,
+    val bankAccountCount: Int = 1,
+    val staffEceranCount: Int = 0,
+    val totalOtherIncome: Double = 0.0,
     val totalCashOutPurchases: Double = 0.0,
     val totalBankOutPurchases: Double = 0.0,
     val totalCashInSales: Double = 0.0,
@@ -105,6 +129,7 @@ data class FinancialSummary(
     val activeReceivablePartyCount: Int = 0
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModel(
     private val appContext: Context,
     private val repository: NotaRepository,
@@ -115,7 +140,8 @@ class AppViewModel(
     private val networkMonitor: NetworkMonitor,
     private val cloudSyncRepository: CloudSyncRepository,
     private val deviceIdentityStore: DeviceIdentityStore,
-    private val currentUserId: String
+    private val currentUserId: String,
+    private val coordinationRepository: CoordinationRepository = CoordinationRepository(appContext)
 ) : ViewModel() {
 
     private val idLocale = Locale("id", "ID")
@@ -124,10 +150,13 @@ class AppViewModel(
 
     private val _profileLoaded = MutableStateFlow(false)
     private val _devicesLoaded = MutableStateFlow(false)
+    private val _staffLinkLoaded = MutableStateFlow(false)
+    private val _staffMembershipLoaded = MutableStateFlow(false)
     private var hasAutoRegisteredDevice = false
     private var consecutiveFailedPinAttempts = 0
     private var pinLockoutUntilMillis = 0L
     private var driveAutoSyncJob: Job? = null
+    private var uplineSummarySyncJob: Job? = null
 
     val localStorageStats: StateFlow<LocalStorageStats> =
         localMirrorRepository.observeStorageStats(currentUserId)
@@ -137,8 +166,14 @@ class AppViewModel(
                 initialValue = LocalStorageStats()
             )
 
-    private val _driveSyncConfig = MutableStateFlow(driveSyncPrefsStore.load(currentUserId))
+    private val _driveSyncConfig = MutableStateFlow(DriveSyncConfig())
     val driveSyncConfig: StateFlow<DriveSyncConfig> = _driveSyncConfig.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            _driveSyncConfig.value = driveSyncPrefsStore.load(currentUserId)
+        }
+    }
 
     private val _isDriveSyncing = MutableStateFlow(false)
     val isDriveSyncing: StateFlow<Boolean> = _isDriveSyncing.asStateFlow()
@@ -150,16 +185,17 @@ class AppViewModel(
         get() = Firebase.auth.currentUser?.email?.trim().orEmpty()
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnlineFlow
+        .flowOn(Dispatchers.IO)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = networkMonitor.isCurrentlyOnline()
+            initialValue = true
         )
 
     val businessProfile: StateFlow<BusinessProfile> = repository.observeBusinessProfile(currentUserId)
         .onEach { profile ->
             _profileLoaded.value = true
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 runCatching { localMirrorRepository.mirrorBusinessProfile(currentUserId, profile) }
             }
         }
@@ -181,7 +217,7 @@ class AppViewModel(
     val registeredDevices: StateFlow<List<DeviceAccess>> = repository.observeDevices(currentUserId)
         .onEach { devices ->
             _devicesLoaded.value = true
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 runCatching { localMirrorRepository.mirrorDevices(currentUserId, devices) }
             }
         }
@@ -256,20 +292,217 @@ class AppViewModel(
         )
     )
 
-    private val firestoreCommoditiesFlow: StateFlow<List<CommodityConfig>> =
-        repository.observeCommodities(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching { localMirrorRepository.mirrorCommodities(currentUserId, list) }
+    val staffLink: StateFlow<StaffLink?> = coordinationRepository.observeStaffLink(currentUserId)
+        .onEach { _staffLinkLoaded.value = true }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null
+        )
+
+    val myStaffMembership: StateFlow<StaffMember?> = staffLink
+        .flatMapLatest { link ->
+            if (link == null || link.adminUid.isBlank()) {
+                _staffMembershipLoaded.value = true
+                flowOf(null)
+            } else {
+                _staffMembershipLoaded.value = false
+                coordinationRepository.observeMyStaffMembership(link.adminUid, currentUserId)
+                    .onEach { _staffMembershipLoaded.value = true }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null
+        )
+
+    val activeWorkspaceUid: StateFlow<String> = staffLink
+        .map { link ->
+            link?.adminUid?.takeIf { it.isNotBlank() } ?: currentUserId
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = currentUserId
+        )
+
+    val workspaceAccessMode: StateFlow<WorkspaceAccessMode> = combine(
+        staffLink,
+        myStaffMembership,
+        _staffMembershipLoaded,
+        deviceAccessState
+    ) { link, member, memberLoaded, devState ->
+        when {
+            link != null -> {
+                when {
+                    member?.activeMember == true -> WorkspaceAccessMode.STAFF_EMAIL_LINKED
+                    !memberLoaded -> WorkspaceAccessMode.STAFF_EMAIL_LINKED
+                    else -> WorkspaceAccessMode.STAFF_REVOKED
                 }
             }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.w(TAG, "Error observing commodities", firestoreError ?: error)
-                emit(emptyList())
+            else -> WorkspaceAccessMode.ADMIN
+        }
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = WorkspaceAccessMode.ADMIN
+        )
+
+    val workspacePublicInfo: StateFlow<WorkspacePublicInfo?> = activeWorkspaceUid
+        .flatMapLatest { uid -> coordinationRepository.observeWorkspacePublicInfo(uid) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    val effectiveBusinessName: StateFlow<String> = combine(
+        workspaceAccessMode,
+        businessProfile,
+        workspacePublicInfo,
+        staffLink
+    ) { mode, profile, pubInfo, link ->
+        when (mode) {
+            WorkspaceAccessMode.STAFF_EMAIL_LINKED, WorkspaceAccessMode.STAFF_REVOKED ->
+                pubInfo?.businessName?.ifBlank { link?.businessName.orEmpty() }
+                    ?.ifBlank { "Gudang Timbang" } ?: "Gudang Timbang"
+            else -> profile.businessName.ifBlank { "UD. Nota Timbang Hasil Bumi" }
+        }
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = "UD. Nota Timbang Hasil Bumi"
+        )
+
+    val allowStaffEceran: StateFlow<Boolean> = combine(
+        workspaceAccessMode,
+        myStaffMembership,
+        deviceAccessState
+    ) { mode, member, devState ->
+        when (mode) {
+            WorkspaceAccessMode.STAFF_EMAIL_LINKED -> member?.allowEceran ?: true
+            WorkspaceAccessMode.STAFF_PIN_LOCKED -> devState.currentDeviceRecord?.allowEceran ?: true
+            WorkspaceAccessMode.STAFF_REVOKED -> false
+            WorkspaceAccessMode.ADMIN -> true
+        }
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = true
+        )
+
+    val weighingOnlyMode: StateFlow<Boolean> = businessProfile
+        .map { it.weighingOnlyMode }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = false
+        )
+
+    val activeDeviceDisplayName: StateFlow<String> = combine(
+        workspaceAccessMode,
+        myStaffMembership,
+        staffLink,
+        deviceAccessState
+    ) { mode, member, link, devState ->
+        when (mode) {
+            WorkspaceAccessMode.STAFF_EMAIL_LINKED, WorkspaceAccessMode.STAFF_REVOKED ->
+                member?.deviceName?.ifBlank { link?.deviceName.orEmpty() }?.ifBlank { defaultDeviceName }
+                    ?: defaultDeviceName
+            WorkspaceAccessMode.STAFF_PIN_LOCKED ->
+                devState.currentDeviceName.ifBlank { defaultDeviceName }
+            WorkspaceAccessMode.ADMIN ->
+                devState.currentDeviceName.ifBlank { defaultDeviceName }
+        }
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = defaultDeviceName
+        )
+
+    val staffMembers: StateFlow<List<StaffMember>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) flowOf(emptyList())
+            else coordinationRepository.observeStaffMembers(currentUserId)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val weighingRecordsState: StateFlow<UiState<List<SyncedWeighingRecord>>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) {
+                flowOf<UiState<List<SyncedWeighingRecord>>>(UiState.Success(emptyList()))
+            } else {
+                coordinationRepository.observeWeighingRecords(currentUserId)
+                    .map<List<SyncedWeighingRecord>, UiState<List<SyncedWeighingRecord>>> { UiState.Success(it) }
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        emit(UiState.Error(err.localizedMessage ?: "Gagal memuat riwayat timbang."))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val myUplineLinks: StateFlow<List<UplineLink>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) flowOf(emptyList())
+            else coordinationRepository.observeMyUplineLinks(currentUserId)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val myDownlineLinks: StateFlow<List<UplineLink>> = staffLink
+        .flatMapLatest { link ->
+            val email = currentUserEmail
+            if (link != null || email.isBlank()) flowOf(emptyList())
+            else coordinationRepository.observeMyDownlineLinks(email)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    private val firestoreCommoditiesFlow: StateFlow<List<CommodityConfig>> =
+        activeWorkspaceUid
+            .flatMapLatest { workspaceUid ->
+                repository.observeCommodities(workspaceUid)
+                    .onEach { list ->
+                        if (workspaceUid == currentUserId) {
+                            viewModelScope.launch {
+                                runCatching { localMirrorRepository.mirrorCommodities(currentUserId, list) }
+                            }
+                        }
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing commodities", firestoreError ?: error)
+                        emit(emptyList())
+                    }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -288,26 +521,33 @@ class AppViewModel(
         )
 
     val transactionsState: StateFlow<UiState<List<SyncedTransaction>>> =
-        repository.observeTransactions(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching {
-                        localMirrorRepository.mirrorTransactions(
-                            currentUserId,
-                            list.map { it.transaction }
-                        )
-                    }
+        staffLink
+            .flatMapLatest { link ->
+                if (link != null) {
+                    flowOf<UiState<List<SyncedTransaction>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeTransactions(currentUserId)
+                        .onEach { list ->
+                            viewModelScope.launch {
+                                runCatching {
+                                    localMirrorRepository.mirrorTransactions(
+                                        currentUserId,
+                                        list.map { it.transaction }
+                                    )
+                                }
+                            }
+                        }
+                        .map<List<SyncedTransaction>, UiState<List<SyncedTransaction>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing transactions", rootError)
+                            emit(UiState.Error(rootError.message ?: "Gagal memuat data transaksi."))
+                        }
                 }
-            }
-            .map<List<SyncedTransaction>, UiState<List<SyncedTransaction>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing transactions", rootError)
-                emit(UiState.Error(rootError.message ?: "Gagal memuat data transaksi."))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -316,23 +556,30 @@ class AppViewModel(
             )
 
     val salesState: StateFlow<UiState<List<SyncedSale>>> =
-        repository.observeSales(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching {
-                        localMirrorRepository.mirrorSales(currentUserId, list.map { it.sale })
-                    }
+        staffLink
+            .flatMapLatest { link ->
+                if (link != null) {
+                    flowOf<UiState<List<SyncedSale>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeSales(currentUserId)
+                        .onEach { list ->
+                            viewModelScope.launch {
+                                runCatching {
+                                    localMirrorRepository.mirrorSales(currentUserId, list.map { it.sale })
+                                }
+                            }
+                        }
+                        .map<List<SyncedSale>, UiState<List<SyncedSale>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing sales", rootError)
+                            emit(UiState.Error(rootError.message ?: "Gagal memuat data penjualan."))
+                        }
                 }
-            }
-            .map<List<SyncedSale>, UiState<List<SyncedSale>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing sales", rootError)
-                emit(UiState.Error(rootError.message ?: "Gagal memuat data penjualan."))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -340,39 +587,24 @@ class AppViewModel(
                 initialValue = UiState.Loading
             )
 
-    private val catalogFlow = repository.observeCatalog(currentUserId)
-        .onEach { list ->
-            viewModelScope.launch {
-                runCatching { localMirrorRepository.mirrorCatalog(currentUserId, list) }
-            }
-        }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing catalog", firestoreError ?: error)
-            emit(emptyList())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = emptyList()
-        )
-
-    val contacts: StateFlow<List<CustomerContact>> = repository.observeContacts(currentUserId)
-        .onEach { list ->
-            viewModelScope.launch {
-                runCatching { localMirrorRepository.mirrorContacts(currentUserId, list) }
-            }
-        }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing contacts", firestoreError ?: error)
-            emit(emptyList())
+    private val catalogFlow = activeWorkspaceUid
+        .flatMapLatest { workspaceUid ->
+            repository.observeCatalog(workspaceUid)
+                .onEach { list ->
+                    if (workspaceUid == currentUserId) {
+                        viewModelScope.launch {
+                            runCatching { localMirrorRepository.mirrorCatalog(currentUserId, list) }
+                        }
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing catalog", firestoreError ?: error)
+                    emit(emptyList())
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -380,19 +612,53 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
-    val debtEntries: StateFlow<List<DebtLedgerEntry>> = repository.observeDebtEntries(currentUserId)
-        .onEach { list ->
-            viewModelScope.launch {
-                runCatching { localMirrorRepository.mirrorDebtEntries(currentUserId, list) }
+    val contacts: StateFlow<List<CustomerContact>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) {
+                flowOf(emptyList())
+            } else {
+                repository.observeContacts(currentUserId)
+                    .onEach { list ->
+                        viewModelScope.launch {
+                            runCatching { localMirrorRepository.mirrorContacts(currentUserId, list) }
+                        }
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing contacts", firestoreError ?: error)
+                        emit(emptyList())
+                    }
             }
         }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Error observing debtEntries", firestoreError ?: error)
-            emit(emptyList())
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val debtEntries: StateFlow<List<DebtLedgerEntry>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) {
+                flowOf(emptyList())
+            } else {
+                repository.observeDebtEntries(currentUserId)
+                    .onEach { list ->
+                        viewModelScope.launch {
+                            runCatching { localMirrorRepository.mirrorDebtEntries(currentUserId, list) }
+                        }
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing debtEntries", firestoreError ?: error)
+                        emit(emptyList())
+                    }
+            }
         }
         .stateIn(
             scope = viewModelScope,
@@ -401,26 +667,31 @@ class AppViewModel(
         )
 
     val weighingDraftsState: StateFlow<UiState<List<SyncedWeighingDraft>>> =
-        repository.observeWeighingDrafts(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching {
-                        localMirrorRepository.mirrorWeighingDrafts(
-                            currentUserId,
-                            list.map { it.draft }
-                        )
+        activeWorkspaceUid
+            .flatMapLatest { workspaceUid ->
+                repository.observeWeighingDrafts(workspaceUid)
+                    .onEach { list ->
+                        if (workspaceUid == currentUserId) {
+                            viewModelScope.launch {
+                                runCatching {
+                                    localMirrorRepository.mirrorWeighingDrafts(
+                                        currentUserId,
+                                        list.map { it.draft }
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-            }
-            .map<List<SyncedWeighingDraft>, UiState<List<SyncedWeighingDraft>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing weighingDrafts", rootError)
-                emit(UiState.Error(rootError.message ?: "Gagal memuat antrean draf timbangan."))
+                    .map<List<SyncedWeighingDraft>, UiState<List<SyncedWeighingDraft>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing weighingDrafts", rootError)
+                        emit(UiState.Error(rootError.message ?: "Gagal memuat antrean draf timbangan."))
+                    }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -429,26 +700,33 @@ class AppViewModel(
             )
 
     val expensesState: StateFlow<UiState<List<SyncedExpenseEntry>>> =
-        repository.observeExpenses(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching {
-                        localMirrorRepository.mirrorExpenses(
-                            currentUserId,
-                            list.map { it.expense }
-                        )
-                    }
+        staffLink
+            .flatMapLatest { link ->
+                if (link != null) {
+                    flowOf<UiState<List<SyncedExpenseEntry>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeExpenses(currentUserId)
+                        .onEach { list ->
+                            viewModelScope.launch {
+                                runCatching {
+                                    localMirrorRepository.mirrorExpenses(
+                                        currentUserId,
+                                        list.map { it.expense }
+                                    )
+                                }
+                            }
+                        }
+                        .map<List<SyncedExpenseEntry>, UiState<List<SyncedExpenseEntry>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing expenses", rootError)
+                            emit(UiState.Error(rootError.message ?: "Gagal memuat buku pengeluaran."))
+                        }
                 }
-            }
-            .map<List<SyncedExpenseEntry>, UiState<List<SyncedExpenseEntry>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing expenses", rootError)
-                emit(UiState.Error(rootError.message ?: "Gagal memuat buku pengeluaran."))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -457,26 +735,33 @@ class AppViewModel(
             )
 
     val cashJournalsState: StateFlow<UiState<List<SyncedCashJournalEntry>>> =
-        repository.observeCashJournals(currentUserId)
-            .onEach { list ->
-                viewModelScope.launch {
-                    runCatching {
-                        localMirrorRepository.mirrorCashJournals(
-                            currentUserId,
-                            list.map { it.entry }
-                        )
-                    }
+        staffLink
+            .flatMapLatest { link ->
+                if (link != null) {
+                    flowOf<UiState<List<SyncedCashJournalEntry>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeCashJournals(currentUserId)
+                        .onEach { list ->
+                            viewModelScope.launch {
+                                runCatching {
+                                    localMirrorRepository.mirrorCashJournals(
+                                        currentUserId,
+                                        list.map { it.entry }
+                                    )
+                                }
+                            }
+                        }
+                        .map<List<SyncedCashJournalEntry>, UiState<List<SyncedCashJournalEntry>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val rootError = firestoreError ?: error
+                            Log.w(TAG, "Error observing cashJournals", rootError)
+                            emit(UiState.Error(rootError.message ?: "Gagal memuat jurnal kas."))
+                        }
                 }
-            }
-            .map<List<SyncedCashJournalEntry>, UiState<List<SyncedCashJournalEntry>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cashJournals", rootError)
-                emit(UiState.Error(rootError.message ?: "Gagal memuat jurnal kas."))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -696,6 +981,15 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
+    val storeUnitCatalogEntries: StateFlow<List<CatalogEntry>> = catalogFlow
+        .map { list -> list.filter { it.resolvedType() == CatalogType.STORE_UNIT } }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
     val partySummaries: StateFlow<List<PartyLedgerSummary>> = combine(
         contacts,
         transactionsState,
@@ -719,6 +1013,88 @@ class AppViewModel(
             initialValue = emptyList()
         )
 
+    val financialAccounts: StateFlow<List<com.example.data.model.FinancialAccount>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) {
+                flowOf(emptyList())
+            } else {
+                repository.observeFinancialAccounts(currentUserId)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing financial accounts", firestoreError ?: error)
+                        emit(emptyList())
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    val nonOperationalEntries: StateFlow<List<com.example.data.model.NonOperationalEntry>> = staffLink
+        .flatMapLatest { link ->
+            if (link != null) {
+                flowOf(emptyList())
+            } else {
+                repository.observeNonOperationalEntries(currentUserId)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing non-operational entries", firestoreError ?: error)
+                        emit(emptyList())
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    private val _storeProductsMirror = MutableStateFlow<List<com.example.data.model.StoreProduct>>(emptyList())
+    val storeProductsMirror: StateFlow<List<com.example.data.model.StoreProduct>> = _storeProductsMirror.asStateFlow()
+
+    private val _storeSalesMirror = MutableStateFlow<List<com.example.data.model.StoreSale>>(emptyList())
+    val storeSalesMirror: StateFlow<List<com.example.data.model.StoreSale>> = _storeSalesMirror.asStateFlow()
+
+    private val _storePurchasesMirror = MutableStateFlow<List<com.example.data.model.StorePurchase>>(emptyList())
+    val storePurchasesMirror: StateFlow<List<com.example.data.model.StorePurchase>> = _storePurchasesMirror.asStateFlow()
+
+    private val _storeAdjustmentsMirror = MutableStateFlow<List<com.example.data.model.StoreStockAdjustment>>(emptyList())
+    val storeAdjustmentsMirror: StateFlow<List<com.example.data.model.StoreStockAdjustment>> = _storeAdjustmentsMirror.asStateFlow()
+
+    private val _storeDeliveryNotesMirror = MutableStateFlow<List<com.example.data.model.DeliveryNote>>(emptyList())
+    val storeDeliveryNotesMirror: StateFlow<List<com.example.data.model.DeliveryNote>> = _storeDeliveryNotesMirror.asStateFlow()
+
+    fun syncStoreFinancialsMirror(
+        products: List<com.example.data.model.StoreProduct>,
+        sales: List<com.example.data.model.StoreSale>,
+        purchases: List<com.example.data.model.StorePurchase>,
+        adjustments: List<com.example.data.model.StoreStockAdjustment> = emptyList(),
+        deliveryNotes: List<com.example.data.model.DeliveryNote> = emptyList()
+    ) {
+        _storeProductsMirror.value = products
+        _storeSalesMirror.value = sales
+        _storePurchasesMirror.value = purchases
+        _storeAdjustmentsMirror.value = adjustments
+        _storeDeliveryNotesMirror.value = deliveryNotes
+    }
+
+    private data class LedgerExtraFlows(
+        val debtEntries: List<DebtLedgerEntry>,
+        val expenses: List<ExpenseEntry>,
+        val journals: List<CashJournalEntry>,
+        val nonOp: List<com.example.data.model.NonOperationalEntry>,
+        val storeSales: List<com.example.data.model.StoreSale>,
+        val storePurchases: List<com.example.data.model.StorePurchase>
+    )
+
     private val debtExpensesAndJournalsFlow = combine(
         debtEntries,
         expensesState,
@@ -729,13 +1105,52 @@ class AppViewModel(
         Triple(entries, expenses, journals)
     }
 
-    val financialSummary: StateFlow<FinancialSummary> = combine(
+    private val ledgerExtraFlows = combine(
+        debtExpensesAndJournalsFlow,
+        nonOperationalEntries,
+        _storeSalesMirror,
+        _storePurchasesMirror
+    ) { (entries, expenses, journals), nonOp, storeSales, storePurchases ->
+        LedgerExtraFlows(entries, expenses, journals, nonOp, storeSales, storePurchases)
+    }
+
+    val multiAccountSnapshot: StateFlow<com.example.domain.MultiAccountFinancialSnapshot> = combine(
+        financialAccounts,
         businessProfile,
+        transactionsState,
+        salesState,
+        ledgerExtraFlows
+    ) { accounts, profile, txState, saleState, extras ->
+        val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
+        val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
+        com.example.domain.AccountBalanceCalculator.computeAccountBalances(
+            storedAccounts = accounts,
+            profile = profile,
+            purchases = purchases,
+            sales = sales,
+            expenses = extras.expenses,
+            debtEntries = extras.debtEntries,
+            cashJournals = extras.journals,
+            nonOperationalEntries = extras.nonOp,
+            storeSales = extras.storeSales,
+            storePurchases = extras.storePurchases
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = com.example.domain.MultiAccountFinancialSnapshot()
+        )
+
+    val financialSummary: StateFlow<FinancialSummary> = combine(
+        multiAccountSnapshot,
         transactionsState,
         salesState,
         partySummaries,
         debtExpensesAndJournalsFlow
-    ) { profile, txState, saleState, summaries, (entries, expenses, journals) ->
+    ) { multiAcc, txState, saleState, summaries, (entries, expenses, journals) ->
         val purchases = if (txState is UiState.Success) txState.data.map { it.transaction } else emptyList()
         val sales = if (saleState is UiState.Success) saleState.data.map { it.sale } else emptyList()
 
@@ -760,14 +1175,15 @@ class AppViewModel(
         val receivableCount = summaries.count { it.currentReceivable > 0.5 }
 
         FinancialSummary(
-            initialCashBalance = profile.initialCashBalance,
-            initialBankBalance = profile.initialBankBalance,
-            currentCashBalance = profile.initialCashBalance +
-                cashIn + debtImpact.cashIn + journalImpact.cashIn -
-                cashOut - debtImpact.cashOut - cashOutExpenses - journalImpact.cashOut,
-            currentBankBalance = profile.initialBankBalance +
-                bankIn + debtImpact.bankIn + journalImpact.bankIn -
-                bankOut - debtImpact.bankOut - bankOutExpenses - journalImpact.bankOut,
+            initialCashBalance = multiAcc.totalInitialCash,
+            initialBankBalance = multiAcc.totalInitialBank,
+            currentCashBalance = multiAcc.totalCashBalance,
+            currentBankBalance = multiAcc.totalBankBalance,
+            staffEceranBalance = multiAcc.totalStaffEceranBalance,
+            cashAccountCount = multiAcc.cashAccounts.size.coerceAtLeast(1),
+            bankAccountCount = multiAcc.bankAccounts.size.coerceAtLeast(1),
+            staffEceranCount = multiAcc.staffEceranAccounts.size,
+            totalOtherIncome = multiAcc.totalOtherIncome,
             totalCashOutPurchases = cashOut,
             totalBankOutPurchases = bankOut,
             totalCashInSales = cashIn,
@@ -836,10 +1252,36 @@ class AppViewModel(
                 existingProfile = businessProfile.value
             )
             result.onSuccess {
+                coordinationRepository.syncWorkspacePublicInfo(
+                    businessName = businessName,
+                    businessAddress = businessAddress,
+                    businessPhone = businessPhone,
+                    defaultStaffAllowEceran = businessProfile.value.defaultStaffAllowEceran,
+                    isOnline = isOnline.value
+                )
                 _statusBanner.value = "Pengaturan usaha berhasil disimpan."
                 onComplete()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menyimpan pengaturan: ${err.localizedMessage ?: "Kesalahan tidak diketahui"}"
+            }
+        }
+    }
+
+    fun toggleWeighingOnlyMode(enabled: Boolean) {
+        viewModelScope.launch {
+            val result = repository.saveWeighingOnlyMode(
+                weighingOnlyMode = enabled,
+                existingProfile = businessProfile.value,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = if (enabled) {
+                    "Mode Timbang Saja aktif — menu Buku Besar, Keuangan & Penjualan disembunyikan."
+                } else {
+                    "Mode Lengkap aktif — seluruh menu Buku Besar & Keuangan ditampilkan."
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mengubah mode: ${err.localizedMessage ?: "Coba lagi"}"
             }
         }
     }
@@ -928,6 +1370,7 @@ class AppViewModel(
             result.onSuccess {
                 _statusBanner.value = "Transaksi pembelian berhasil dihapus."
                 scheduleDriveAutoSyncIfEnabled()
+                scheduleUplineSummarySync()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus transaksi: ${err.localizedMessage ?: "Coba lagi"}"
             }
@@ -943,6 +1386,7 @@ class AppViewModel(
             result.onSuccess {
                 _statusBanner.value = "Transaksi penjualan berhasil dihapus."
                 scheduleDriveAutoSyncIfEnabled()
+                scheduleUplineSummarySync()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menghapus penjualan: ${err.localizedMessage ?: "Coba lagi"}"
             }
@@ -975,6 +1419,7 @@ class AppViewModel(
                 }
             }
             scheduleDriveAutoSyncIfEnabled()
+            scheduleUplineSummarySync()
             val scriptUrl = businessProfile.value.appsScriptUrl.trim()
             if (scriptUrl.startsWith("https://") && isOnline.value) {
                 viewModelScope.launch {
@@ -1013,19 +1458,61 @@ class AppViewModel(
                 }
             }
             scheduleDriveAutoSyncIfEnabled()
+            scheduleUplineSummarySync()
         }
         return result
     }
 
+    suspend fun saveWeighingRecord(
+        record: WeighingRecord,
+        sourceDraftId: String? = null
+    ): Result<WeighingRecord> {
+        val result = coordinationRepository.saveWeighingRecord(
+            record = record,
+            isOnline = isOnline.value
+        )
+        result.onSuccess {
+            if (!sourceDraftId.isNullOrBlank()) {
+                viewModelScope.launch {
+                    repository.deleteWeighingDraft(
+                        draftId = sourceDraftId,
+                        isOnline = isOnline.value
+                    )
+                }
+            }
+            _statusBanner.value = "Nota timbang \"${it.partyName}\" tersimpan ke Riwayat Timbang (tanpa Buku Besar)."
+            scheduleUplineSummarySync()
+        }.onFailure { err ->
+            _statusBanner.value = "Gagal menyimpan Riwayat Timbang: ${err.localizedMessage ?: "Coba lagi"}"
+        }
+        return result
+    }
+
+    fun deleteWeighingRecord(recordId: String) {
+        viewModelScope.launch {
+            val result = coordinationRepository.deleteWeighingRecord(
+                recordId = recordId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Riwayat timbang berhasil dihapus."
+                scheduleUplineSummarySync()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus riwayat timbang: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
     suspend fun saveWeighingDraft(draft: WeighingDraft): Result<WeighingDraft> {
-        val deviceName = deviceAccessState.value.currentDeviceName.ifBlank { defaultDeviceName }
+        val deviceName = activeDeviceDisplayName.value.ifBlank { defaultDeviceName }
         val enriched = draft.copy(
             createdByDeviceId = currentDeviceId,
             createdByDeviceName = deviceName
         )
         return repository.saveWeighingDraft(
             draft = enriched,
-            isOnline = isOnline.value
+            isOnline = isOnline.value,
+            workspaceUid = activeWorkspaceUid.value
         )
     }
 
@@ -1033,27 +1520,62 @@ class AppViewModel(
         originalDraft: WeighingDraft,
         editedDraft: WeighingDraft
     ): Result<WeighingDraft> {
-        val deviceName = deviceAccessState.value.currentDeviceName.ifBlank { defaultDeviceName }
+        val deviceName = activeDeviceDisplayName.value.ifBlank { defaultDeviceName }
         return repository.updateWeighingDraftWithStaffEdit(
             originalDraft = originalDraft,
             editedDraft = editedDraft,
             editedByDeviceName = deviceName,
-            isOnline = isOnline.value
+            isOnline = isOnline.value,
+            workspaceUid = activeWorkspaceUid.value
         )
     }
 
     fun approveEceranDraftToTransaction(
         draft: WeighingDraft,
+        overrideCashAccountId: String? = null,
         onComplete: () -> Unit = {}
     ) {
         viewModelScope.launch {
-            val previewTx = draft.toPreviewPurchaseTransaction()
+            val snapshot = multiAccountSnapshot.value
+            val resolvedCashSummary = when {
+                !overrideCashAccountId.isNullOrBlank() ->
+                    snapshot.allAccountSummaries.firstOrNull { it.account.id == overrideCashAccountId }
+                        ?: snapshot.defaultCashAccount
+                else ->
+                    AccountBalanceCalculator.findStaffEceranAccount(
+                        accounts = snapshot.allAccountSummaries,
+                        staffIdOrDeviceId = draft.createdByDeviceId,
+                        staffName = draft.createdByDeviceName
+                    ) ?: snapshot.defaultCashAccount
+            }
+            val resolvedBankSummary = snapshot.defaultBankAccount
+            val rawTx = draft.toPreviewPurchaseTransaction()
+            val enrichedTx = rawTx.copy(
+                cashAccountId = if (rawTx.cashPaid > 0.5) resolvedCashSummary?.account?.id.orEmpty() else "",
+                cashAccountName = if (rawTx.cashPaid > 0.5) resolvedCashSummary?.account?.displayTitle().orEmpty() else "",
+                bankAccountId = if (rawTx.bankPaid > 0.5) resolvedBankSummary?.account?.id.orEmpty() else "",
+                bankAccountName = if (rawTx.bankPaid > 0.5) resolvedBankSummary?.account?.displayTitle().orEmpty() else "",
+                bankTransferDetail = if (rawTx.bankPaid > 0.5) {
+                    val matchedContact = contacts.value.firstOrNull {
+                        it.name.equals(rawTx.sellerName.trim(), ignoreCase = true)
+                    }
+                    TransferDetailFormatter.buildPurchaseTransferDetail(
+                        warehouseBank = resolvedBankSummary?.account,
+                        customerBankName = matchedContact?.bankName.orEmpty(),
+                        customerAccountNumber = matchedContact?.bankAccountNumber.orEmpty(),
+                        customerAccountHolder = matchedContact?.bankAccountHolder.orEmpty()
+                    )
+                } else ""
+            )
             val result = saveWeighingTransaction(
-                transaction = previewTx,
+                transaction = enrichedTx,
                 sourceDraftId = draft.id.ifBlank { null }
             )
             result.onSuccess {
-                _statusBanner.value = "Nota Eceran \"${draft.partyName}\" disetujui dan masuk Buku Besar."
+                val cashLabel = if (enrichedTx.cashPaid > 0.5 && enrichedTx.cashAccountName.isNotBlank()) {
+                    " (Tunai dari ${enrichedTx.cashAccountName})"
+                } else ""
+                _statusBanner.value = "Nota Eceran \"${draft.partyName}\" disetujui dan masuk Buku Besar$cashLabel."
                 onComplete()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menyetujui Nota Eceran: ${err.localizedMessage ?: "Coba lagi"}"
@@ -1141,7 +1663,32 @@ class AppViewModel(
         }
     }
 
-    fun deleteDebtEntry(entry: DebtLedgerEntry) {
+    fun applyCrossNoteOffset(
+        plan: com.example.domain.CrossNoteOffsetPlan,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.applyCrossNoteOffset(
+                plan = plan,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value =
+                    "Potong nota ${com.example.domain.Formatters.formatRupiah(plan.amount)} berhasil diterapkan ke kedua nota."
+                scheduleDriveAutoSyncIfEnabled()
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value =
+                    "Gagal menerapkan potong nota: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteDebtEntry(
+        entry: DebtLedgerEntry,
+        storePurchases: List<com.example.data.model.StorePurchase> = emptyList(),
+        storeSales: List<com.example.data.model.StoreSale> = emptyList()
+    ) {
         viewModelScope.launch {
             val txState = transactionsState.value
             val saleState = salesState.value
@@ -1152,7 +1699,9 @@ class AppViewModel(
                 entry = entry,
                 purchases = purchases,
                 sales = sales,
-                isOnline = isOnline.value
+                isOnline = isOnline.value,
+                storePurchases = storePurchases,
+                storeSales = storeSales
             )
             result.onSuccess {
                 val reverted = entry.parsedNoteAllocations().size
@@ -1189,7 +1738,7 @@ class AppViewModel(
         onError: (String) -> Unit = {}
     ) {
         if (!PinSecurityHelper.isValidNewAdminPinFormat(newPin)) {
-            onError("PIN Admin harus tepat 4 angka.")
+            onError("PIN Admin harus 4–8 karakter (angka dan/atau huruf).")
             return
         }
         val profile = businessProfile.value
@@ -1208,10 +1757,11 @@ class AppViewModel(
                 }
             }
 
-            val (salt, hash) = withContext(Dispatchers.Default) {
+            val (salt, hash, pairingHash) = withContext(Dispatchers.Default) {
                 val generatedSalt = PinSecurityHelper.generateSaltHex()
                 val computedHash = PinSecurityHelper.hashPin(newPin, generatedSalt)
-                generatedSalt to computedHash
+                val teamHash = PinSecurityHelper.computeTeamPairingHash(generatedSalt, newPin)
+                Triple(generatedSalt, computedHash, teamHash)
             }
 
             val pinResult = repository.saveAdminPin(
@@ -1221,6 +1771,22 @@ class AppViewModel(
                 isOnline = isOnline.value
             )
             pinResult.onSuccess {
+                // Publish workspace directory + server-side PIN verifier so staff can pair using own Google email
+                coordinationRepository.publishWorkspaceDirectoryAndVerifier(
+                    adminEmailRaw = currentUserEmail,
+                    businessName = profile.businessName,
+                    teamPinSalt = salt,
+                    teamPinHash = pairingHash,
+                    pairingEnabled = true,
+                    isOnline = isOnline.value
+                )
+                coordinationRepository.syncWorkspacePublicInfo(
+                    businessName = profile.businessName,
+                    businessAddress = profile.businessAddress,
+                    businessPhone = profile.businessPhone,
+                    defaultStaffAllowEceran = profile.defaultStaffAllowEceran,
+                    isOnline = isOnline.value
+                )
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, true)
                 val existingDev = registeredDevices.value.firstOrNull { it.deviceId == currentDeviceId }
                 repository.upsertDeviceAccess(
@@ -1228,10 +1794,11 @@ class AppViewModel(
                     deviceName = existingDev?.deviceName?.ifBlank { defaultDeviceName } ?: defaultDeviceName,
                     role = DeviceRole.ADMIN,
                     existsInCloud = existingDev != null,
-                    isOnline = isOnline.value
+                    isOnline = isOnline.value,
+                    allowEceran = existingDev?.allowEceran ?: true
                 )
                 deviceIdentityStore.setCachedRole(currentUserId, DeviceRole.ADMIN)
-                _statusBanner.value = "PIN Admin 4 angka berhasil disimpan."
+                _statusBanner.value = "PIN Admin berhasil disimpan & siap dipakai pairing Karyawan."
                 onSuccess()
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Gagal menyimpan PIN Admin.")
@@ -1255,7 +1822,7 @@ class AppViewModel(
         }
         val profile = businessProfile.value
         if (!profile.hasAdminPin) {
-            onError("PIN Admin 4 angka belum diatur. Atur PIN terlebih dahulu.")
+            onError("PIN Admin belum diatur. Atur PIN terlebih dahulu.")
             return
         }
         viewModelScope.launch {
@@ -1299,15 +1866,16 @@ class AppViewModel(
             return
         }
         if (!PinSecurityHelper.isValidNewAdminPinFormat(newPin)) {
-            onError("PIN Admin baru harus tepat 4 angka.")
+            onError("PIN Admin baru harus 4–8 karakter (angka dan/atau huruf).")
             return
         }
         val profile = businessProfile.value
         viewModelScope.launch {
-            val (salt, hash) = withContext(Dispatchers.Default) {
+            val (salt, hash, pairingHash) = withContext(Dispatchers.Default) {
                 val generatedSalt = PinSecurityHelper.generateSaltHex()
                 val computedHash = PinSecurityHelper.hashPin(newPin, generatedSalt)
-                generatedSalt to computedHash
+                val teamHash = PinSecurityHelper.computeTeamPairingHash(generatedSalt, newPin)
+                Triple(generatedSalt, computedHash, teamHash)
             }
             val pinResult = repository.saveAdminPin(
                 adminPinHash = hash,
@@ -1316,10 +1884,18 @@ class AppViewModel(
                 isOnline = isOnline.value
             )
             pinResult.onSuccess {
+                coordinationRepository.publishWorkspaceDirectoryAndVerifier(
+                    adminEmailRaw = currentUserEmail,
+                    businessName = profile.businessName,
+                    teamPinSalt = salt,
+                    teamPinHash = pairingHash,
+                    pairingEnabled = true,
+                    isOnline = isOnline.value
+                )
                 consecutiveFailedPinAttempts = 0
                 pinLockoutUntilMillis = 0L
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, true)
-                _statusBanner.value = "PIN Admin 4 angka berhasil disetel ulang."
+                _statusBanner.value = "PIN Admin berhasil disetel ulang."
                 onSuccess()
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Gagal menyetel ulang PIN Admin.")
@@ -1485,6 +2061,174 @@ class AppViewModel(
         }
     }
 
+    fun updateDeviceAllowEceran(device: DeviceAccess, allowEceran: Boolean) {
+        viewModelScope.launch {
+            val result = repository.upsertDeviceAccess(
+                deviceId = device.deviceId,
+                deviceName = device.deviceName.ifBlank { defaultDeviceName },
+                role = device.resolvedRole(),
+                existsInCloud = true,
+                isOnline = isOnline.value,
+                allowEceran = allowEceran
+            )
+            result.onSuccess {
+                _statusBanner.value = if (allowEceran) {
+                    "Nota Eceran diaktifkan untuk ${device.deviceName}."
+                } else {
+                    "Nota Eceran disembunyikan untuk ${device.deviceName}."
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal memperbarui izin Eceran: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    // ==================== PERSONAL-EMAIL STAFF PAIRING & MANAGEMENT ====================
+
+    fun pairWithAdminEmail(
+        adminEmail: String,
+        teamPin: String,
+        deviceName: String,
+        onSuccess: (StaffLink) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = coordinationRepository.pairAsStaffWithEmail(
+                adminEmailRaw = adminEmail,
+                teamPin = teamPin,
+                deviceId = currentDeviceId,
+                deviceName = deviceName.ifBlank { defaultDeviceName }
+            )
+            result.onSuccess { link ->
+                _statusBanner.value = "Berhasil terhubung sebagai Karyawan di ${link.businessName.ifBlank { link.adminEmail }}."
+                onSuccess(link)
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal menghubungkan perangkat ke Admin.")
+            }
+        }
+    }
+
+    fun unlinkFromAdminWorkspace(onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            val adminUid = staffLink.value?.adminUid
+            val result = coordinationRepository.unlinkStaffAccount(adminUid)
+            result.onSuccess {
+                _statusBanner.value = "Perangkat dilepas dari tim Admin. Kembali ke akun pribadi."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal melepas tautan: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun updateStaffMemberAccess(
+        member: StaffMember,
+        deviceName: String = member.deviceName,
+        status: StaffMemberStatus = member.resolvedStatus(),
+        allowEceran: Boolean = member.allowEceran
+    ) {
+        viewModelScope.launch {
+            val result = coordinationRepository.updateStaffMemberByAdmin(
+                staffUid = member.staffUid.ifBlank { member.id },
+                deviceName = deviceName,
+                status = status,
+                allowEceran = allowEceran,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Pengaturan karyawan \"$deviceName\" diperbarui."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal memperbarui karyawan: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteStaffMember(member: StaffMember) {
+        viewModelScope.launch {
+            val result = coordinationRepository.deleteStaffMember(
+                staffUid = member.staffUid.ifBlank { member.id },
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Karyawan \"${member.deviceName}\" dihapus dari daftar tim."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus karyawan: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    // ==================== UPLINE – DOWNLINE MONITORING ====================
+
+    fun appointUpline(
+        uplineEmail: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = coordinationRepository.appointUpline(
+                downlineBusinessName = businessProfile.value.businessName,
+                uplineEmailRaw = uplineEmail
+            )
+            result.onSuccess {
+                syncUplineSummaryNow(showBanner = false)
+                _statusBanner.value = "Upline ${it.uplineEmail} ditunjuk & diberi akses pantau stok & timbang harian."
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Gagal menunjuk Upline.")
+            }
+        }
+    }
+
+    fun revokeUplineLink(link: UplineLink) {
+        viewModelScope.launch {
+            val result = coordinationRepository.revokeUplineLink(link.id)
+            result.onSuccess {
+                _statusBanner.value = "Akses Upline ${link.uplineEmail} dicabut."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mencabut akses Upline: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun observeDownlineSummary(downlineUid: String): Flow<UplineSummary?> =
+        coordinationRepository.observeDownlineSummary(downlineUid)
+
+    fun syncUplineSummaryNow(showBanner: Boolean = false) {
+        if (staffLink.value != null) return
+        viewModelScope.launch {
+            val purchases = (transactionsState.value as? UiState.Success)?.data?.map { it.transaction }.orEmpty()
+            val sales = (salesState.value as? UiState.Success)?.data?.map { it.sale }.orEmpty()
+            val records = (weighingRecordsState.value as? UiState.Success)?.data?.map { it.record }.orEmpty()
+            val summary = withContext(Dispatchers.Default) {
+                UplineSummaryCalculator.buildSummary(
+                    userId = currentUserId,
+                    businessName = businessProfile.value.businessName,
+                    purchases = purchases,
+                    sales = sales,
+                    weighingRecords = records
+                )
+            }
+            val result = coordinationRepository.publishUplineSummary(summary, isOnline = isOnline.value)
+            if (showBanner) {
+                result.onSuccess {
+                    _statusBanner.value = "Ringkasan stok & timbang harian berhasil disinkronkan ke Upline."
+                }.onFailure { err ->
+                    _statusBanner.value = "Gagal sinkron ringkasan Upline: ${err.localizedMessage ?: "Coba lagi"}"
+                }
+            }
+        }
+    }
+
+    private fun scheduleUplineSummarySync() {
+        if (staffLink.value != null) return
+        if (myUplineLinks.value.none { it.active }) return
+        uplineSummarySyncJob?.cancel()
+        uplineSummarySyncJob = viewModelScope.launch {
+            delay(2_000L)
+            syncUplineSummaryNow(showBanner = false)
+        }
+    }
+
     fun saveExpense(
         entry: ExpenseEntry,
         onComplete: () -> Unit = {},
@@ -1619,6 +2363,84 @@ class AppViewModel(
         }
     }
 
+    // ==================== MULTI-ACCOUNT FINANCIAL ACCOUNTS ====================
+
+    fun saveFinancialAccount(
+        account: com.example.data.model.FinancialAccount,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveFinancialAccount(
+                account = account,
+                existingAccounts = financialAccounts.value,
+                existingProfile = businessProfile.value,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { saved ->
+                val defaultTag = if (saved.defaultQuickPay) " (Default Cepat)" else ""
+                _statusBanner.value = "Akun \"${saved.name}\"$defaultTag disimpan."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menyimpan akun kas/bank: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun setDefaultQuickPayAccount(account: com.example.data.model.FinancialAccount) {
+        viewModelScope.launch {
+            val result = repository.setDefaultQuickPayAccount(
+                account = account,
+                existingAccounts = financialAccounts.value,
+                existingProfile = businessProfile.value,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "\"${account.name}\" dijadikan Default Pembayaran Cepat."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mengatur default akun: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun deleteFinancialAccount(account: com.example.data.model.FinancialAccount) {
+        viewModelScope.launch {
+            val result = repository.deleteFinancialAccount(
+                accountId = account.id,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = "Akun \"${account.name}\" dihapus."
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus akun: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
+    fun toggleStaffEceranWallet(
+        staffId: String,
+        staffName: String,
+        enabled: Boolean
+    ) {
+        viewModelScope.launch {
+            val result = repository.toggleStaffEceranAccount(
+                staffId = staffId,
+                staffName = staffName,
+                enabled = enabled,
+                existingAccounts = financialAccounts.value,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                _statusBanner.value = if (enabled) {
+                    "Kas Eceran untuk $staffName diaktifkan. Anda dapat mengisi saldonya via Pindah Saldo."
+                } else {
+                    "Kas Eceran untuk $staffName dinonaktifkan."
+                }
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal mengatur Kas Eceran: ${err.localizedMessage ?: "Coba lagi"}"
+            }
+        }
+    }
+
     // ==================== LOCAL BACKUP, RESTORE & GOOGLE DRIVE/SHEETS ====================
 
     suspend fun buildCurrentBackupArchive(): FullBackupArchive = withContext(Dispatchers.Default) {
@@ -1647,7 +2469,12 @@ class AppViewModel(
             debtEntries = liveDebts.ifEmpty { localFallback.debtEntries },
             weighingDrafts = liveDrafts ?: localFallback.weighingDrafts,
             expenses = liveExpenses ?: localFallback.expenses,
-            cashJournals = liveCashJournals ?: localFallback.cashJournals
+            cashJournals = liveCashJournals ?: localFallback.cashJournals,
+            storeProducts = _storeProductsMirror.value.map { it.toDto() },
+            storePurchases = _storePurchasesMirror.value.map { it.toDto() },
+            storeSales = _storeSalesMirror.value.map { it.toDto() },
+            storeDeliveryNotes = _storeDeliveryNotesMirror.value.map { it.toDto() },
+            storeStockAdjustments = _storeAdjustmentsMirror.value.map { it.toDto() }
         )
     }
 
@@ -1674,7 +2501,12 @@ class AppViewModel(
                 expenseIds = (expensesState.value as? UiState.Success)?.data
                     ?.mapNotNull { it.expense.id.ifBlank { null } }?.toSet().orEmpty(),
                 cashJournalIds = (cashJournalsState.value as? UiState.Success)?.data
-                    ?.mapNotNull { it.entry.id.ifBlank { null } }?.toSet().orEmpty()
+                    ?.mapNotNull { it.entry.id.ifBlank { null } }?.toSet().orEmpty(),
+                storeProductIds = _storeProductsMirror.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                storePurchaseIds = _storePurchasesMirror.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                storeSaleIds = _storeSalesMirror.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                storeDeliveryNoteIds = _storeDeliveryNotesMirror.value.mapNotNull { it.id.ifBlank { null } }.toSet(),
+                storeAdjustmentIds = _storeAdjustmentsMirror.value.mapNotNull { it.id.ifBlank { null } }.toSet()
             )
             val result = backupRestorer.mergeRestoreArchive(
                 archive = archive,
@@ -1730,19 +2562,82 @@ class AppViewModel(
                     existingBackupFileId = current.backupFileId
                 )
                 result.onSuccess { outcome ->
+                    var photosFolderId = current.photosFolderId
+                    var uploadedPhotoCount = 0
+                    val uid = currentUserId
+                    if (uid.isNotBlank()) {
+                        val storeRepo = com.example.data.StoreRepository(appContext)
+                        // Upload any pending local D/O sale photos to Google Drive subfolder
+                        _storeSalesMirror.value
+                            .filter { it.documentationPhotoFileName.isNotBlank() && it.documentationPhotoDriveFileId.isBlank() }
+                            .forEach { sale ->
+                                val bytes = withContext(Dispatchers.IO) {
+                                    DoPhotoStorageManager.readPhotoBytes(appContext, sale.documentationPhotoFileName)
+                                }
+                                if (bytes != null) {
+                                    driveSyncService.uploadJpegPhotoToDrive(
+                                        accessToken = accessToken,
+                                        fileName = sale.documentationPhotoFileName,
+                                        jpegBytes = bytes,
+                                        existingFolderId = outcome.folderId,
+                                        existingPhotosFolderId = photosFolderId
+                                    ).onSuccess { photoOut ->
+                                        photosFolderId = photoOut.photosFolderId
+                                        uploadedPhotoCount++
+                                        storeRepo.updateSaleDocumentationPhoto(
+                                            ownerUid = uid,
+                                            saleId = sale.id,
+                                            fileName = sale.documentationPhotoFileName,
+                                            driveFileId = photoOut.driveFileId,
+                                            isOnline = isOnline.value
+                                        )
+                                    }
+                                }
+                            }
+                        // Upload any pending local Delivery Note (Nota Antaran D/O) photos to Google Drive subfolder
+                        _storeDeliveryNotesMirror.value
+                            .filter { it.documentationPhotoFileName.isNotBlank() && it.documentationPhotoDriveFileId.isBlank() }
+                            .forEach { dn ->
+                                val bytes = withContext(Dispatchers.IO) {
+                                    DoPhotoStorageManager.readPhotoBytes(appContext, dn.documentationPhotoFileName)
+                                }
+                                if (bytes != null) {
+                                    driveSyncService.uploadJpegPhotoToDrive(
+                                        accessToken = accessToken,
+                                        fileName = dn.documentationPhotoFileName,
+                                        jpegBytes = bytes,
+                                        existingFolderId = outcome.folderId,
+                                        existingPhotosFolderId = photosFolderId
+                                    ).onSuccess { photoOut ->
+                                        photosFolderId = photoOut.photosFolderId
+                                        uploadedPhotoCount++
+                                        storeRepo.updateDeliveryNoteDocumentationPhoto(
+                                            ownerUid = uid,
+                                            deliveryNoteId = dn.id,
+                                            fileName = dn.documentationPhotoFileName,
+                                            driveFileId = photoOut.driveFileId,
+                                            isOnline = isOnline.value
+                                        )
+                                    }
+                                }
+                            }
+                    }
+
+                    val photoSuffix = if (uploadedPhotoCount > 0) " • $uploadedPhotoCount foto D/O terbackup ke Drive" else ""
                     val updated = current.copy(
                         isConnected = true,
                         folderId = outcome.folderId,
+                        photosFolderId = photosFolderId,
                         spreadsheetId = outcome.spreadsheetId,
                         spreadsheetUrl = outcome.spreadsheetUrl,
                         backupFileId = outcome.backupFileId,
                         lastSyncMillis = outcome.syncedAtMillis,
-                        lastSyncSummary = outcome.summaryMessage
+                        lastSyncSummary = outcome.summaryMessage + photoSuffix
                     )
                     _driveSyncConfig.value = updated
                     driveSyncPrefsStore.save(currentUserId, updated)
                     if (showBanner) {
-                        _statusBanner.value = "Google Drive & Sheets diperbarui: ${outcome.summaryMessage}"
+                        _statusBanner.value = "Google Drive & Sheets diperbarui: ${outcome.summaryMessage}$photoSuffix"
                     }
                 }.onFailure { err ->
                     val msg = err.localizedMessage ?: "Gagal sinkron ke Google Drive/Sheets."
@@ -1787,6 +2682,70 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Silently uploads a single compressed D/O documentation JPEG photo to the user's Google Drive
+     * subfolder ("Nota Timbang & Buku Besar/Foto Dokumentasi D-O") so ZERO photo bytes ever touch Firestore.
+     */
+    fun uploadDoPhotoToDriveSilent(
+        fileName: String,
+        onUploaded: (driveFileId: String) -> Unit = {}
+    ) {
+        if (fileName.isBlank() || !isOnline.value) return
+        viewModelScope.launch {
+            val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                DoPhotoStorageManager.readPhotoBytes(appContext, fileName)
+            } ?: return@launch
+            val token = GoogleDriveAuthHelper.tryGetSilentAccessToken(appContext)
+            if (token.isNullOrBlank()) return@launch
+            val currentCfg = _driveSyncConfig.value
+            val result = driveSyncService.uploadJpegPhotoToDrive(
+                accessToken = token,
+                fileName = fileName,
+                jpegBytes = bytes,
+                existingFolderId = currentCfg.folderId,
+                existingPhotosFolderId = currentCfg.photosFolderId
+            )
+            result.onSuccess { outcome ->
+                val updated = currentCfg.copy(
+                    isConnected = true,
+                    folderId = outcome.appFolderId,
+                    photosFolderId = outcome.photosFolderId
+                )
+                _driveSyncConfig.value = updated
+                driveSyncPrefsStore.save(currentUserId, updated)
+                onUploaded(outcome.driveFileId)
+            }
+        }
+    }
+
+    /**
+     * Downloads a D/O documentation photo from the user's Google Drive when missing locally,
+     * caching it into filesDir/do_photos/ for fast subsequent offline viewing.
+     */
+    suspend fun downloadDoPhotoFromDrive(
+        fileName: String,
+        driveFileId: String
+    ): Result<Boolean> {
+        if (driveFileId.isBlank()) {
+            return Result.failure(IllegalArgumentException("ID file Google Drive kosong."))
+        }
+        val token = GoogleDriveAuthHelper.tryGetSilentAccessToken(appContext)
+            ?: return Result.failure(
+                IllegalStateException("Hubungkan Google Drive di menu Backup & Restore untuk mengunduh foto dokumentasi.")
+            )
+        val dl = driveSyncService.downloadPhotoBytesFromDrive(
+            accessToken = token,
+            driveFileId = driveFileId
+        )
+        return dl.mapCatching { bytes ->
+            val targetName = fileName.ifBlank { "do_${driveFileId.take(12)}.jpg" }
+            val saved = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                DoPhotoStorageManager.saveCompressedBytes(appContext, targetName, bytes)
+            }
+            saved.exists() && saved.length() > 0L
+        }
+    }
+
     private fun scheduleDriveAutoSyncIfEnabled() {
         val cfg = _driveSyncConfig.value
         if (!cfg.isConnected || !cfg.autoSyncEnabled) return
@@ -1800,6 +2759,36 @@ class AppViewModel(
             if (!token.isNullOrBlank()) {
                 syncToGoogleDriveNow(accessToken = token, showBanner = false)
             }
+        }
+    }
+
+    fun saveNonOperationalEntry(
+        entry: com.example.data.model.NonOperationalEntry,
+        onComplete: (Result<com.example.data.model.NonOperationalEntry>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveNonOperationalEntry(entry, isOnline = isOnline.value)
+            result.onSuccess { saved ->
+                _statusBanner.value = "${saved.resolvedType().shortLabel} '${saved.title}' tersimpan."
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Gagal menyimpan catatan Non-Operasional."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun deleteNonOperationalEntry(
+        entryId: String,
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.deleteNonOperationalEntry(entryId, isOnline = isOnline.value)
+            result.onSuccess {
+                _statusBanner.value = "Catatan Non-Operasional dihapus."
+            }.onFailure { err ->
+                _statusBanner.value = err.localizedMessage ?: "Gagal menghapus catatan."
+            }
+            onComplete(result)
         }
     }
 

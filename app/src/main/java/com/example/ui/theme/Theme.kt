@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
@@ -47,6 +48,38 @@ private val FieldShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp)
 )
 
+private val StoreBrightColorScheme = lightColorScheme(
+    primary = StoreSkyPrimary,
+    onPrimary = StoreOnSkyPrimary,
+    primaryContainer = StoreSkyContainer,
+    onPrimaryContainer = StoreOnSkyContainer,
+    secondary = StoreTealSecondary,
+    onSecondary = StoreOnTealSecondary,
+    secondaryContainer = StoreTealContainer,
+    onSecondaryContainer = StoreOnTealContainer,
+    tertiary = StoreCyanTertiary,
+    onTertiary = StoreOnCyanTertiary,
+    tertiaryContainer = StoreCyanContainer,
+    onTertiaryContainer = StoreOnCyanContainer,
+    background = StoreBg,
+    onBackground = StoreSlateInk,
+    surface = StoreSurface,
+    onSurface = StoreSlateInk,
+    surfaceVariant = StoreSurfaceContainerHigh,
+    onSurfaceVariant = StoreMutedSlate,
+    surfaceContainerLowest = StoreSurfaceContainerLowest,
+    surfaceContainerLow = StoreSurfaceContainerLow,
+    surfaceContainer = StoreSurfaceContainer,
+    surfaceContainerHigh = StoreSurfaceContainerHigh,
+    surfaceContainerHighest = StoreSurfaceContainerHighest,
+    outline = StoreOutline,
+    outlineVariant = StoreOutlineVariant,
+    error = StoreCoralError,
+    onError = StoreOnCoralError,
+    errorContainer = StoreCoralErrorContainer,
+    onErrorContainer = StoreOnCoralErrorContainer
+)
+
 @Composable
 fun NotaTimbangTheme(
     content: @Composable () -> Unit
@@ -58,3 +91,16 @@ fun NotaTimbangTheme(
         content = content
     )
 }
+
+@Composable
+fun StoreBrightTheme(
+    content: @Composable () -> Unit
+) {
+    MaterialTheme(
+        colorScheme = StoreBrightColorScheme,
+        typography = Typography,
+        shapes = FieldShapes,
+        content = content
+    )
+}
+
