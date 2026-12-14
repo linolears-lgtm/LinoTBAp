@@ -1746,6 +1746,7 @@ fun StorePosScreen(
                     onSaveCustomerContact(
                         CustomerContact(
                             contactType = ContactType.BUYER.name,
+                            storeContactType = ContactType.BUYER.name,
                             name = custName.trim(),
                             address = custAddress.trim(),
                             phone = custPhone.trim()

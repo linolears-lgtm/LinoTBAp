@@ -11,9 +11,14 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.core.content.FileProvider
+import com.example.data.ReceiptActiveThemeHolder
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DebtLedgerEntry
 import com.example.data.model.DeductionType
+import com.example.data.model.StorePurchase
+import com.example.data.model.StoreSale
+import com.example.data.model.StoreStockAdjustment
+import com.example.data.model.StoreStockAdjustmentType
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CommodityRules
@@ -180,7 +185,14 @@ object ReceiptExporter {
         partyNetBalance: Double? = null
     ): Result<Unit> {
         return try {
-            val bitmap = renderReceiptBitmap(transaction, profile, paymentHistory, partyNetBalance)
+            val activePreset = ReceiptActiveThemeHolder.current(context)
+            val payload = ReceiptDocumentPayload.fromWeighingTransaction(
+                transaction = transaction,
+                profile = profile,
+                paymentHistory = paymentHistory,
+                partyNetBalance = partyNetBalance
+            )
+            val bitmap = ReceiptCanvasRenderer.render(payload, activePreset).bitmap
             val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
             val file = File(receiptsDir, "nota_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
@@ -229,6 +241,131 @@ object ReceiptExporter {
         }
     }
 
+    fun shareStoreSalePngToWhatsApp(
+        context: Context,
+        sale: StoreSale,
+        profile: BusinessProfile,
+        customExtraNote: String = ""
+    ): Result<Unit> {
+        val activePreset = ReceiptActiveThemeHolder.currentStore(context)
+        val payload = ReceiptDocumentPayload.fromStoreSale(
+            sale = sale,
+            profile = profile,
+            customExtraNote = customExtraNote
+        )
+        val caption = "Nota Penjualan ${sale.orderNumber} - ${sale.customerName} | Total: ${Formatters.formatRupiah(sale.totalAmount)}"
+        return renderAndSharePayloadPng(
+            context = context,
+            payload = payload,
+            preset = activePreset,
+            filePrefix = "invoice_toko",
+            caption = caption,
+            chooserTitle = "Bagikan Gambar Nota Penjualan"
+        )
+    }
+
+    fun shareStorePurchasePngToWhatsApp(
+        context: Context,
+        purchase: StorePurchase,
+        profile: BusinessProfile
+    ): Result<Unit> {
+        val activePreset = ReceiptActiveThemeHolder.currentStore(context)
+        val payload = ReceiptDocumentPayload.fromStorePurchase(
+            purchase = purchase,
+            profile = profile
+        )
+        val caption = "Nota Pembelian Stok ${purchase.voucherNumber.ifBlank { "BLI" }} - ${purchase.supplierName} | Total: ${Formatters.formatRupiah(purchase.totalAmount)}"
+        return renderAndSharePayloadPng(
+            context = context,
+            payload = payload,
+            preset = activePreset,
+            filePrefix = "beli_stok",
+            caption = caption,
+            chooserTitle = "Bagikan Gambar Nota Pembelian"
+        )
+    }
+
+    fun shareStoreAdjustmentPngToWhatsApp(
+        context: Context,
+        adjustment: StoreStockAdjustment,
+        profile: BusinessProfile,
+        hideFifoCost: Boolean = false
+    ): Result<Unit> {
+        val activePreset = ReceiptActiveThemeHolder.currentStore(context)
+        val payload = ReceiptDocumentPayload.fromStoreStockAdjustment(
+            adjustment = adjustment,
+            profile = profile,
+            hideFifoCost = hideFifoCost
+        )
+        val kind = if (adjustment.resolvedType() == StoreStockAdjustmentType.MANUFACTURE) {
+            "Voucher Manufaktur / Rubah Satuan"
+        } else {
+            "Voucher Lapor Hilang / Rusak"
+        }
+        val caption = "$kind ${adjustment.voucherNumber.ifBlank { "ADJ" }} - ${adjustment.sourceProductName}"
+        return renderAndSharePayloadPng(
+            context = context,
+            payload = payload,
+            preset = activePreset,
+            filePrefix = "voucher_stok",
+            caption = caption,
+            chooserTitle = "Bagikan Gambar Voucher Stok"
+        )
+    }
+
+    private fun renderAndSharePayloadPng(
+        context: Context,
+        payload: ReceiptDocumentPayload,
+        preset: com.example.data.model.ReceiptDesignPreset,
+        filePrefix: String,
+        caption: String,
+        chooserTitle: String
+    ): Result<Unit> {
+        return try {
+            val bitmap = ReceiptCanvasRenderer.render(payload, preset).bitmap
+            val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
+            val file = File(receiptsDir, "${filePrefix}_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bitmap.recycle()
+
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val waPackage = resolveWhatsAppPackage(context)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TEXT, caption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (waPackage != null) setPackage(waPackage)
+            }
+            try {
+                if (waPackage != null) {
+                    context.startActivity(shareIntent)
+                } else {
+                    val chooser = Intent.createChooser(shareIntent, chooserTitle)
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(chooser)
+                }
+            } catch (_: Exception) {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, caption)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(fallback, chooserTitle))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun shareMergedCompactTextToWhatsApp(
         context: Context,
         merged: MergedWeighingReceiptData,
@@ -265,7 +402,13 @@ object ReceiptExporter {
         partyNetBalance: Double? = null
     ): Result<Unit> {
         return try {
-            val bitmap = ThermalReceiptPrinter.renderMergedCompactThermalBitmap(merged, profile, partyNetBalance)
+            val activePreset = ReceiptActiveThemeHolder.current(context)
+            val payload = ReceiptDocumentPayload.fromMergedReceipt(
+                merged = merged,
+                profile = profile,
+                partyNetBalance = partyNetBalance
+            )
+            val bitmap = ReceiptCanvasRenderer.render(payload, activePreset).bitmap
             val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
             val file = File(receiptsDir, "nota_gabungan_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
@@ -406,7 +549,14 @@ object ReceiptExporter {
         partyNetBalance: Double? = null
     ): Result<Unit> {
         return try {
-            val bitmap = renderFinancialReceiptBitmap(entry, profile, linkedNotes, partyNetBalance)
+            val activePreset = ReceiptActiveThemeHolder.current(context)
+            val payload = ReceiptDocumentPayload.fromFinancialMutation(
+                entry = entry,
+                profile = profile,
+                linkedNotes = linkedNotes,
+                partyNetBalance = partyNetBalance
+            )
+            val bitmap = ReceiptCanvasRenderer.render(payload, activePreset).bitmap
             val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
             val file = File(receiptsDir, "bukti_mutasi_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->
@@ -532,7 +682,12 @@ object ReceiptExporter {
         profile: BusinessProfile
     ): Result<Unit> {
         return try {
-            val bitmap = renderDraftReceiptBitmap(draft, profile)
+            val activePreset = ReceiptActiveThemeHolder.current(context)
+            val payload = ReceiptDocumentPayload.fromDraft(
+                draft = draft,
+                profile = profile
+            )
+            val bitmap = ReceiptCanvasRenderer.render(payload, activePreset).bitmap
             val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
             val file = File(receiptsDir, "slip_timbang300_${System.currentTimeMillis()}.png")
             FileOutputStream(file).use { out ->

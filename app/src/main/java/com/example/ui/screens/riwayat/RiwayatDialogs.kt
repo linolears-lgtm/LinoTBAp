@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +34,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,8 +54,10 @@ import com.example.domain.CommodityRules
 import com.example.domain.Formatters
 import com.example.domain.ReceiptDataBuilder
 import com.example.domain.ReceiptPaymentHistoryItem
+import com.example.ui.components.StyledReceiptPreviewCard
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
+import com.example.util.ReceiptDocumentPayload
 
 @Composable
 fun TransactionDetailDialog(
@@ -203,7 +210,44 @@ private fun TransactionDetailBody(
     onSharePng: () -> Unit
 ) {
     val tx = item.transaction
+    var showStyledPreview by remember(tx.id) { mutableStateOf(false) }
+    val styledPayload = remember(tx, profile, paymentHistory, partyNetBalance) {
+        ReceiptDocumentPayload.fromWeighingTransaction(
+            transaction = tx,
+            profile = profile,
+            paymentHistory = paymentHistory,
+            partyNetBalance = partyNetBalance
+        )
+    }
 
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = !showStyledPreview,
+            onClick = { showStyledPreview = false },
+            label = { Text("Ringkasan", fontSize = 12.sp) },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("tx_detail_mode_summary")
+        )
+        FilterChip(
+            selected = showStyledPreview,
+            onClick = { showStyledPreview = true },
+            label = { Text("Preview Nota", fontSize = 12.sp) },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("tx_detail_mode_styled_preview")
+        )
+    }
+
+    if (showStyledPreview) {
+        StyledReceiptPreviewCard(
+            payload = styledPayload,
+            contentDescription = "Preview Desain Nota Timbang"
+        )
+    } else {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -399,6 +443,7 @@ private fun TransactionDetailBody(
                 Spacer(modifier = Modifier.weight(1f))
             }
         }
+    }
     }
 
     Button(

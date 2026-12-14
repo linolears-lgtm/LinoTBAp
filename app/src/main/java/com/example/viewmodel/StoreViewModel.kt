@@ -755,15 +755,32 @@ class StoreViewModel(
         if (ownerUid.isBlank()) return
         viewModelScope.launch {
             _isSaving.value = true
-            val safeContact = if (_isStaffMode.value) {
-                contact.copy(initialReceivable = 0.0, initialPayable = 0.0)
+            val desiredStoreType = contact.explicitStoreContactType() ?: contact.resolvedContactType()
+            val normalizedName = contact.name.trim().lowercase()
+            val existingByName = if (contact.id.isBlank() && normalizedName.isNotEmpty() && !_isStaffMode.value) {
+                sharedContacts.value.firstOrNull { it.name.trim().lowercase() == normalizedName }
             } else {
-                contact
+                null
+            }
+            val mergedContact = if (existingByName != null) {
+                // Preserve existing Hasil Bumi contactType, balances, bank & voice info while updating Mode Toko tag
+                existingByName.copy(
+                    storeContactType = desiredStoreType.name,
+                    address = contact.address.trim().ifBlank { existingByName.address },
+                    phone = contact.phone.trim().ifBlank { existingByName.phone }
+                )
+            } else {
+                contact.copy(storeContactType = desiredStoreType.name)
+            }
+            val safeContact = if (_isStaffMode.value) {
+                mergedContact.copy(initialReceivable = 0.0, initialPayable = 0.0)
+            } else {
+                mergedContact
             }
             val res = notaRepository.saveContactForWorkspace(ownerUid, safeContact, appViewModel.isOnline.value)
             _isSaving.value = false
-            res.onSuccess { _statusMessage.value = "Pelanggan '${it.name}' tersimpan." }
-                .onFailure { _statusMessage.value = it.message ?: "Gagal menyimpan pelanggan." }
+            res.onSuccess { _statusMessage.value = "Kontak '${it.name}' tersimpan." }
+                .onFailure { _statusMessage.value = it.message ?: "Gagal menyimpan kontak." }
             onResult(res)
         }
     }

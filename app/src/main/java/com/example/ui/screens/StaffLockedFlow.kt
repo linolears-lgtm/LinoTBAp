@@ -551,6 +551,7 @@ fun StaffLockedFlow(
                 target = target,
                 isStaffRole = true,
                 canAdminWrite = false,
+                profile = businessProfile,
                 deliveryNotes = storeDeliveryNotes,
                 teamOrders = emptyList(),
                 onDismiss = { staffInspectingInvoice = null },

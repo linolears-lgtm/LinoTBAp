@@ -48,6 +48,13 @@ object ThermalReceiptPrinter {
     private const val THERMAL_WIDTH = 576 // 80mm thermal standard @ 203 dpi (scales cleanly to 58mm / 384px)
     private const val PAD = 16f
 
+    /** Number of empty white lines appended at the bottom of printed receipts for auto-cutter thermal printers. */
+    const val AUTO_CUTTER_FEED_LINES = 5
+    const val AUTO_CUTTER_LINE_HEIGHT_PX = 36f
+
+    fun autoCutterBottomSpacePx(includeAutoCutterFeed: Boolean): Int =
+        if (includeAutoCutterFeed) (AUTO_CUTTER_FEED_LINES * AUTO_CUTTER_LINE_HEIGHT_PX).roundToInt() else 0
+
     fun exportPurchaseImageToSystem(
         context: Context,
         transaction: WeighingTransaction,
@@ -205,127 +212,195 @@ object ThermalReceiptPrinter {
     fun renderMergedCompactThermalBitmap(
         merged: MergedWeighingReceiptData,
         profile: BusinessProfile,
-        partyNetBalance: Double? = null
+        partyNetBalance: Double? = null,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
         val paints = createThermalPaints()
         val usableWidth = THERMAL_WIDTH - PAD * 2
-        val formulaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textSize = 24f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
+        val autoCutterSpacePx = autoCutterBottomSpacePx(includeAutoCutterFeed)
+
         val itemTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK
             textSize = 25f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
+        val itemDetailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 23f
+            typeface = Typeface.MONOSPACE
+        }
+        val itemSubtotalRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 25f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
 
-        val estimatedHeight = (780 + merged.lines.size * 76 + 420).coerceAtLeast(900)
+        val itemEstimatedHeight = merged.lines.sumOf { line ->
+            76 + line.detailLines.size * 34 + 44
+        }
+        val historyDetailExtra = merged.paymentHistory.count { it.detail.isNotBlank() } * 110
+        val historyExtraHeight = if (merged.paymentHistory.isNotEmpty()) {
+            110 + merged.paymentHistory.size * 78 + historyDetailExtra
+        } else {
+            200
+        }
+        val balanceExtraHeight = if (ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance) != null) 130 else 0
+        val estimatedHeight = (
+            620 +
+                itemEstimatedHeight +
+                historyExtraHeight +
+                balanceExtraHeight +
+                autoCutterSpacePx
+            ).coerceAtLeast(1000 + autoCutterSpacePx)
+
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
 
         var y = 48f
+        // Business Header (matching standard Nota Timbang)
         val businessTitle = profile.businessName.ifBlank { "NOTA TIMBANG HASIL BUMI" }.uppercase()
         drawAutoFitText(canvas, businessTitle, THERMAL_WIDTH / 2f, y, paints.titleCenter, usableWidth, 24f)
-        y += 32f
+        y += 38f
 
         if (profile.businessAddress.isNotBlank()) {
             wrapThermalLines(profile.businessAddress, paints.subCenter, usableWidth).forEach { line ->
                 canvas.drawText(line, THERMAL_WIDTH / 2f, y, paints.subCenter)
-                y += 28f
+                y += 30f
             }
         }
         if (profile.businessPhone.isNotBlank()) {
             canvas.drawText("Telp/WA: ${profile.businessPhone}", THERMAL_WIDTH / 2f, y, paints.subCenter)
-            y += 28f
+            y += 30f
         }
 
-        y += 4f
-        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
-        y += 34f
-
+        y += 6f
         drawAutoFitText(
             canvas,
-            "${merged.title.uppercase()} (${merged.lines.size} ITEM)",
+            merged.title.uppercase(),
             THERMAL_WIDTH / 2f,
             y,
             paints.sectionCenter,
             usableWidth,
             20f
         )
-        y += 34f
+        y += 20f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 36f
 
-        drawKeyValueRow(canvas, "Nasabah", merged.sellerName, y, paints.label, paints.valueBold)
-        y += 34f
-        drawKeyValueRow(
-            canvas,
-            "Cetak",
-            Formatters.formatDateTime(System.currentTimeMillis()),
-            y,
-            paints.label,
-            paints.monoBoldRight
-        )
-        y += 22f
+        // Header Meta: Tanggal + Penjual ONLY (matching standard Nota Timbang)
+        fun drawMeta(label: String, value: String) {
+            canvas.drawText(label, PAD, y, paints.label)
+            drawAutoFitText(
+                canvas = canvas,
+                text = value,
+                x = PAD + 132f,
+                y = y,
+                basePaint = paints.valueBold,
+                maxWidth = THERMAL_WIDTH - PAD - (PAD + 132f),
+                minSize = 19f
+            )
+            y += 38f
+        }
+        drawMeta("Tanggal", Formatters.formatDateTime(merged.receiptDateMillis))
+        drawMeta("Penjual", merged.sellerName.take(30))
+
+        y += 4f
         canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.dashedLine)
-        y += 32f
+        y += 34f
 
-        // Compact middle items:
-        // 1. Cengkeh [12/12/26]
-        // 10.0-0.2-0.3=9.5 x 100.000 = 950.000
+        // Middle: Numbered multi-line breakdown per purchased commodity
+        // Bottom row of each item: [netto] x [harga/kg] on left, subtotal right-aligned on right
+        // (automatically drops subtotal onto its own right-aligned bottom row if width is tight).
+        val indentX = PAD + 14f
+        val detailMaxWidth = THERMAL_WIDTH - PAD - indentX
         merged.lines.forEachIndexed { idx, line ->
             drawAutoFitText(canvas, line.titleLine, PAD, y, itemTitlePaint, usableWidth, 18f)
-            y += 30f
-            drawAutoFitText(canvas, line.formulaLine, PAD + 6f, y, formulaPaint, usableWidth - 6f, 16f)
-            y += 34f
+            y += 32f
+
+            line.detailLines.forEach { detail ->
+                drawAutoFitText(canvas, detail, indentX, y, itemDetailPaint, detailMaxWidth, 17f)
+                y += 30f
+            }
+
+            val leftExpr = line.netPriceLine.ifBlank { line.formulaLine }
+            val rightTotal = line.subtotalText.ifBlank { Formatters.formatRupiah(line.totalPrice) }
+            val leftWidth = itemDetailPaint.measureText(leftExpr)
+            val rightWidth = itemSubtotalRightPaint.measureText(rightTotal)
+            if (leftWidth + rightWidth + 14f <= detailMaxWidth) {
+                canvas.drawText(leftExpr, indentX, y, itemDetailPaint)
+                canvas.drawText(rightTotal, THERMAL_WIDTH - PAD, y, itemSubtotalRightPaint)
+                y += 34f
+            } else {
+                drawAutoFitText(canvas, leftExpr, indentX, y, itemDetailPaint, detailMaxWidth, 17f)
+                y += 30f
+                drawAutoFitText(canvas, rightTotal, THERMAL_WIDTH - PAD, y, itemSubtotalRightPaint, detailMaxWidth, 18f)
+                y += 34f
+            }
+
             if (idx < merged.lines.lastIndex) {
-                canvas.drawLine(PAD, y - 18f, THERMAL_WIDTH - PAD, y - 18f, paints.thinBorder)
+                canvas.drawLine(PAD, y - 16f, THERMAL_WIDTH - PAD, y - 16f, paints.thinBorder)
+                y += 6f
             }
         }
 
+        // Footer starting from TOTAL HARGA + PEMBAYARAN + History Bayar (matching standard Nota Timbang)
         y += 4f
         canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
-        y += 24f
+        y += 16f
 
-        val summaryRows = buildList {
-            add(ThermalColonRow("Total Netto", Formatters.formatKg(merged.totalNetWeightKg), bold = true))
-            if (merged.totalSettled > 0.5) {
-                add(ThermalColonRow("Potong Saldo", Formatters.formatRupiah(merged.totalSettled)))
-            }
-            if (merged.totalCashPaid > 0.5) {
-                add(ThermalColonRow("Bayar Tunai", Formatters.formatRupiah(merged.totalCashPaid)))
-            }
-            if (merged.totalBankPaid > 0.5) {
-                add(ThermalColonRow("Bayar Bank", Formatters.formatRupiah(merged.totalBankPaid)))
-            }
-            if (merged.totalUnpaid > 0.5) {
-                add(ThermalColonRow("Belum Bayar", Formatters.formatRupiah(merged.totalUnpaid), bold = true))
-            }
-        }
-        y = drawThermalColonRows(canvas, summaryRows, y + 16f, paints, rowStep = 40f)
-        y += 4f
         y = drawTotalBox(
             canvas = canvas,
             topY = y,
-            title = "TOTAL GABUNGAN",
+            title = "TOTAL HARGA",
             amountText = Formatters.formatRupiah(merged.grandTotal),
             paints = paints
         )
 
-        val statusLabel = when {
-            merged.totalUnpaid > 0.5 && (merged.totalCashPaid + merged.totalBankPaid + merged.totalSettled) > 0.5 ->
-                "STATUS: BAYAR SEBAGIAN"
-            merged.totalUnpaid > 0.5 -> "STATUS: BELUM BAYAR (UTANG)"
-            else -> "STATUS: LUNAS"
+        fun drawRow(label: String, value: String, bold: Boolean = false) {
+            drawKeyValueRow(
+                canvas = canvas,
+                label = label,
+                value = value,
+                y = y,
+                labelPaint = if (bold) paints.valueBold else paints.label,
+                valuePaint = if (bold) paints.monoBigBoldRight else paints.monoRight
+            )
+            y += 40f
         }
-        canvas.drawText(statusLabel, THERMAL_WIDTH / 2f, y + 4f, paints.sectionCenter)
-        y += 26f
+
+        canvas.drawText("PEMBAYARAN", PAD, y, paints.sectionLeft)
+        y += 36f
+        drawRow("Status", merged.resolvePaymentStatusLabel(), bold = true)
+        if (merged.paymentHistory.isNotEmpty()) {
+            y = drawPaymentHistoryLines(canvas, y - 8f, merged.paymentHistory, paints)
+            if (merged.totalUnpaid > 0.5) {
+                drawRow("Sisa Belum Bayar", Formatters.formatRupiah(merged.totalUnpaid), bold = true)
+            }
+        } else {
+            if (merged.totalSettled > 0.5) {
+                drawRow("Potong Saldo", Formatters.formatRupiah(merged.totalSettled))
+            }
+            if (merged.totalCashPaid > 0.5) {
+                drawRow("Bayar Tunai", Formatters.formatRupiah(merged.totalCashPaid))
+            }
+            if (merged.totalBankPaid > 0.5) {
+                drawRow("Bayar Bank", Formatters.formatRupiah(merged.totalBankPaid))
+            }
+            if (merged.totalUnpaid > 0.5) {
+                drawRow("Sisa Belum Bayar", Formatters.formatRupiah(merged.totalUnpaid), bold = true)
+            }
+        }
 
         y = drawPartyBalanceFooterBox(canvas, y, partyNetBalance, paints)
 
-        y += 18f
-        canvas.drawText("Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter)
-        val finalHeight = (y + 34f).roundToInt().coerceIn(240, bitmap.height)
+        y += 8f
+        canvas.drawLine(PAD, y, THERMAL_WIDTH - PAD, y, paints.solidLine)
+        y += 34f
+        drawAutoFitText(canvas, "Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter, usableWidth, 18f)
+
+        val finalHeight = (y + 42f + autoCutterSpacePx).roundToInt().coerceIn(240, bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
         if (cropped !== bitmap) bitmap.recycle()
         return cropped
@@ -650,8 +725,10 @@ object ThermalReceiptPrinter {
         transaction: WeighingTransaction,
         profile: BusinessProfile,
         paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
-        partyNetBalance: Double? = null
+        partyNetBalance: Double? = null,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
+        val autoCutterSpacePx = autoCutterBottomSpacePx(includeAutoCutterFeed)
         val cols = 2
         val rows = ceil(transaction.weights.size / cols.toDouble()).toInt().coerceAtLeast(1)
         val cellHeight = 52f
@@ -670,8 +747,9 @@ object ThermalReceiptPrinter {
                 rows * cellHeight.toInt() +
                 980 +
                 historyExtraHeight +
-                balanceExtraHeight
-            ).coerceAtLeast(1200)
+                balanceExtraHeight +
+                autoCutterSpacePx
+            ).coerceAtLeast(1200 + autoCutterSpacePx)
 
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -867,7 +945,7 @@ object ThermalReceiptPrinter {
         y += 34f
         drawAutoFitText(canvas, "Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter, usableWidth, 18f)
 
-        val finalHeight = (y + 42f).roundToInt().coerceAtMost(bitmap.height)
+        val finalHeight = (y + 42f + autoCutterSpacePx).roundToInt().coerceAtMost(bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
         if (cropped !== bitmap) bitmap.recycle()
         return cropped
@@ -877,8 +955,10 @@ object ThermalReceiptPrinter {
         sale: SalesTransaction,
         profile: BusinessProfile,
         paymentHistory: List<ReceiptPaymentHistoryItem> = emptyList(),
-        partyNetBalance: Double? = null
+        partyNetBalance: Double? = null,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
+        val autoCutterSpacePx = autoCutterBottomSpacePx(includeAutoCutterFeed)
         val cols = 2
         val hasWeighing = sale.hasWeighingDetails
         val weightRows = if (hasWeighing) {
@@ -901,8 +981,9 @@ object ThermalReceiptPrinter {
                 extraHeaderLines * 36 +
                 (if (hasWeighing) 420 + weightRows * cellHeight.toInt() else 0) +
                 historyExtraHeight +
-                balanceExtraHeight
-            ).coerceAtLeast(1150)
+                balanceExtraHeight +
+                autoCutterSpacePx
+            ).coerceAtLeast(1150 + autoCutterSpacePx)
 
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -1119,7 +1200,7 @@ object ThermalReceiptPrinter {
         y += 34f
         drawAutoFitText(canvas, "Terima kasih atas kerja samanya.", THERMAL_WIDTH / 2f, y, paints.footerCenter, usableWidth, 18f)
 
-        val finalHeight = (y + 42f).roundToInt().coerceAtMost(bitmap.height)
+        val finalHeight = (y + 42f + autoCutterSpacePx).roundToInt().coerceAtMost(bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
         if (cropped !== bitmap) bitmap.recycle()
         return cropped
@@ -1134,8 +1215,10 @@ object ThermalReceiptPrinter {
         entry: DebtLedgerEntry,
         profile: BusinessProfile,
         linkedNotes: List<LinkedNoteAllocationDetail> = emptyList(),
-        partyNetBalance: Double? = null
+        partyNetBalance: Double? = null,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
+        val autoCutterSpacePx = autoCutterBottomSpacePx(includeAutoCutterFeed)
         val isBayar = entry.resolvedEntryType().isBayar
         val hasLinked = linkedNotes.isNotEmpty()
         val extraHeaderLines = (if (profile.businessAddress.isNotBlank()) 1 else 0) +
@@ -1144,8 +1227,8 @@ object ThermalReceiptPrinter {
         val linkedHeight = if (hasLinked) 110 + linkedNotes.size * 270 else 0
         val balanceExtraHeight = if (ReceiptDataBuilder.buildPartyBalanceFooter(partyNetBalance) != null) 120 else 0
         val estimatedHeight = (
-            880 + extraHeaderLines * 36 + transferExtraHeight + linkedHeight + balanceExtraHeight
-            ).coerceAtLeast(980)
+            880 + extraHeaderLines * 36 + transferExtraHeight + linkedHeight + balanceExtraHeight + autoCutterSpacePx
+            ).coerceAtLeast(980 + autoCutterSpacePx)
 
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -1288,7 +1371,7 @@ object ThermalReceiptPrinter {
         y += 34f
         drawAutoFitText(canvas, "Simpan sebagai bukti transaksi yang sah.", THERMAL_WIDTH / 2f, y, paints.footerCenter, usableWidth, 18f)
 
-        val finalHeight = (y + 42f).roundToInt().coerceAtMost(bitmap.height)
+        val finalHeight = (y + 42f + autoCutterSpacePx).roundToInt().coerceAtMost(bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
         if (cropped !== bitmap) bitmap.recycle()
         return cropped
@@ -1299,8 +1382,10 @@ object ThermalReceiptPrinter {
      */
     fun renderDraftThermalBitmap(
         draft: WeighingDraft,
-        profile: BusinessProfile
+        profile: BusinessProfile,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
+        val autoCutterSpacePx = autoCutterBottomSpacePx(includeAutoCutterFeed)
         val cols = 2
         val rows = ceil(draft.weights.size / cols.toDouble()).toInt().coerceAtLeast(1)
         val cellHeight = 52f
@@ -1311,8 +1396,9 @@ object ThermalReceiptPrinter {
             520 +
                 extraHeaderLines * 36 +
                 rows * cellHeight.toInt() +
-                660
-            ).coerceAtLeast(1000)
+                660 +
+                autoCutterSpacePx
+            ).coerceAtLeast(1000 + autoCutterSpacePx)
 
         val bitmap = Bitmap.createBitmap(THERMAL_WIDTH, estimatedHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -1426,7 +1512,7 @@ object ThermalReceiptPrinter {
         y += 30f
         drawAutoFitText(canvas, "Potongan lanjutan & harga diisi Admin.", THERMAL_WIDTH / 2f, y, paints.footerCenter, usableWidth, 18f)
 
-        val finalHeight = (y + 42f).roundToInt().coerceAtMost(bitmap.height)
+        val finalHeight = (y + 42f + autoCutterSpacePx).roundToInt().coerceAtMost(bitmap.height)
         val cropped = Bitmap.createBitmap(bitmap, 0, 0, THERMAL_WIDTH, finalHeight)
         if (cropped !== bitmap) bitmap.recycle()
         return cropped

@@ -1,5 +1,6 @@
 package com.example.ui.screens.store
 
+import android.widget.Toast
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,10 +39,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BusinessProfile
 import com.example.data.model.DeliveryNote
+import com.example.data.model.ReceiptThemeMode
 import com.example.data.model.StorePurchase
 import com.example.data.model.StoreSale
 import com.example.data.model.StoreStockAdjustment
@@ -48,7 +56,10 @@ import com.example.domain.DeliveryNoteDeductionHelper
 import com.example.domain.Formatters
 import com.example.ui.components.DocumentationPhotoPickerCard
 import com.example.ui.components.FullScreenPhotoViewerDialog
+import com.example.ui.components.StyledReceiptPreviewCard
 import com.example.ui.theme.TabularNumericStyle
+import com.example.util.ReceiptDocumentPayload
+import com.example.util.ReceiptExporter
 
 sealed class StoreInvoiceInspectTarget {
     data class Sale(val sale: StoreSale) : StoreInvoiceInspectTarget()
@@ -65,6 +76,7 @@ fun StoreInvoiceDetailDialog(
     target: StoreInvoiceInspectTarget,
     isStaffRole: Boolean,
     canAdminWrite: Boolean,
+    profile: BusinessProfile = BusinessProfile(),
     deliveryNotes: List<DeliveryNote> = emptyList(),
     teamOrders: List<TeamOrder> = emptyList(),
     onDismiss: () -> Unit,
@@ -79,8 +91,22 @@ fun StoreInvoiceDetailDialog(
     onDownloadDoPhoto: (suspend (fileName: String, driveFileId: String) -> Result<Boolean>)? = null,
     onRequireUpgrade: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
     var viewingDeliveryPhotoNote by remember { mutableStateOf<DeliveryNote?>(null) }
+    var showStyledPreview by remember(target) { mutableStateOf(false) }
+
+    val styledPayload = remember(target, profile, isStaffRole) {
+        when (target) {
+            is StoreInvoiceInspectTarget.Sale -> ReceiptDocumentPayload.fromStoreSale(target.sale, profile)
+            is StoreInvoiceInspectTarget.Purchase -> ReceiptDocumentPayload.fromStorePurchase(target.purchase, profile)
+            is StoreInvoiceInspectTarget.Adjustment -> ReceiptDocumentPayload.fromStoreStockAdjustment(
+                adjustment = target.adjustment,
+                profile = profile,
+                hideFifoCost = isStaffRole
+            )
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -116,11 +142,83 @@ fun StoreInvoiceDetailDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                when (target) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !showStyledPreview,
+                        onClick = { showStyledPreview = false },
+                        label = { Text("Detail Data", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("store_detail_tab_data")
+                    )
+                    FilterChip(
+                        selected = showStyledPreview,
+                        onClick = { showStyledPreview = true },
+                        leadingIcon = {
+                            Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = { Text("Preview Desain Nota", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("store_detail_tab_preview")
+                    )
+                }
+
+                if (showStyledPreview) {
+                    StyledReceiptPreviewCard(
+                        payload = styledPayload,
+                        contentDescription = "Preview Desain Nota Mode Toko",
+                        themeMode = ReceiptThemeMode.STORE
+                    )
+                    Button(
+                        onClick = {
+                            val res = when (target) {
+                                is StoreInvoiceInspectTarget.Sale -> ReceiptExporter.shareStoreSalePngToWhatsApp(
+                                    context = context,
+                                    sale = target.sale,
+                                    profile = profile
+                                )
+                                is StoreInvoiceInspectTarget.Purchase -> ReceiptExporter.shareStorePurchasePngToWhatsApp(
+                                    context = context,
+                                    purchase = target.purchase,
+                                    profile = profile
+                                )
+                                is StoreInvoiceInspectTarget.Adjustment -> ReceiptExporter.shareStoreAdjustmentPngToWhatsApp(
+                                    context = context,
+                                    adjustment = target.adjustment,
+                                    profile = profile,
+                                    hideFifoCost = isStaffRole
+                                )
+                            }
+                            res.onFailure { err ->
+                                Toast.makeText(
+                                    context,
+                                    err.message ?: "Gagal membagikan gambar nota",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("store_detail_preview_share_png_button")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when (target) {
+                                is StoreInvoiceInspectTarget.Sale -> "Kirim Gambar Nota Penjualan (WA)"
+                                is StoreInvoiceInspectTarget.Purchase -> "Kirim Gambar Nota Pembelian (WA)"
+                                is StoreInvoiceInspectTarget.Adjustment -> "Kirim Gambar Voucher Stok (WA)"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                } else when (target) {
                     is StoreInvoiceInspectTarget.Sale -> {
                         val s = target.sale
                         DetailKeyValRow("Pelanggan", s.customerName)
@@ -419,6 +517,30 @@ fun StoreInvoiceDetailDialog(
                         }
                         if (p.unpaidAmount > 0.5) DetailKeyValRow("Utang ke Supplier", Formatters.formatRupiah(p.unpaidAmount), isError = true)
                         if (p.note.isNotBlank()) DetailKeyValRow("Catatan / Faktur", p.note)
+
+                        Button(
+                            onClick = {
+                                ReceiptExporter.shareStorePurchasePngToWhatsApp(
+                                    context = context,
+                                    purchase = p,
+                                    profile = profile
+                                ).onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Gagal membagikan gambar nota pembelian",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("store_purchase_share_png_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Kirim Gambar Nota Pembelian (WA)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
 
                     is StoreInvoiceInspectTarget.Adjustment -> {
@@ -449,6 +571,31 @@ fun StoreInvoiceDetailDialog(
                             }
                         }
                         if (adj.reason.isNotBlank()) DetailKeyValRow("Keterangan", adj.reason)
+
+                        Button(
+                            onClick = {
+                                ReceiptExporter.shareStoreAdjustmentPngToWhatsApp(
+                                    context = context,
+                                    adjustment = adj,
+                                    profile = profile,
+                                    hideFifoCost = isStaffRole
+                                ).onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Gagal membagikan gambar voucher",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("store_adjustment_share_png_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Kirim Gambar Voucher (WA)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

@@ -748,6 +748,7 @@ fun CustomerDirectoryScreen(
                 target = target,
                 isStaffRole = false,
                 canAdminWrite = true,
+                profile = businessProfile,
                 deliveryNotes = storeDeliveryNotes,
                 teamOrders = emptyList(),
                 onDismiss = { previewStoreInvoice = null },
@@ -1167,9 +1168,10 @@ fun CustomerDirectoryScreen(
 
     val mergeList = mergedPrintTransactions
     if (!mergeList.isNullOrEmpty()) {
-        val mergedData = remember(mergeList) {
+        val mergedData = remember(mergeList, debtEntries) {
             CompactWeighingReceiptFormatter.buildMergedData(
                 transactions = mergeList,
+                debtEntries = debtEntries,
                 title = "NOTA GABUNGAN TIMBANG"
             )
         }

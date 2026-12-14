@@ -1025,18 +1025,28 @@ fun CustomerEditProfileDialog(
     initialContact: CustomerContact?,
     fallbackName: String,
     fallbackContactType: ContactType,
+    isStoreMode: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (CustomerContact) -> Unit,
     onDelete: ((CustomerContact) -> Unit)? = null
 ) {
     val base = initialContact ?: CustomerContact(
         contactType = fallbackContactType.name,
+        storeContactType = if (isStoreMode) fallbackContactType.name else "",
         name = fallbackName
     )
     val initialNet = base.initialReceivable - base.initialPayable
 
     var name by remember(base.id, base.name) { mutableStateOf(base.name) }
-    var selectedType by remember(base.id, base.contactType) { mutableStateOf(base.resolvedContactType()) }
+    var selectedType by remember(base.id, base.contactType, base.storeContactType, isStoreMode, fallbackContactType) {
+        mutableStateOf(
+            if (isStoreMode) {
+                base.explicitStoreContactType() ?: fallbackContactType
+            } else {
+                base.resolvedContactType()
+            }
+        )
+    }
     var address by remember(base.id, base.address) { mutableStateOf(base.address) }
     var phone by remember(base.id, base.phone) { mutableStateOf(base.phone) }
     var bankName by remember(base.id, base.bankName) { mutableStateOf(base.bankName) }
@@ -1052,9 +1062,16 @@ fun CustomerEditProfileDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Edit Profil Nasabah / Supplier", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    text = "Ubah identitas, alamat, rekening, dan saldo awal",
+                    if (isStoreMode) "Edit Profil Kontak Toko" else "Edit Profil Nasabah / Supplier",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    text = if (isStoreMode) {
+                        "Tag kategori ini khusus Mode Toko (tag Hasil Bumi tetap terpisah)"
+                    } else {
+                        "Tag kategori ini khusus Hasil Bumi (tag Mode Toko tetap terpisah)"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1078,9 +1095,22 @@ fun CustomerEditProfileDialog(
                         return@Button
                     }
                     val parsedInitial = CommodityRules.parseDecimalInput(initialAmountInput)
+                    val updatedContactType = if (isStoreMode) {
+                        // Never overwrite existing Hasil Bumi tag when editing from Mode Toko
+                        if (initialContact != null) base.contactType else selectedType.name
+                    } else {
+                        selectedType.name
+                    }
+                    val updatedStoreContactType = if (isStoreMode) {
+                        selectedType.name
+                    } else {
+                        // Never overwrite existing Mode Toko tag when editing from Hasil Bumi
+                        base.storeContactType
+                    }
                     onSave(
                         base.copy(
-                            contactType = selectedType.name,
+                            contactType = updatedContactType,
+                            storeContactType = updatedStoreContactType,
                             name = trimmed,
                             address = address.trim(),
                             phone = phone.trim(),
@@ -1106,18 +1136,41 @@ fun CustomerEditProfileDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = selectedType == ContactType.SUPPLIER,
-                    onClick = { selectedType = ContactType.SUPPLIER },
-                    label = { Text("Supplier / Nasabah", fontSize = 11.sp) },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = selectedType == ContactType.BUYER,
-                    onClick = { selectedType = ContactType.BUYER },
-                    label = { Text("Pelanggan / Buyer", fontSize = 11.sp) },
-                    modifier = Modifier.weight(1f)
-                )
+                if (isStoreMode) {
+                    FilterChip(
+                        selected = selectedType == ContactType.BUYER,
+                        onClick = { selectedType = ContactType.BUYER },
+                        label = { Text("Pelanggan Toko", fontSize = 11.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_store_type_buyer")
+                    )
+                    FilterChip(
+                        selected = selectedType == ContactType.SUPPLIER,
+                        onClick = { selectedType = ContactType.SUPPLIER },
+                        label = { Text("Supplier Toko", fontSize = 11.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_store_type_supplier")
+                    )
+                } else {
+                    FilterChip(
+                        selected = selectedType == ContactType.SUPPLIER,
+                        onClick = { selectedType = ContactType.SUPPLIER },
+                        label = { Text("Supplier / Nasabah", fontSize = 11.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_hb_type_supplier")
+                    )
+                    FilterChip(
+                        selected = selectedType == ContactType.BUYER,
+                        onClick = { selectedType = ContactType.BUYER },
+                        label = { Text("Pelanggan / Buyer", fontSize = 11.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_hb_type_buyer")
+                    )
+                }
             }
 
             errorText?.let {

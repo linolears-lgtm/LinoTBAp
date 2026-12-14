@@ -117,23 +117,26 @@ class CoordinationRepository(
         businessAddress: String,
         businessPhone: String,
         defaultStaffAllowEceran: Boolean,
+        activeReceiptTemplateId: String = "",
+        activeStoreReceiptTemplateId: String = "",
         isOnline: Boolean
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid)
                 .collection("workspacePublic").document("info")
-            val task = ref.set(
-                mapOf(
-                    "userId" to uid,
-                    "businessName" to businessName.trim().take(80).ifBlank { "UD. Nota Timbang Hasil Bumi" },
-                    "businessAddress" to businessAddress.trim().take(160),
-                    "businessPhone" to businessPhone.trim().take(30),
-                    "defaultStaffAllowEceran" to defaultStaffAllowEceran,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "businessName" to businessName.trim().take(80).ifBlank { "UD. Nota Timbang Hasil Bumi" },
+                "businessAddress" to businessAddress.trim().take(160),
+                "businessPhone" to businessPhone.trim().take(30),
+                "defaultStaffAllowEceran" to defaultStaffAllowEceran,
+                "activeReceiptTemplateId" to activeReceiptTemplateId.trim().take(128),
+                "activeStoreReceiptTemplateId" to activeStoreReceiptTemplateId.trim().take(128),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            val task = ref.set(payload)
             if (isOnline) task.await()
             Result.success(Unit)
         } catch (e: CancellationException) {

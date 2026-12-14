@@ -175,6 +175,118 @@ object ReceiptDataBuilder {
         return items.sortedBy { it.dateMillis }
     }
 
+    /**
+     * Aggregates payment history across multiple merged purchase weighing notes:
+     * - Initial offsets, cross-note offsets, initial cash and bank payments per note
+     * - Subsequent debt ledger settlements allocated to any note in the merged group (deduplicated per ledger entry)
+     */
+    fun buildMergedPurchasePaymentHistory(
+        transactions: List<WeighingTransaction>,
+        debtEntries: List<DebtLedgerEntry>
+    ): List<ReceiptPaymentHistoryItem> {
+        if (transactions.isEmpty()) return emptyList()
+        val ordered = transactions.sortedBy { it.transactionDateMillis }
+        val txIds = ordered.mapNotNull { it.id.trim().takeIf { id -> id.isNotEmpty() } }.toSet()
+        val items = mutableListOf<ReceiptPaymentHistoryItem>()
+
+        ordered.forEach { tx ->
+            val txId = tx.id.trim()
+            val subsequentAllocatedSum = if (txId.isEmpty()) {
+                0.0
+            } else {
+                debtEntries.sumOf { entry ->
+                    entry.parsedNoteAllocations()
+                        .filter { it.noteId == txId }
+                        .sumOf { it.amount }
+                }
+            }
+            val crossNoteOffsetSum = tx.totalOffsetAmount
+            val initialOffsetAmount = (tx.settledAmount - subsequentAllocatedSum - crossNoteOffsetSum)
+                .let { if (it <= 0.5) 0.0 else it }
+
+            if (initialOffsetAmount > 0.5) {
+                items.add(
+                    ReceiptPaymentHistoryItem(
+                        dateMillis = tx.transactionDateMillis,
+                        label = "Potong Saldo (Awal)",
+                        amount = initialOffsetAmount,
+                        isInitialNotePayment = true
+                    )
+                )
+            }
+            tx.noteOffsets.forEach { offset ->
+                if (offset.amount > 0.5) {
+                    val ref = offset.counterpartLabel.ifBlank { "Nota Lain" }
+                    items.add(
+                        ReceiptPaymentHistoryItem(
+                            dateMillis = offset.dateMillis.takeIf { it > 0L } ?: tx.transactionDateMillis,
+                            label = "Potong Nota ($ref)",
+                            amount = offset.amount,
+                            note = offset.note.trim(),
+                            isInitialNotePayment = false
+                        )
+                    )
+                }
+            }
+            if (tx.cashPaid > 0.5) {
+                val cashLabel = if (tx.cashAccountName.isNotBlank()) {
+                    "Bayar Tunai (${tx.cashAccountName})"
+                } else {
+                    "Bayar Tunai"
+                }
+                items.add(
+                    ReceiptPaymentHistoryItem(
+                        dateMillis = tx.transactionDateMillis,
+                        label = cashLabel,
+                        amount = tx.cashPaid,
+                        isInitialNotePayment = true
+                    )
+                )
+            }
+            if (tx.bankPaid > 0.5) {
+                val bankLabel = if (tx.bankAccountName.isNotBlank()) {
+                    "Bayar Bank (${tx.bankAccountName})"
+                } else {
+                    "Bayar Bank"
+                }
+                items.add(
+                    ReceiptPaymentHistoryItem(
+                        dateMillis = tx.transactionDateMillis,
+                        label = bankLabel,
+                        amount = tx.bankPaid,
+                        detail = tx.bankTransferDetail.trim(),
+                        isInitialNotePayment = true
+                    )
+                )
+            }
+        }
+
+        if (txIds.isNotEmpty()) {
+            debtEntries
+                .sortedBy { it.entryDateMillis }
+                .forEach { entry ->
+                    val allocated = entry.parsedNoteAllocations()
+                        .filter { it.noteId in txIds }
+                        .sumOf { it.amount }
+                    if (allocated > 0.5) {
+                        val methodOrAccount = entry.accountName.ifBlank { entry.resolvedPaymentMethod().label }
+                        items.add(
+                            ReceiptPaymentHistoryItem(
+                                dateMillis = entry.entryDateMillis,
+                                label = "Pelunasan ($methodOrAccount)",
+                                amount = allocated,
+                                note = entry.note.trim(),
+                                detail = entry.bankTransferDetail.trim(),
+                                isInitialNotePayment = false
+                            )
+                        )
+                    }
+                }
+        }
+
+        return items.sortedBy { it.dateMillis }
+    }
+
     fun buildSalePaymentHistory(
         sale: SalesTransaction,
         debtEntries: List<DebtLedgerEntry>

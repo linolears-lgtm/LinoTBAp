@@ -11,6 +11,8 @@ import com.example.data.FirestoreBackupRestorer
 import com.example.data.GoogleDriveAuthHelper
 import com.example.data.GoogleDriveSheetsSyncService
 import com.example.data.NotaRepository
+import com.example.data.ReceiptActiveThemeHolder
+import com.example.data.ReceiptTemplateRepository
 import com.example.data.RestoreExistingIds
 import com.example.data.RestoreResultSummary
 import com.example.data.local.FullBackupArchive
@@ -18,6 +20,8 @@ import com.example.data.local.LocalMirrorRepository
 import com.example.data.local.LocalStorageStats
 import com.example.data.local.toDto
 import com.example.data.model.BusinessProfile
+import com.example.data.model.ReceiptBuiltInPresets
+import com.example.data.model.ReceiptDesignPreset
 import com.example.data.model.CashJournalEntry
 import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
@@ -141,7 +145,8 @@ class AppViewModel(
     private val cloudSyncRepository: CloudSyncRepository,
     private val deviceIdentityStore: DeviceIdentityStore,
     private val currentUserId: String,
-    private val coordinationRepository: CoordinationRepository = CoordinationRepository(appContext)
+    private val coordinationRepository: CoordinationRepository = CoordinationRepository(appContext),
+    private val receiptTemplateRepository: ReceiptTemplateRepository = ReceiptTemplateRepository(appContext)
 ) : ViewModel() {
 
     private val idLocale = Locale("id", "ID")
@@ -170,6 +175,7 @@ class AppViewModel(
     val driveSyncConfig: StateFlow<DriveSyncConfig> = _driveSyncConfig.asStateFlow()
 
     init {
+        ReceiptActiveThemeHolder.ensureInitialized(appContext)
         viewModelScope.launch(Dispatchers.IO) {
             _driveSyncConfig.value = driveSyncPrefsStore.load(currentUserId)
         }
@@ -356,8 +362,86 @@ class AppViewModel(
         .flatMapLatest { uid -> coordinationRepository.observeWorkspacePublicInfo(uid) }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            started = SharingStarted.Eagerly,
             initialValue = null
+        )
+
+    val cloudReceiptPresets: StateFlow<List<ReceiptDesignPreset>> = activeWorkspaceUid
+        .flatMapLatest { uid -> receiptTemplateRepository.observeTemplates(uid) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val allReceiptPresets: StateFlow<List<ReceiptDesignPreset>> = cloudReceiptPresets
+        .map { cloud ->
+            val builtIns = ReceiptBuiltInPresets.all().filter { b ->
+                cloud.none { it.builtInKey == b.builtInKey }
+            }
+            (cloud + builtIns).sortedWith(compareBy<ReceiptDesignPreset> { !it.cloudSaved }.thenBy { it.sortOrder }.thenBy { it.name })
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ReceiptBuiltInPresets.all()
+        )
+
+    val activeReceiptTemplateId: StateFlow<String> = workspacePublicInfo
+        .map { info ->
+            info?.activeReceiptTemplateId?.ifBlank { ReceiptBuiltInPresets.CLASSIC_GREEN_ID }
+                ?: ReceiptActiveThemeHolder.current(appContext).id
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ReceiptActiveThemeHolder.current(appContext).id
+        )
+
+    val activeReceiptPreset: StateFlow<ReceiptDesignPreset> = combine(
+        allReceiptPresets,
+        activeReceiptTemplateId
+    ) { presets, activeId ->
+        presets.firstOrNull { it.id == activeId || it.builtInKey == activeId }
+            ?: presets.firstOrNull()
+            ?: ReceiptBuiltInPresets.defaultPreset
+    }
+        .onEach { preset ->
+            ReceiptActiveThemeHolder.updateActive(preset, appContext)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ReceiptActiveThemeHolder.current(appContext)
+        )
+
+    val activeStoreReceiptTemplateId: StateFlow<String> = workspacePublicInfo
+        .map { info ->
+            info?.activeStoreReceiptTemplateId?.ifBlank { ReceiptBuiltInPresets.MODERN_BLUE_ID }
+                ?: ReceiptActiveThemeHolder.currentStore(appContext).id
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ReceiptActiveThemeHolder.currentStore(appContext).id
+        )
+
+    val activeStoreReceiptPreset: StateFlow<ReceiptDesignPreset> = combine(
+        allReceiptPresets,
+        activeStoreReceiptTemplateId
+    ) { presets, activeStoreId ->
+        presets.firstOrNull { it.id == activeStoreId || it.builtInKey == activeStoreId }
+            ?: ReceiptBuiltInPresets.defaultStorePreset
+    }
+        .onEach { preset ->
+            ReceiptActiveThemeHolder.updateActiveStore(preset, appContext)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ReceiptActiveThemeHolder.currentStore(appContext)
         )
 
     val effectiveBusinessName: StateFlow<String> = combine(
@@ -1257,12 +1341,139 @@ class AppViewModel(
                     businessAddress = businessAddress,
                     businessPhone = businessPhone,
                     defaultStaffAllowEceran = businessProfile.value.defaultStaffAllowEceran,
+                    activeReceiptTemplateId = activeReceiptTemplateId.value,
+                    activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
                     isOnline = isOnline.value
                 )
                 _statusBanner.value = "Pengaturan usaha berhasil disimpan."
                 onComplete()
             }.onFailure { err ->
                 _statusBanner.value = "Gagal menyimpan pengaturan: ${err.localizedMessage ?: "Kesalahan tidak diketahui"}"
+            }
+        }
+    }
+
+    fun saveReceiptPreset(
+        preset: ReceiptDesignPreset,
+        activateForHasilBumi: Boolean = false,
+        activateForStore: Boolean = false,
+        setActive: Boolean = false,
+        onComplete: (String) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val existingCount = cloudReceiptPresets.value.size
+            val isNewDoc = !preset.cloudSaved || preset.id.startsWith("builtin_")
+            if (isNewDoc && existingCount >= 12) {
+                val msg = "Maksimal 12 preset kustom tersimpan di Cloud. Hapus salah satu preset lama terlebih dahulu."
+                _statusBanner.value = msg
+                onError(msg)
+                return@launch
+            }
+
+            val result = receiptTemplateRepository.saveTemplate(
+                preset = preset,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { savedId ->
+                val savedPreset = preset.copy(id = savedId, cloudSaved = true)
+                val doHasilBumi = activateForHasilBumi || setActive
+                val doStore = activateForStore
+                if (doHasilBumi || doStore) {
+                    if (doHasilBumi) ReceiptActiveThemeHolder.updateActive(savedPreset, appContext)
+                    if (doStore) ReceiptActiveThemeHolder.updateActiveStore(savedPreset, appContext)
+                    val prof = businessProfile.value
+                    coordinationRepository.syncWorkspacePublicInfo(
+                        businessName = prof.businessName,
+                        businessAddress = prof.businessAddress,
+                        businessPhone = prof.businessPhone,
+                        defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                        activeReceiptTemplateId = if (doHasilBumi) savedId else activeReceiptTemplateId.value,
+                        activeStoreReceiptTemplateId = if (doStore) savedId else activeStoreReceiptTemplateId.value,
+                        isOnline = isOnline.value
+                    )
+                }
+                _statusBanner.value = when {
+                    doHasilBumi && doStore -> "Desain \"${savedPreset.name}\" tersimpan & aktif untuk Hasil Bumi + Toko."
+                    doHasilBumi -> "Desain \"${savedPreset.name}\" tersimpan & aktif untuk Mode Hasil Bumi."
+                    doStore -> "Desain \"${savedPreset.name}\" tersimpan & aktif untuk Mode Toko."
+                    else -> "Preset nota \"${savedPreset.name}\" berhasil disimpan ke Cloud."
+                }
+                onComplete(savedId)
+            }.onFailure { err ->
+                val msg = "Gagal menyimpan desain nota: ${err.localizedMessage ?: "Kesalahan jaringan"}"
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun activateReceiptPreset(
+        preset: ReceiptDesignPreset,
+        forHasilBumi: Boolean = true,
+        forStore: Boolean = false,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (forHasilBumi) ReceiptActiveThemeHolder.updateActive(preset, appContext)
+            if (forStore) ReceiptActiveThemeHolder.updateActiveStore(preset, appContext)
+            val targetHasilBumiId = if (forHasilBumi) preset.id else activeReceiptTemplateId.value
+            val targetStoreId = if (forStore) preset.id else activeStoreReceiptTemplateId.value
+            val prof = businessProfile.value
+            val result = coordinationRepository.syncWorkspacePublicInfo(
+                businessName = prof.businessName,
+                businessAddress = prof.businessAddress,
+                businessPhone = prof.businessPhone,
+                defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                activeReceiptTemplateId = targetHasilBumiId,
+                activeStoreReceiptTemplateId = targetStoreId,
+                isOnline = isOnline.value
+            )
+            val modeText = when {
+                forHasilBumi && forStore -> "Mode Hasil Bumi & Mode Toko"
+                forStore -> "Mode Toko"
+                else -> "Mode Hasil Bumi"
+            }
+            result.onSuccess {
+                _statusBanner.value = "Tema aktif $modeText: ${preset.name} (sinkron semua perangkat)."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Tema aktif $modeText di perangkat ini (sinkron tertunda: ${err.localizedMessage ?: "offline"})."
+                onComplete()
+            }
+        }
+    }
+
+    fun deleteReceiptPreset(
+        templateId: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = receiptTemplateRepository.deleteTemplate(
+                templateId = templateId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                val resetHb = activeReceiptTemplateId.value == templateId
+                val resetStore = activeStoreReceiptTemplateId.value == templateId
+                if (resetHb || resetStore) {
+                    if (resetHb) ReceiptActiveThemeHolder.updateActive(ReceiptBuiltInPresets.defaultPreset, appContext)
+                    if (resetStore) ReceiptActiveThemeHolder.updateActiveStore(ReceiptBuiltInPresets.defaultStorePreset, appContext)
+                    val prof = businessProfile.value
+                    coordinationRepository.syncWorkspacePublicInfo(
+                        businessName = prof.businessName,
+                        businessAddress = prof.businessAddress,
+                        businessPhone = prof.businessPhone,
+                        defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                        activeReceiptTemplateId = if (resetHb) ReceiptBuiltInPresets.CLASSIC_GREEN_ID else activeReceiptTemplateId.value,
+                        activeStoreReceiptTemplateId = if (resetStore) ReceiptBuiltInPresets.MODERN_BLUE_ID else activeStoreReceiptTemplateId.value,
+                        isOnline = isOnline.value
+                    )
+                }
+                _statusBanner.value = "Preset nota berhasil dihapus."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus preset: ${err.localizedMessage ?: "Kesalahan"}"
             }
         }
     }
@@ -1604,8 +1815,29 @@ class AppViewModel(
         onComplete: () -> Unit = {}
     ) {
         viewModelScope.launch {
+            val normalizedName = contact.name.trim().lowercase()
+            val existingByName = if (contact.id.isBlank() && normalizedName.isNotEmpty()) {
+                contacts.value.firstOrNull { it.name.trim().lowercase() == normalizedName }
+            } else {
+                null
+            }
+            val contactToSave = if (existingByName != null) {
+                // Preserve existing Mode Toko tag & stored details while applying Hasil Bumi tag
+                existingByName.copy(
+                    contactType = contact.contactType,
+                    address = contact.address.trim().ifBlank { existingByName.address },
+                    phone = contact.phone.trim().ifBlank { existingByName.phone },
+                    bankName = contact.bankName.trim().ifBlank { existingByName.bankName },
+                    bankAccountNumber = contact.bankAccountNumber.trim().ifBlank { existingByName.bankAccountNumber },
+                    bankAccountHolder = contact.bankAccountHolder.trim().ifBlank { existingByName.bankAccountHolder },
+                    initialReceivable = if (contact.initialReceivable > 0.0 || contact.initialPayable > 0.0) contact.initialReceivable else existingByName.initialReceivable,
+                    initialPayable = if (contact.initialReceivable > 0.0 || contact.initialPayable > 0.0) contact.initialPayable else existingByName.initialPayable
+                )
+            } else {
+                contact
+            }
             val result = repository.saveContact(
-                contact = contact,
+                contact = contactToSave,
                 isOnline = isOnline.value
             )
             result.onSuccess { saved ->
@@ -1785,6 +2017,8 @@ class AppViewModel(
                     businessAddress = profile.businessAddress,
                     businessPhone = profile.businessPhone,
                     defaultStaffAllowEceran = profile.defaultStaffAllowEceran,
+                    activeReceiptTemplateId = activeReceiptTemplateId.value,
+                    activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
                     isOnline = isOnline.value
                 )
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, true)

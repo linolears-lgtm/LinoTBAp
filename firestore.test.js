@@ -1163,6 +1163,148 @@ test("13. Cross-note offsets (noteOffsets), settledAmount, Tunda Antar D/O flags
   );
 });
 
+test("14. CustomerContact supports independent storeContactType tag without altering Hasil Bumi contactType", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const ts = nowTs();
 
+  // Create Hasil Bumi SUPPLIER with empty storeContactType (legacy / unset)
+  await assertSucceeds(
+    adminDb.doc("users/admin1/contacts/c_dual").set({
+      userId: "admin1",
+      contactType: "SUPPLIER",
+      storeContactType: "",
+      name: "Pak Rahmat",
+      address: "Desa Timur",
+      phone: "081234567890",
+      initialReceivable: 0,
+      initialPayable: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
 
+  // Admin tags the same contact as BUYER (Pelanggan) in Mode Toko while keeping Hasil Bumi SUPPLIER intact
+  await assertSucceeds(
+    adminDb.doc("users/admin1/contacts/c_dual").update({
+      storeContactType: "BUYER",
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Switching Mode Toko tag to SUPPLIER also succeeds
+  await assertSucceeds(
+    adminDb.doc("users/admin1/contacts/c_dual").update({
+      storeContactType: "SUPPLIER",
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Invalid storeContactType value is REJECTED
+  await assertFails(
+    adminDb.doc("users/admin1/contacts/c_dual").update({
+      storeContactType: "WHOLESALER",
+      updatedAt: nowTs(),
+    })
+  );
+});
+
+test("15. ReceiptDesignTemplate multi-preset cloud sync enforces owner CRUD, active staff read-only, and Base64 size bounds", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const staffDb = dbFor("staff1", "staff@test.com");
+  const strangerDb = dbFor("stranger1", "stranger@test.com");
+  const ts = nowTs();
+
+  await adminDb.doc("users/admin1/staffMembers/staff1").set({
+    userId: "admin1",
+    staffUid: "staff1",
+    staffEmail: "staff@test.com",
+    deviceId: "dev-1",
+    deviceName: "HP Timbang 1",
+    status: "ACTIVE",
+    allowEceran: true,
+    submittedPinHash: "pinhash_ok_1234567890",
+    lastActiveMillis: Date.now(),
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  // Owner saves custom preset with logo + footer QR/stamp Base64
+  await assertSucceeds(
+    adminDb.doc("users/admin1/receiptTemplates/tpl_custom_1").set({
+      userId: "admin1",
+      name: "Tema Gudang Emas",
+      builtInKey: "",
+      configJson: JSON.stringify({ headerStyle: "GRADIENT_MODERN", paperBgHex: "#FAFAF7", elements: [] }),
+      headerLogoBase64: "iVBORw0KGgo=",
+      footerImageBase64: "iVBORw0KGgo=",
+      sortOrder: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner activates independent presets for Hasil Bumi & Store mode in workspacePublic/info
+  await assertSucceeds(
+    adminDb.doc("users/admin1/workspacePublic/info").set({
+      userId: "admin1",
+      businessName: "UD Hasil Bumi",
+      businessAddress: "Jl. Raya Kebun No. 1",
+      businessPhone: "08123456789",
+      defaultStaffAllowEceran: true,
+      activeReceiptTemplateId: "tpl_custom_1",
+      activeStoreReceiptTemplateId: "builtin_modern_blue",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Oversized activeStoreReceiptTemplateId (> 128 chars) is rejected
+  await assertFails(
+    adminDb.doc("users/admin1/workspacePublic/info").set({
+      userId: "admin1",
+      businessName: "UD Hasil Bumi",
+      activeStoreReceiptTemplateId: "x".repeat(140),
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Active staff can READ/LIST templates & workspacePublic/info, but CANNOT write or delete
+  await assertSucceeds(staffDb.collection("users/admin1/receiptTemplates").get());
+  await assertSucceeds(staffDb.doc("users/admin1/receiptTemplates/tpl_custom_1").get());
+  await assertSucceeds(staffDb.doc("users/admin1/workspacePublic/info").get());
+  await assertFails(
+    staffDb.doc("users/admin1/receiptTemplates/tpl_custom_1").update({
+      name: "Diubah Staf",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(staffDb.doc("users/admin1/receiptTemplates/tpl_custom_1").delete());
+
+  // Stranger is completely denied
+  await assertFails(strangerDb.collection("users/admin1/receiptTemplates").get());
+  await assertFails(strangerDb.doc("users/admin1/receiptTemplates/tpl_custom_1").get());
+
+  // Oversized logo Base64 (> 240,000 chars) is REJECTED
+  await assertFails(
+    adminDb.doc("users/admin1/receiptTemplates/tpl_too_big").set({
+      userId: "admin1",
+      name: "Oversized Logo",
+      configJson: "{}",
+      headerLogoBase64: "A".repeat(250000),
+      sortOrder: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner updates & deletes preset
+  await assertSucceeds(
+    adminDb.doc("users/admin1/receiptTemplates/tpl_custom_1").update({
+      name: "Tema Gudang Emas v2",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertSucceeds(adminDb.doc("users/admin1/receiptTemplates/tpl_custom_1").delete());
+});
 
