@@ -213,8 +213,14 @@ class FirestoreBackupRestorer(
                 } else {
                     val docId = sanitizeDocId(item.id, "restored_contact_$idx")
                     val ref = contactCol.document(docId)
+                    val restoredStoreType = when (item.storeContactType.trim().uppercase()) {
+                        ContactType.SUPPLIER.name -> ContactType.SUPPLIER.name
+                        ContactType.BUYER.name -> ContactType.BUYER.name
+                        else -> ""
+                    }
                     val common = mapOf(
                         "contactType" to ContactType.fromRaw(item.contactType).name,
+                        "storeContactType" to restoredStoreType,
                         "name" to name,
                         "address" to item.address.trim().take(160),
                         "phone" to item.phone.trim().take(30),

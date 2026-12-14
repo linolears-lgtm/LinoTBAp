@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,8 +51,10 @@ import com.example.domain.Formatters
 import com.example.domain.LinkedNoteAllocationDetail
 import com.example.domain.ReceiptDataBuilder
 import com.example.ui.components.MutationDirectionBadge
+import com.example.ui.components.StyledReceiptPreviewCard
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.WhatsAppGreen
+import com.example.util.ReceiptDocumentPayload
 
 @Composable
 fun FinancialMutationReceiptDialog(
@@ -70,6 +77,15 @@ fun FinancialMutationReceiptDialog(
         hasLinked && !isBayar -> "Bukti Penerimaan Nota"
         isBayar -> "Tanda Kirim / Bayar"
         else -> "Tanda Terima"
+    }
+    var showStyledPreview by remember { mutableStateOf(true) }
+    val styledPayload = remember(entry, profile, linkedNotes, partyNetBalance) {
+        ReceiptDocumentPayload.fromFinancialMutation(
+            entry = entry,
+            profile = profile,
+            linkedNotes = linkedNotes,
+            partyNetBalance = partyNetBalance
+        )
     }
 
     AlertDialog(
@@ -101,10 +117,38 @@ fun FinancialMutationReceiptDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 480.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = showStyledPreview,
+                        onClick = { showStyledPreview = true },
+                        label = { Text("Desain Nota", fontSize = 12.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("financial_preview_mode_styled")
+                    )
+                    FilterChip(
+                        selected = !showStyledPreview,
+                        onClick = { showStyledPreview = false },
+                        label = { Text("Detail Mutasi", fontSize = 12.sp) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("financial_preview_mode_detail")
+                    )
+                }
+
+                if (showStyledPreview) {
+                    StyledReceiptPreviewCard(
+                        payload = styledPayload,
+                        contentDescription = "Preview Desain $docTitle"
+                    )
+                } else {
                 // Header & Nominal card
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -311,6 +355,7 @@ fun FinancialMutationReceiptDialog(
                             color = fg
                         )
                     }
+                }
                 }
 
                 // Print / Share buttons

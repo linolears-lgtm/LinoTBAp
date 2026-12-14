@@ -58,6 +58,8 @@
         "businessAddress": { "type": "string" },
         "businessPhone": { "type": "string" },
         "defaultStaffAllowEceran": { "type": "boolean" },
+        "activeReceiptTemplateId": { "type": "string" },
+        "activeStoreReceiptTemplateId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -333,6 +335,7 @@
         "bankName": { "type": "string" },
         "bankAccountNumber": { "type": "string" },
         "bankAccountHolder": { "type": "string" },
+        "storeContactType": { "type": "string", "enum": ["", "SUPPLIER", "BUYER"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -608,6 +611,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "adjustmentDateMillis", "voucherNumber", "adjustmentType", "sourceProductId", "sourceProductName", "sourceUnit", "sourceQty", "sourceFifoUnitCost", "totalFifoCost", "createdAt", "updatedAt"]
+    },
+    "ReceiptDesignTemplate": {
+      "title": "ReceiptDesignTemplate",
+      "description": "Cloud-synced free-form X/Y receipt layout and theme preset including header/footer styling, colors, and compressed Base64 header logo and footer stamp/QR images.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "builtInKey": { "type": "string" },
+        "configJson": { "type": "string" },
+        "headerLogoBase64": { "type": "string" },
+        "footerImageBase64": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "configJson", "sortOrder", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -641,6 +661,7 @@
     "/users/{userId}/storePurchases/{purchaseId}": { "schema": { "$ref": "#/entities/StorePurchase" } },
     "/users/{userId}/storeSales/{saleId}": { "schema": { "$ref": "#/entities/StoreSale" } },
     "/users/{userId}/deliveryNotes/{deliveryId}": { "schema": { "$ref": "#/entities/DeliveryNote" } },
-    "/users/{userId}/storeStockAdjustments/{adjustmentId}": { "schema": { "$ref": "#/entities/StoreStockAdjustment" } }
+    "/users/{userId}/storeStockAdjustments/{adjustmentId}": { "schema": { "$ref": "#/entities/StoreStockAdjustment" } },
+    "/users/{userId}/receiptTemplates/{templateId}": { "schema": { "$ref": "#/entities/ReceiptDesignTemplate" } }
   }
 }

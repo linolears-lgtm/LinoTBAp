@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -70,9 +71,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ReceiptActiveThemeHolder
 import com.example.data.model.BusinessProfile
 import com.example.data.model.CustomerContact
 import com.example.data.model.CustomerExtraAddress
+import com.example.util.ReceiptCanvasRenderer
+import com.example.util.ReceiptDocumentPayload
 import com.example.data.model.DeliveryNote
 import com.example.data.model.DeliveryNoteItem
 import com.example.data.model.IntercomTargetOption
@@ -971,6 +976,12 @@ fun StoreMonochromePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    remember(context) {
+        ReceiptActiveThemeHolder.ensureInitialized(context)
+        true
+    }
+    val activeReceiptPreset by ReceiptActiveThemeHolder.activeStorePreset.collectAsStateWithLifecycle()
+    var useStyledDesign by remember { mutableStateOf(true) }
     var printStyle by remember { mutableStateOf(StorePrintStyle.GRAPHIC_CARD) }
     var paperWidth by remember { mutableStateOf(ThermalPaperWidth.MM_58) }
     var customExtraNote by remember(sale?.id, deliveryNote?.id) { mutableStateOf("") }
@@ -1003,7 +1014,23 @@ fun StoreMonochromePreviewDialog(
         }
     }
 
-    val previewBitmap: Bitmap? = remember(sale, deliveryNote, profile, paperWidth, printStyle, customExtraNote) {
+    val styledPayload = remember(sale, deliveryNote, profile, customExtraNote) {
+        when {
+            deliveryNote != null -> ReceiptDocumentPayload.fromDeliveryNote(
+                note = deliveryNote,
+                profile = profile,
+                customExtraNote = customExtraNote
+            )
+            sale != null -> ReceiptDocumentPayload.fromStoreSale(
+                sale = sale,
+                profile = profile,
+                customExtraNote = customExtraNote
+            )
+            else -> null
+        }
+    }
+
+    val thermalPreviewBitmap: Bitmap? = remember(sale, deliveryNote, profile, paperWidth, printStyle, customExtraNote) {
         when {
             deliveryNote != null -> StoreThermalPrinter.renderDeliveryNoteBitmap(
                 note = deliveryNote,
@@ -1022,6 +1049,24 @@ fun StoreMonochromePreviewDialog(
             else -> null
         }
     }
+
+    val styledPreviewBitmap: Bitmap? = remember(styledPayload, activeReceiptPreset, useStyledDesign) {
+        if (useStyledDesign && styledPayload != null) {
+            ReceiptCanvasRenderer.render(styledPayload, activeReceiptPreset).bitmap
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(styledPreviewBitmap) {
+        onDispose {
+            if (styledPreviewBitmap != null && !styledPreviewBitmap.isRecycled) {
+                styledPreviewBitmap.recycle()
+            }
+        }
+    }
+
+    val previewBitmap: Bitmap? = if (useStyledDesign) styledPreviewBitmap ?: thermalPreviewBitmap else thermalPreviewBitmap
 
     val filePrefix = if (deliveryNote != null) "nota_antaran" else "invoice_toko"
 
@@ -1058,10 +1103,10 @@ fun StoreMonochromePreviewDialog(
                         Column {
                             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (printStyle == StorePrintStyle.GRAPHIC_CARD) {
-                                    "Format Kartu Bersih • +4 baris spasi auto-cutter"
-                                } else {
-                                    "Format Thermal BW (${paperWidth.label}) • +4 baris spasi auto-cutter"
+                                text = when {
+                                    useStyledDesign -> "Desain Nota Toko: ${activeReceiptPreset.name}"
+                                    printStyle == StorePrintStyle.GRAPHIC_CARD -> "Format Kartu Bersih • +5 baris spasi auto-cutter"
+                                    else -> "Format Thermal BW (${paperWidth.label}) • +5 baris spasi auto-cutter"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1126,25 +1171,34 @@ fun StoreMonochromePreviewDialog(
                     }
                 }
 
-                // Format style selector: Kartu Bersih vs Thermal BW
+                // Format style selector: Desain Nota vs Kartu Bersih vs Thermal BW
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilterChip(
+                        selected = useStyledDesign,
+                        onClick = { useStyledDesign = true },
+                        label = { Text("Desain Nota", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("print_style_STYLED_DESIGN")
+                    )
                     StorePrintStyle.entries.forEach { st ->
                         FilterChip(
-                            selected = printStyle == st,
-                            onClick = { printStyle = st },
+                            selected = !useStyledDesign && printStyle == st,
+                            onClick = {
+                                useStyledDesign = false
+                                printStyle = st
+                            },
                             label = { Text(st.label, fontSize = 12.sp) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("print_style_${st.name}")
+                            modifier = Modifier.testTag("print_style_${st.name}")
                         )
                     }
                 }
 
                 // Paper Width selector (58mm / 80mm) when in Thermal BW mode
-                if (printStyle == StorePrintStyle.THERMAL_BW) {
+                if (!useStyledDesign && printStyle == StorePrintStyle.THERMAL_BW) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThermalPaperWidth.entries.forEach { pw ->
                             FilterChip(
@@ -1200,7 +1254,8 @@ fun StoreMonochromePreviewDialog(
                 // 3 Print & Share Channels
                 Button(
                     onClick = {
-                        val bmp = previewBitmap ?: return@Button
+                        // Bluetooth thermal printing always uses crisp monochrome thermal bitmap
+                        val bmp = thermalPreviewBitmap ?: return@Button
                         StoreThermalPrinter.printViaRawBt(context, lines, bmp, filePrefix, printStyle)
                             .onSuccess { recordPrintIfDeliveryNote() }
                             .onFailure { Toast.makeText(context, it.message ?: "Gagal membuka RawBT", Toast.LENGTH_SHORT).show() }
@@ -1256,9 +1311,36 @@ fun StoreMonochromePreviewDialog(
 
                 OutlinedButton(
                     onClick = {
-                        val bmp = previewBitmap ?: return@OutlinedButton
-                        StoreThermalPrinter.shareMonochromeImage(context, bmp, filePrefix, "Kirim Gambar $title")
-                            .onFailure { Toast.makeText(context, it.message ?: "Gagal membagikan gambar", Toast.LENGTH_SHORT).show() }
+                        val cleanShareBitmap = if (useStyledDesign && styledPayload != null) {
+                            ReceiptCanvasRenderer.render(styledPayload, activeReceiptPreset).bitmap
+                        } else {
+                            // Render clean bitmap without 5-line auto-cutter feed so WhatsApp image stays neat
+                            when {
+                                deliveryNote != null -> StoreThermalPrinter.renderDeliveryNoteBitmap(
+                                    note = deliveryNote,
+                                    profile = profile,
+                                    paperWidth = paperWidth,
+                                    style = printStyle,
+                                    customExtraNote = customExtraNote,
+                                    includeAutoCutterFeed = false
+                                )
+                                sale != null -> StoreThermalPrinter.renderStoreSaleBitmap(
+                                    sale = sale,
+                                    profile = profile,
+                                    paperWidth = paperWidth,
+                                    style = printStyle,
+                                    customExtraNote = customExtraNote,
+                                    includeAutoCutterFeed = false
+                                )
+                                else -> null
+                            }
+                        } ?: return@OutlinedButton
+                        try {
+                            StoreThermalPrinter.shareMonochromeImage(context, cleanShareBitmap, filePrefix, "Kirim Gambar $title")
+                                .onFailure { Toast.makeText(context, it.message ?: "Gagal membagikan gambar", Toast.LENGTH_SHORT).show() }
+                        } finally {
+                            cleanShareBitmap.recycle()
+                        }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1266,7 +1348,13 @@ fun StoreMonochromePreviewDialog(
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Share Gambar (${printStyle.label})")
+                    Text(
+                        if (useStyledDesign) {
+                            "Share Gambar (Desain Nota)"
+                        } else {
+                            "Share Gambar (${printStyle.label})"
+                        }
+                    )
                 }
             }
         }

@@ -889,7 +889,7 @@ class EnterpriseModulesUnitTest {
     }
 
     @Test
-    fun storeThermalPrinter_appendsCustomNoteAndFourAutoCutterFeedLines() {
+    fun storeThermalPrinter_appendsCustomNoteAndFiveAutoCutterFeedLines() {
         val profile = BusinessProfile(
             businessName = "Toko Makmur",
             businessAddress = "Jl. Merdeka No. 10",
@@ -920,8 +920,17 @@ class EnterpriseModulesUnitTest {
         assertTrue(invoiceLines.any { it.contains("Titip di pos satpam") })
         assertTrue(invoiceLines.any { it.contains("Beras 25kg") })
         assertTrue(invoiceLines.any { it.contains(Formatters.formatRupiah(600_000.0)) })
-        assertEquals(StoreThermalPrinter.AUTO_CUTTER_FEED_LINES, 4)
-        assertTrue(invoiceLines.takeLast(4).all { it.isEmpty() })
+        assertEquals(5, StoreThermalPrinter.AUTO_CUTTER_FEED_LINES)
+        assertTrue(invoiceLines.takeLast(5).all { it.isEmpty() })
+
+        val shareInvoiceLines = StoreThermalPrinter.buildStoreSaleTextLines(
+            sale = sale,
+            profile = profile,
+            widthChars = com.example.util.ThermalPaperWidth.MM_58.charsPerLine,
+            customExtraNote = "Titip di pos satpam",
+            includeAutoCutterFeed = false
+        )
+        assertTrue(shareInvoiceLines.last().isNotEmpty())
 
         val dn = DeliveryNote(
             id = "dn1",
@@ -945,7 +954,16 @@ class EnterpriseModulesUnitTest {
         assertFalse(dnLines.any { it.contains("Pengirim", ignoreCase = true) || it.contains("Supir", ignoreCase = true) })
         val sigLine = dnLines.firstOrNull { it.trim() == "Penerima Barang" }
         assertTrue(sigLine != null && sigLine.startsWith(" "))
-        assertTrue(dnLines.takeLast(4).all { it.isEmpty() })
+        assertTrue(dnLines.takeLast(5).all { it.isEmpty() })
+
+        val shareDnLines = StoreThermalPrinter.buildDeliveryNoteTextLines(
+            note = dn,
+            profile = profile,
+            widthChars = com.example.util.ThermalPaperWidth.MM_58.charsPerLine,
+            customExtraNote = "Hubungi Pak RT",
+            includeAutoCutterFeed = false
+        )
+        assertTrue(shareDnLines.last().isNotEmpty())
     }
 
     @Test
@@ -1179,7 +1197,147 @@ class EnterpriseModulesUnitTest {
         assertTrue(dnLines.any { it.contains("NOTA ANTARAN D/O") })
         assertTrue(dnLines.any { it.contains("PENGIRIMAN PARSIAL") })
     }
+
+    @Test
+    fun customerContact_separatesHasilBumiAndStoreCategoriesWithLegacyHistoryFallback() {
+        // Explicit Mode Toko tag overrides Hasil Bumi tag and Toko history
+        val explicitDual = CustomerContact(
+            id = "c_dual",
+            name = "Pak Rahmat",
+            contactType = ContactType.SUPPLIER.name,
+            storeContactType = ContactType.BUYER.name
+        )
+        assertEquals(ContactType.SUPPLIER, explicitDual.resolvedContactType())
+        assertEquals(ContactType.BUYER, explicitDual.explicitStoreContactType())
+        assertEquals(
+            ContactType.BUYER,
+            explicitDual.resolvedStoreContactType(latestStoreSaleMillis = null, latestStorePurchaseMillis = 9_999L)
+        )
+
+        // Legacy contact (storeContactType == "") follows Mode Toko history when present
+        val legacySupplier = CustomerContact(
+            id = "c_leg1",
+            name = "Pak Tani",
+            contactType = ContactType.SUPPLIER.name,
+            storeContactType = ""
+        )
+        assertNull(legacySupplier.explicitStoreContactType())
+        assertEquals(
+            ContactType.BUYER,
+            legacySupplier.resolvedStoreContactType(latestStoreSaleMillis = 5_000L, latestStorePurchaseMillis = null)
+        )
+        assertEquals(
+            ContactType.SUPPLIER,
+            legacySupplier.resolvedStoreContactType(latestStoreSaleMillis = 5_000L, latestStorePurchaseMillis = 8_000L)
+        )
+        assertEquals(
+            ContactType.BUYER,
+            legacySupplier.resolvedStoreContactType(latestStoreSaleMillis = 9_000L, latestStorePurchaseMillis = 8_000L)
+        )
+        // Legacy contact with NO Mode Toko history falls back to initial Hasil Bumi contactType
+        assertEquals(
+            ContactType.SUPPLIER,
+            legacySupplier.resolvedStoreContactType(latestStoreSaleMillis = null, latestStorePurchaseMillis = null)
+        )
+    }
+
+    @Test
+    fun compactWeighingReceiptFormatter_buildsRedesignedMergedHeaderItemsAndAggregatedPaymentHistory() {
+        val t1 = 1_765_000_000_000L
+        val t2 = t1 + 3_600_000L
+        val tx1 = WeighingTransaction(
+            id = "tx_cengkeh",
+            transactionDateMillis = t1,
+            sellerName = "Pak Hasan",
+            commodityName = "Cengkeh",
+            weights = listOf(10.0),
+            grossWeightKg = 10.0,
+            sackCount = 1L,
+            autoSackDeductionKg = 0.2,
+            deductionType = com.example.data.model.DeductionType.KG.name,
+            deductionValue = 0.3,
+            deductionKg = 0.3,
+            netWeightKg = 9.5,
+            pricePerKg = 100_000.0,
+            totalPrice = 950_000.0,
+            cashPaid = 450_000.0,
+            bankPaid = 0.0,
+            unpaidAmount = 200_000.0
+        )
+        val tx2 = WeighingTransaction(
+            id = "tx_kopi",
+            transactionDateMillis = t2,
+            sellerName = "Pak Hasan",
+            commodityName = "Kopi",
+            weights = listOf(20.0, 10.0),
+            grossWeightKg = 30.0,
+            sackCount = 2L,
+            autoSackDeductionKg = 1.0,
+            deductionKg = 0.0,
+            netWeightKg = 29.0,
+            pricePerKg = 50_000.0,
+            totalPrice = 1_450_000.0,
+            cashPaid = 0.0,
+            bankPaid = 1_000_000.0,
+            unpaidAmount = 450_000.0
+        )
+        // One debt ledger entry allocated across BOTH tx_cengkeh (200k) and tx_kopi (100k) -> aggregated once as 300k
+        val sharedSettlement = DebtLedgerEntry(
+            id = "debt_shared_1",
+            entryDateMillis = t2 + 7_200_000L,
+            contactName = "Pak Hasan",
+            contactType = ContactType.SUPPLIER.name,
+            entryType = DebtEntryType.PAY_PAYABLE.name,
+            paymentMethod = "CASH",
+            amount = 300_000.0,
+            noteAllocations = listOf(
+                com.example.data.model.NoteAllocationRecord("tx_cengkeh", 200_000.0).encode(),
+                com.example.data.model.NoteAllocationRecord("tx_kopi", 100_000.0).encode()
+            )
+        )
+
+        val merged = CompactWeighingReceiptFormatter.buildMergedData(
+            transactions = listOf(tx2, tx1),
+            debtEntries = listOf(sharedSettlement)
+        )
+
+        assertEquals("Pak Hasan", merged.sellerName)
+        assertEquals(t2, merged.receiptDateMillis)
+        assertEquals(2, merged.lines.size)
+
+        val line1 = merged.lines[0]
+        assertTrue(line1.titleLine.startsWith("1. Cengkeh ["))
+        assertTrue(line1.titleLine.contains(":")) // includes HH:mm timestamp
+        assertTrue(line1.detailLines.any { it.contains("Bruto 10.0 - 0.2 kg") })
+        assertTrue(line1.detailLines.any { it.contains("Pot. Karung: -0.2 kg") })
+        assertTrue(line1.detailLines.any { it.contains("Pot. Lain: -0.3 kg") })
+        assertEquals("9.5 kg x 100.000", line1.netPriceLine)
+        assertEquals(Formatters.formatRupiah(950_000.0), line1.subtotalText)
+
+        // Aggregated payment history: cash tx1 + bank tx2 + single deduplicated debt settlement (300k) = 3 items
+        assertEquals(3, merged.paymentHistory.size)
+        val settlements = merged.paymentHistory.filter { it.label.contains("Pelunasan") }
+        assertEquals(1, settlements.size)
+        assertEquals(300_000.0, settlements.first().amount, 0.01)
+        assertEquals("BAYAR SEBAGIAN", merged.resolvePaymentStatusLabel())
+
+        val waText = CompactWeighingReceiptFormatter.buildWhatsAppText(
+            merged = merged,
+            profile = BusinessProfile(businessName = "UD Makmur Jaya"),
+            partyNetBalance = -650_000.0
+        )
+        assertTrue(waText.contains("Tanggal :"))
+        assertTrue(waText.contains("Penjual : Pak Hasan"))
+        assertTrue(waText.contains("*TOTAL HARGA :"))
+        assertTrue(waText.contains("*PEMBAYARAN*"))
+        assertTrue(waText.contains("Riwayat Pembayaran:"))
+        assertTrue(waText.contains("Terima kasih atas kerja samanya."))
+    }
+
+    @Test
+    fun thermalReceiptPrinter_appendsFiveAutoCutterLinesOnlyForPrintNotShare() {
+        assertEquals(5, com.example.util.ThermalReceiptPrinter.AUTO_CUTTER_FEED_LINES)
+        assertEquals(180, com.example.util.ThermalReceiptPrinter.autoCutterBottomSpacePx(true))
+        assertEquals(0, com.example.util.ThermalReceiptPrinter.autoCutterBottomSpacePx(false))
+    }
 }
-
-
-

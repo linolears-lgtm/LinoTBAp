@@ -229,6 +229,7 @@ service cloud.firestore {
         data.userId == userId &&
         data.contactType is string &&
         data.contactType in ['SUPPLIER', 'BUYER'] &&
+        (!('storeContactType' in data) || (data.storeContactType is string && data.storeContactType in ['', 'SUPPLIER', 'BUYER'])) &&
         data.name is string &&
         data.name.size() >= 1 &&
         data.name.size() <= 100 &&
@@ -765,6 +766,26 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidReceiptTemplate(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        (!('builtInKey' in data) || (data.builtInKey is string && data.builtInKey.size() <= 40)) &&
+        data.configJson is string &&
+        data.configJson.size() >= 2 &&
+        data.configJson.size() <= 40000 &&
+        (!('headerLogoBase64' in data) || (data.headerLogoBase64 is string && data.headerLogoBase64.size() <= 240000)) &&
+        (!('footerImageBase64' in data) || (data.footerImageBase64 is string && data.footerImageBase64.size() <= 240000)) &&
+        data.sortOrder is int &&
+        data.sortOrder >= 0 &&
+        data.sortOrder <= 1000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // -------------------------------------------------------------------------
     // Top-level lookup & link collections (strictly zero-trust)
     // -------------------------------------------------------------------------
@@ -959,10 +980,12 @@ service cloud.firestore {
           (!('businessAddress' in incoming()) || (incoming().businessAddress is string && incoming().businessAddress.size() <= 160)) &&
           (!('businessPhone' in incoming()) || (incoming().businessPhone is string && incoming().businessPhone.size() <= 30)) &&
           (!('defaultStaffAllowEceran' in incoming()) || incoming().defaultStaffAllowEceran is bool) &&
+          (!('activeReceiptTemplateId' in incoming()) || (incoming().activeReceiptTemplateId is string && incoming().activeReceiptTemplateId.size() <= 128)) &&
+          (!('activeStoreReceiptTemplateId' in incoming()) || (incoming().activeStoreReceiptTemplateId is string && incoming().activeStoreReceiptTemplateId.size() <= 128)) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
           incoming().keys().hasOnly([
-            'userId', 'businessName', 'businessAddress', 'businessPhone', 'defaultStaffAllowEceran', 'createdAt', 'updatedAt'
+            'userId', 'businessName', 'businessAddress', 'businessPhone', 'defaultStaffAllowEceran', 'activeReceiptTemplateId', 'activeStoreReceiptTemplateId', 'createdAt', 'updatedAt'
           ]);
         allow delete: if isOwner(userId);
       }
@@ -1429,6 +1452,29 @@ service cloud.firestore {
         allow update: if isOwner(userId) && isValidId(adjustmentId) && isValidStoreStockAdjustment(incoming(), userId) &&
           incoming().userId == existing().userId && incoming().createdAt == existing().createdAt;
         allow delete: if isOwner(userId) && isValidId(adjustmentId);
+      }
+
+      // Receipt Design Studio Templates — Owner CRUD, Active Staff Read-Only for synced PNG exports
+      match /receiptTemplates/{templateId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(templateId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(templateId) &&
+          incoming().keys().hasAll(['userId', 'name', 'configJson', 'sortOrder', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'builtInKey', 'configJson',
+            'headerLogoBase64', 'footerImageBase64', 'sortOrder', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidReceiptTemplate(incoming(), userId);
+        allow update: if isOwner(userId) &&
+          isValidId(templateId) &&
+          isValidReceiptTemplate(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'builtInKey', 'configJson', 'headerLogoBase64', 'footerImageBase64', 'sortOrder', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(templateId);
       }
     }
   }

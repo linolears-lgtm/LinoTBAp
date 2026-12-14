@@ -1567,9 +1567,10 @@ fun NotaEceranScreen(
     }
 
     if (state.savedMultiTransactions.isNotEmpty()) {
-        val mergedData = remember(state.savedMultiTransactions) {
+        val mergedData = remember(state.savedMultiTransactions, debtEntries) {
             CompactWeighingReceiptFormatter.buildMergedData(
                 transactions = state.savedMultiTransactions,
+                debtEntries = debtEntries,
                 title = "NOTA TIMBANG ECERAN"
             )
         }

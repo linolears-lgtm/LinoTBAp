@@ -940,6 +940,7 @@ class NotaRepository(
             val cleanReceivable = contact.initialReceivable.coerceAtLeast(0.0)
             val cleanPayable = contact.initialPayable.coerceAtLeast(0.0)
             val type = contact.resolvedContactType()
+            val cleanStoreContactType = contact.explicitStoreContactType()?.name.orEmpty()
             require(cleanName.isNotEmpty()) { "Nama langganan wajib diisi." }
 
             val colRef = db.collection("users").document(targetOwner).collection("contacts")
@@ -962,6 +963,7 @@ class NotaRepository(
                 docRef.update(
                     mapOf(
                         "contactType" to type.name,
+                        "storeContactType" to cleanStoreContactType,
                         "name" to cleanName,
                         "address" to cleanAddress,
                         "phone" to cleanPhone,
@@ -981,6 +983,7 @@ class NotaRepository(
                     mapOf(
                         "userId" to targetOwner,
                         "contactType" to type.name,
+                        "storeContactType" to cleanStoreContactType,
                         "name" to cleanName,
                         "address" to cleanAddress,
                         "phone" to cleanPhone,
@@ -1010,6 +1013,7 @@ class NotaRepository(
                     id = docRef.id,
                     userId = targetOwner,
                     contactType = type.name,
+                    storeContactType = cleanStoreContactType,
                     name = cleanName,
                     address = cleanAddress,
                     phone = cleanPhone,

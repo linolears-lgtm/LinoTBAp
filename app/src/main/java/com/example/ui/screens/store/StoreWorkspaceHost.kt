@@ -849,6 +849,7 @@ fun StoreWorkspaceHost(
                 target = target,
                 isStaffRole = isStaffRole,
                 canAdminWrite = canAdminWrite,
+                profile = profile,
                 deliveryNotes = deliveryNotes,
                 teamOrders = teamOrders,
                 onDismiss = { inspectingInvoice = null },
@@ -1361,9 +1362,10 @@ fun StoreWorkspaceHost(
 
         val mergeHbList = mergedPrintHbTransactions
         if (!mergeHbList.isNullOrEmpty()) {
-            val mergedData = remember(mergeHbList) {
+            val mergedData = remember(mergeHbList, debtEntries) {
                 CompactWeighingReceiptFormatter.buildMergedData(
                     transactions = mergeHbList,
+                    debtEntries = debtEntries,
                     title = "NOTA GABUNGAN TIMBANG"
                 )
             }
@@ -1428,6 +1430,38 @@ private fun StoreContactsDirectoryView(
     val hbPurchaseModels = remember(hasilBumiPurchases) { hasilBumiPurchases.map { it.transaction } }
     val hbSaleModels = remember(hasilBumiSales) { hasilBumiSales.map { it.sale } }
 
+    val latestStoreSaleByParty = remember(storeSales) {
+        val map = hashMapOf<String, Long>()
+        storeSales.filter { !it.quickCashSale && it.customerName.isNotBlank() }.forEach { s ->
+            val key = s.customerName.trim().lowercase()
+            val prev = map[key]
+            if (prev == null || s.saleDateMillis > prev) {
+                map[key] = s.saleDateMillis
+            }
+        }
+        map
+    }
+    val latestStorePurchaseByParty = remember(storePurchases) {
+        val map = hashMapOf<String, Long>()
+        storePurchases.filter { it.supplierName.isNotBlank() }.forEach { p ->
+            val key = p.supplierName.trim().lowercase()
+            val prev = map[key]
+            if (prev == null || p.purchaseDateMillis > prev) {
+                map[key] = p.purchaseDateMillis
+            }
+        }
+        map
+    }
+    val resolveStoreRole: (CustomerContact) -> ContactType = remember(latestStoreSaleByParty, latestStorePurchaseByParty) {
+        { contact ->
+            val key = contact.name.trim().lowercase()
+            contact.resolvedStoreContactType(
+                latestStoreSaleMillis = latestStoreSaleByParty[key],
+                latestStorePurchaseMillis = latestStorePurchaseByParty[key]
+            )
+        }
+    }
+
     // Merge registered contacts plus any POS/Hasil Bumi names not yet saved in contacts
     val directoryContacts = remember(contacts, storeSales, storePurchases, hbPurchaseModels, hbSaleModels) {
         val byNorm = linkedMapOf<String, CustomerContact>()
@@ -1442,6 +1476,7 @@ private fun StoreContactsDirectoryView(
             if (!byNorm.containsKey(key)) {
                 byNorm[key] = CustomerContact(
                     contactType = ContactType.BUYER.name,
+                    storeContactType = ContactType.BUYER.name,
                     name = s.customerName.trim(),
                     address = s.customerAddress,
                     phone = s.customerPhone
@@ -1453,6 +1488,7 @@ private fun StoreContactsDirectoryView(
             if (!byNorm.containsKey(key)) {
                 byNorm[key] = CustomerContact(
                     contactType = ContactType.SUPPLIER.name,
+                    storeContactType = ContactType.SUPPLIER.name,
                     name = p.supplierName.trim()
                 )
             }
@@ -1461,15 +1497,15 @@ private fun StoreContactsDirectoryView(
     }
 
     val activeContactType = if (selectedTab == 0) ContactType.BUYER else ContactType.SUPPLIER
-    val buyerCount = remember(directoryContacts) {
-        directoryContacts.count { it.resolvedContactType() == ContactType.BUYER }
+    val buyerCount = remember(directoryContacts, resolveStoreRole) {
+        directoryContacts.count { resolveStoreRole(it) == ContactType.BUYER }
     }
-    val supplierCount = remember(directoryContacts) {
-        directoryContacts.count { it.resolvedContactType() == ContactType.SUPPLIER }
+    val supplierCount = remember(directoryContacts, resolveStoreRole) {
+        directoryContacts.count { resolveStoreRole(it) == ContactType.SUPPLIER }
     }
 
-    val filtered = remember(directoryContacts, activeContactType, query) {
-        val byType = directoryContacts.filter { it.resolvedContactType() == activeContactType }
+    val filtered = remember(directoryContacts, activeContactType, query, resolveStoreRole) {
+        val byType = directoryContacts.filter { resolveStoreRole(it) == activeContactType }
         if (query.isBlank()) byType
         else byType.filter {
             it.name.contains(query, ignoreCase = true) ||
@@ -1484,7 +1520,7 @@ private fun StoreContactsDirectoryView(
         }
         val base = existing ?: PartyLedgerSummary(
             key = com.example.domain.PartyBalanceCalculator.normalizeName(c.name),
-            contactType = c.resolvedContactType(),
+            contactType = resolveStoreRole(c),
             name = c.name,
             address = c.address,
             phone = c.phone,
@@ -1526,9 +1562,10 @@ private fun StoreContactsDirectoryView(
             it.name.trim().equals(targetName, ignoreCase = true)
         } ?: CustomerContact(
             contactType = if (initialOpenDebtActionMode == DebtActionMode.BAYAR) ContactType.SUPPLIER.name else ContactType.BUYER.name,
+            storeContactType = if (initialOpenDebtActionMode == DebtActionMode.BAYAR) ContactType.SUPPLIER.name else ContactType.BUYER.name,
             name = targetName
         )
-        selectedTab = if (matched.resolvedContactType() == ContactType.SUPPLIER) 1 else 0
+        selectedTab = if (resolveStoreRole(matched) == ContactType.SUPPLIER) 1 else 0
         selectedContactForHistory = matched
         val combined = UnifiedCustomerHistoryBuilder.computeCombinedBalance(
             partyName = matched.name,
@@ -1554,9 +1591,10 @@ private fun StoreContactsDirectoryView(
             it.name.trim().equals(targetName, ignoreCase = true)
         } ?: CustomerContact(
             contactType = activeContactType.name,
+            storeContactType = activeContactType.name,
             name = targetName
         )
-        selectedTab = if (matched.resolvedContactType() == ContactType.SUPPLIER) 1 else 0
+        selectedTab = if (resolveStoreRole(matched) == ContactType.SUPPLIER) 1 else 0
         selectedContactForHistory = matched
         onConsumeInitialOpenHistoryOnly()
     }
@@ -1689,7 +1727,7 @@ private fun StoreContactsDirectoryView(
                                         color = MaterialTheme.colorScheme.primaryContainer
                                     ) {
                                         Text(
-                                            text = if (c.contactType == ContactType.SUPPLIER.name) "Supplier" else "Pelanggan",
+                                            text = if (resolveStoreRole(c) == ContactType.SUPPLIER) "Supplier" else "Pelanggan",
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1826,7 +1864,7 @@ private fun StoreContactsDirectoryView(
 
         UnifiedCustomerHistoryDialog(
             partyName = liveContact.name,
-            contactType = liveContact.resolvedContactType(),
+            contactType = resolveStoreRole(liveContact),
             combinedBalance = combinedBalance,
             entries = unifiedEntries,
             onDismiss = { selectedContactForHistory = null },
@@ -1983,11 +2021,12 @@ private fun StoreContactsDirectoryView(
         CustomerEditProfileDialog(
             initialContact = target.takeIf { it.id.isNotBlank() },
             fallbackName = target.name,
-            fallbackContactType = target.resolvedContactType(),
+            fallbackContactType = resolveStoreRole(target),
+            isStoreMode = true,
             onDismiss = { editingContact = null },
             onSave = { updated ->
                 onSaveContact(updated)
-                selectedTab = if (updated.resolvedContactType() == ContactType.SUPPLIER) 1 else 0
+                selectedTab = if (resolveStoreRole(updated) == ContactType.SUPPLIER) 1 else 0
                 if (selectedContactForHistory != null) {
                     selectedContactForHistory = updated
                 }
@@ -2055,6 +2094,7 @@ private fun StoreContactsDirectoryView(
                     onSaveContact(
                         CustomerContact(
                             contactType = selectedType.name,
+                            storeContactType = selectedType.name,
                             name = name.trim(),
                             address = address.trim(),
                             phone = phone.trim()

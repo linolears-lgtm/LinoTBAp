@@ -54,7 +54,7 @@ enum class StorePrintStyle(val label: String) {
 object StoreThermalPrinter {
 
     /** Number of empty character-lines appended at the bottom for auto-cutter thermal printers. */
-    const val AUTO_CUTTER_FEED_LINES = 4
+    const val AUTO_CUTTER_FEED_LINES = 5
 
     private val dateTimeFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("id", "ID"))
 
@@ -75,12 +75,13 @@ object StoreThermalPrinter {
         profile: BusinessProfile,
         paperWidth: ThermalPaperWidth = ThermalPaperWidth.MM_80,
         style: StorePrintStyle = StorePrintStyle.GRAPHIC_CARD,
-        customExtraNote: String = ""
+        customExtraNote: String = "",
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
         return when (style) {
-            StorePrintStyle.GRAPHIC_CARD -> renderStoreSaleCardBitmap(sale, profile, customExtraNote)
+            StorePrintStyle.GRAPHIC_CARD -> renderStoreSaleCardBitmap(sale, profile, customExtraNote, includeAutoCutterFeed)
             StorePrintStyle.THERMAL_BW -> {
-                val lines = buildStoreSaleTextLines(sale, profile, paperWidth.charsPerLine, customExtraNote)
+                val lines = buildStoreSaleTextLines(sale, profile, paperWidth.charsPerLine, customExtraNote, includeAutoCutterFeed)
                 renderMonochromeMonospaceBitmap(lines, paperWidth)
             }
         }
@@ -94,12 +95,13 @@ object StoreThermalPrinter {
         profile: BusinessProfile,
         paperWidth: ThermalPaperWidth = ThermalPaperWidth.MM_80,
         style: StorePrintStyle = StorePrintStyle.GRAPHIC_CARD,
-        customExtraNote: String = ""
+        customExtraNote: String = "",
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
         return when (style) {
-            StorePrintStyle.GRAPHIC_CARD -> renderDeliveryNoteCardBitmap(note, profile, customExtraNote)
+            StorePrintStyle.GRAPHIC_CARD -> renderDeliveryNoteCardBitmap(note, profile, customExtraNote, includeAutoCutterFeed)
             StorePrintStyle.THERMAL_BW -> {
-                val lines = buildDeliveryNoteTextLines(note, profile, paperWidth.charsPerLine, customExtraNote)
+                val lines = buildDeliveryNoteTextLines(note, profile, paperWidth.charsPerLine, customExtraNote, includeAutoCutterFeed)
                 renderMonochromeMonospaceBitmap(lines, paperWidth)
             }
         }
@@ -109,7 +111,8 @@ object StoreThermalPrinter {
         sale: StoreSale,
         profile: BusinessProfile,
         widthChars: Int = ThermalPaperWidth.MM_58.charsPerLine,
-        customExtraNote: String = ""
+        customExtraNote: String = "",
+        includeAutoCutterFeed: Boolean = true
     ): List<String> {
         val w = widthChars.coerceIn(24, 48)
         val sep = "=".repeat(w)
@@ -215,8 +218,10 @@ object StoreThermalPrinter {
         }
         out += sep
         out += wrapCenter("Terima Kasih Atas Kepercayaan Anda", w)
-        // 4 character-lines of blank feed space for auto-cutter thermal printers
-        repeat(AUTO_CUTTER_FEED_LINES) { out += "" }
+        // 5 character-lines of blank feed space for auto-cutter thermal printers
+        if (includeAutoCutterFeed) {
+            repeat(AUTO_CUTTER_FEED_LINES) { out += "" }
+        }
         return out
     }
 
@@ -227,7 +232,8 @@ object StoreThermalPrinter {
         note: DeliveryNote,
         profile: BusinessProfile,
         widthChars: Int = ThermalPaperWidth.MM_58.charsPerLine,
-        customExtraNote: String = ""
+        customExtraNote: String = "",
+        includeAutoCutterFeed: Boolean = true
     ): List<String> {
         val w = widthChars.coerceIn(24, 48)
         val sep = "=".repeat(w)
@@ -289,8 +295,10 @@ object StoreThermalPrinter {
         out += centerText("(................)", w)
         out += sep
         out += wrapCenter("Mohon periksa barang saat diterima", w)
-        // 4 character-lines of blank feed space for auto-cutter thermal printers
-        repeat(AUTO_CUTTER_FEED_LINES) { out += "" }
+        // 5 character-lines of blank feed space for auto-cutter thermal printers
+        if (includeAutoCutterFeed) {
+            repeat(AUTO_CUTTER_FEED_LINES) { out += "" }
+        }
         return out
     }
 
@@ -398,13 +406,14 @@ object StoreThermalPrinter {
     private fun renderStoreSaleCardBitmap(
         sale: StoreSale,
         profile: BusinessProfile,
-        customExtraNote: String
+        customExtraNote: String,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
         val width = 576
         val outerInset = 6f
         val pad = 16f
         val usableWidth = width - pad * 2f
-        val autoCutterSpacePx = (30f * AUTO_CUTTER_FEED_LINES).roundToInt()
+        val autoCutterSpacePx = if (includeAutoCutterFeed) (32f * AUTO_CUTTER_FEED_LINES).roundToInt() else 0
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -856,13 +865,14 @@ object StoreThermalPrinter {
     private fun renderDeliveryNoteCardBitmap(
         note: DeliveryNote,
         profile: BusinessProfile,
-        customExtraNote: String
+        customExtraNote: String,
+        includeAutoCutterFeed: Boolean = true
     ): Bitmap {
         val width = 576
         val outerInset = 6f
         val pad = 16f
         val usableWidth = width - pad * 2f
-        val autoCutterSpacePx = (30f * AUTO_CUTTER_FEED_LINES).roundToInt()
+        val autoCutterSpacePx = if (includeAutoCutterFeed) (32f * AUTO_CUTTER_FEED_LINES).roundToInt() else 0
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE

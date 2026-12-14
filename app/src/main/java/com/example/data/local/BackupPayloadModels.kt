@@ -125,6 +125,7 @@ data class CatalogEntryDto(
 data class CustomerContactDto(
     val id: String = "",
     val contactType: String = "SUPPLIER",
+    val storeContactType: String = "",
     val name: String = "",
     val address: String = "",
     val phone: String = "",
@@ -616,6 +617,7 @@ fun CatalogEntryDto.toModel(userId: String): CatalogEntry = CatalogEntry(
 fun CustomerContact.toDto(): CustomerContactDto = CustomerContactDto(
     id = id,
     contactType = contactType,
+    storeContactType = storeContactType,
     name = name,
     address = address,
     phone = phone,
@@ -627,6 +629,7 @@ fun CustomerContactDto.toModel(userId: String): CustomerContact = CustomerContac
     id = id,
     userId = userId,
     contactType = contactType,
+    storeContactType = storeContactType,
     name = name,
     address = address,
     phone = phone,

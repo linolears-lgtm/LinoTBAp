@@ -349,6 +349,7 @@ data class CustomerContact(
     @DocumentId val id: String = "",
     val userId: String = "",
     val contactType: String = ContactType.SUPPLIER.name,
+    val storeContactType: String = "",
     val name: String = "",
     val address: String = "",
     val phone: String = "",
@@ -364,6 +365,40 @@ data class CustomerContact(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedContactType(): ContactType = ContactType.fromRaw(contactType)
+
+    fun explicitStoreContactType(): ContactType? = when (storeContactType.trim().uppercase()) {
+        ContactType.SUPPLIER.name -> ContactType.SUPPLIER
+        ContactType.BUYER.name -> ContactType.BUYER
+        else -> null
+    }
+
+    /**
+     * Resolves this contact's categorization specifically for Mode Toko without disturbing Hasil Bumi's [contactType].
+     * Priority:
+     * 1. Explicit [storeContactType] saved in Mode Toko.
+     * 2. Legacy fallback: infer from Mode Toko transaction history (sale = BUYER, purchase = SUPPLIER; latest wins if both).
+     * 3. Final fallback: initial [contactType].
+     */
+    fun resolvedStoreContactType(
+        latestStoreSaleMillis: Long? = null,
+        latestStorePurchaseMillis: Long? = null
+    ): ContactType {
+        explicitStoreContactType()?.let { return it }
+        val hasSale = latestStoreSaleMillis != null
+        val hasPurchase = latestStorePurchaseMillis != null
+        return when {
+            hasSale && !hasPurchase -> ContactType.BUYER
+            hasPurchase && !hasSale -> ContactType.SUPPLIER
+            hasSale && hasPurchase -> {
+                if (latestStorePurchaseMillis > latestStoreSaleMillis) {
+                    ContactType.SUPPLIER
+                } else {
+                    ContactType.BUYER
+                }
+            }
+            else -> resolvedContactType()
+        }
+    }
 
     fun hasBankInfo(): Boolean =
         bankName.isNotBlank() || bankAccountNumber.isNotBlank() || bankAccountHolder.isNotBlank()

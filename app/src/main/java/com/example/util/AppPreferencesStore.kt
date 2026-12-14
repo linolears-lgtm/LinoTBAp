@@ -119,6 +119,28 @@ class AppPreferencesStore(context: Context) {
             .apply()
     }
 
+    fun getCachedActiveReceiptPreset(): com.example.data.model.ReceiptDesignPreset? {
+        val raw = prefs.getString(KEY_ACTIVE_RECEIPT_PRESET_JSON, null)
+        return com.example.data.model.ReceiptDesignPreset.fromCacheJsonString(raw)
+    }
+
+    fun saveCachedActiveReceiptPreset(preset: com.example.data.model.ReceiptDesignPreset) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_RECEIPT_PRESET_JSON, preset.toCacheJsonString())
+            .apply()
+    }
+
+    fun getCachedActiveStoreReceiptPreset(): com.example.data.model.ReceiptDesignPreset? {
+        val raw = prefs.getString(KEY_ACTIVE_STORE_RECEIPT_PRESET_JSON, null)
+        return com.example.data.model.ReceiptDesignPreset.fromCacheJsonString(raw)
+    }
+
+    fun saveCachedActiveStoreReceiptPreset(preset: com.example.data.model.ReceiptDesignPreset) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_STORE_RECEIPT_PRESET_JSON, preset.toCacheJsonString())
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "bukubesar_general_prefs"
         private const val KEY_DEFAULT_STARTUP_VIEW = "default_startup_view"
@@ -127,5 +149,7 @@ class AppPreferencesStore(context: Context) {
         private const val KEY_LAST_CASH_PRICE_PREFIX = "last_cash_price_"
         private const val KEY_LAST_CASH_PRICE_TIME_PREFIX = "last_cash_price_ts_"
         private const val KEY_ACK_PRICE_PREFIX = "ack_cash_price_"
+        private const val KEY_ACTIVE_RECEIPT_PRESET_JSON = "active_receipt_preset_json"
+        private const val KEY_ACTIVE_STORE_RECEIPT_PRESET_JSON = "active_store_receipt_preset_json"
     }
 }
