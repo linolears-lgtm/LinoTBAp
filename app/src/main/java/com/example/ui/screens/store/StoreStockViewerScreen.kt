@@ -87,7 +87,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.MenuLayoutScope
 import com.example.data.model.StoreProduct
+import com.example.data.model.WidgetHostTarget
+import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
 import com.example.domain.StockAvailabilityFilter
 import com.example.domain.StockFilterState
@@ -97,6 +100,8 @@ import com.example.domain.StoreFilterEngine
 import com.example.domain.StoreProductLedgerSummary
 import com.example.domain.StoreStockLedgerEngine
 import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.PlacedAddOnWidgetsHost
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.theme.StoreCoralError
 import com.example.ui.theme.StoreSkyPrimary
 import com.example.ui.theme.StoreTealSecondary
@@ -119,6 +124,7 @@ fun StoreStockViewerScreen(
     products: List<StoreProduct>,
     stockSummaries: Map<String, StoreProductLedgerSummary> = emptyMap(),
     availableUnits: List<String> = UNIT_SUGGESTIONS,
+    hbCommodityStocks: List<CommodityStockSummary> = emptyList(),
     isStaffRole: Boolean,
     canAdminWrite: Boolean,
     onRequireUpgrade: (String) -> Unit,
@@ -175,13 +181,17 @@ fun StoreStockViewerScreen(
         StoreFilterEngine.filterAndSortProducts(liveProducts, filterState)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    ProvideMenuLayoutScale(MenuLayoutScope.STORE_STOCK) { menuSpec ->
+        val spacingDp = (8f * menuSpec.paddingFactor).dp
+        val cardColumns = menuSpec.gridColumns.coerceIn(1, 3)
+
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(spacingDp)
+        ) {
         // Admin Top Quick Action Row: + Barang Baru, Manufaktur/Rubah Satuan, Lapor Hilang
         if (!isStaffRole) {
             Row(
@@ -463,59 +473,127 @@ fun StoreStockViewerScreen(
         }
 
         if (filteredProducts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.Inventory2,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (products.isEmpty()) "Belum ada barang di Buku Stok Toko." else "Tidak ada barang sesuai filter.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(spacingDp)
             ) {
-                items(filteredProducts, key = { it.id.ifBlank { it.name } }) { product ->
-                    val rawProduct = products.firstOrNull { it.id == product.id } ?: product
-                    val sum = stockSummaries[product.id]
-                    StoreProductCard(
-                        product = rawProduct,
-                        summary = sum,
-                        displayMode = stockDisplayMode,
-                        isStaffRole = isStaffRole,
-                        onOpenHistory = { onOpenProductHistory(rawProduct) },
-                        onEdit = {
-                            if (!canAdminWrite) {
-                                onRequireUpgrade("Mengubah data Master Barang memerlukan langganan aktif.")
-                            } else {
-                                editingProduct = rawProduct
-                                showProductDialog = true
-                            }
-                        },
-                        onDelete = {
-                            if (!canAdminWrite) {
-                                onRequireUpgrade("Menghapus Master Barang memerlukan langganan aktif.")
-                            } else {
-                                deleteConfirmProduct = rawProduct
-                            }
-                        }
+                item(key = "store_stock_addon_widgets_empty") {
+                    PlacedAddOnWidgetsHost(
+                        hostTarget = WidgetHostTarget.MENU_STOCK_TOKO,
+                        commodityStocks = hbCommodityStocks
                     )
                 }
+                item(key = "store_stock_empty_msg") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Inventory2,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = if (products.isEmpty()) "Belum ada barang di Buku Stok Toko." else "Tidak ada barang sesuai filter.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
+        } else {
+            val productRows = remember(filteredProducts, cardColumns) {
+                filteredProducts.chunked(cardColumns)
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(spacingDp)
+            ) {
+                item(key = "store_stock_addon_widgets") {
+                    PlacedAddOnWidgetsHost(
+                        hostTarget = WidgetHostTarget.MENU_STOCK_TOKO,
+                        commodityStocks = hbCommodityStocks
+                    )
+                }
+                if (cardColumns <= 1) {
+                    items(filteredProducts, key = { it.id.ifBlank { it.name } }) { product ->
+                        val rawProduct = products.firstOrNull { it.id == product.id } ?: product
+                        val sum = stockSummaries[product.id]
+                        StoreProductCard(
+                            product = rawProduct,
+                            summary = sum,
+                            displayMode = stockDisplayMode,
+                            isStaffRole = isStaffRole,
+                            onOpenHistory = { onOpenProductHistory(rawProduct) },
+                            onEdit = {
+                                if (!canAdminWrite) {
+                                    onRequireUpgrade("Mengubah data Master Barang memerlukan langganan aktif.")
+                                } else {
+                                    editingProduct = rawProduct
+                                    showProductDialog = true
+                                }
+                            },
+                            onDelete = {
+                                if (!canAdminWrite) {
+                                    onRequireUpgrade("Menghapus Master Barang memerlukan langganan aktif.")
+                                } else {
+                                    deleteConfirmProduct = rawProduct
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    items(
+                        items = productRows,
+                        key = { row -> row.joinToString("|") { it.id.ifBlank { it.name } } }
+                    ) { rowProducts ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacingDp)
+                        ) {
+                            rowProducts.forEach { product ->
+                                val rawProduct = products.firstOrNull { it.id == product.id } ?: product
+                                val sum = stockSummaries[product.id]
+                                Box(modifier = Modifier.weight(1f)) {
+                                    StoreProductCard(
+                                        product = rawProduct,
+                                        summary = sum,
+                                        displayMode = stockDisplayMode,
+                                        isStaffRole = isStaffRole,
+                                        onOpenHistory = { onOpenProductHistory(rawProduct) },
+                                        onEdit = {
+                                            if (!canAdminWrite) {
+                                                onRequireUpgrade("Mengubah data Master Barang memerlukan langganan aktif.")
+                                            } else {
+                                                editingProduct = rawProduct
+                                                showProductDialog = true
+                                            }
+                                        },
+                                        onDelete = {
+                                            if (!canAdminWrite) {
+                                                onRequireUpgrade("Menghapus Master Barang memerlukan langganan aktif.")
+                                            } else {
+                                                deleteConfirmProduct = rawProduct
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            repeat(cardColumns - rowProducts.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 

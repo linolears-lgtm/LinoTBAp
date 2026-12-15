@@ -91,7 +91,9 @@ import com.example.domain.StaffEditAuditCalculator
 import com.example.domain.StaffEditDiffReport
 import com.example.domain.StaffFieldChange
 import com.example.domain.StaffWeightCellChange
+import com.example.data.model.MenuLayoutScope
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
@@ -225,11 +227,15 @@ fun DraftQueueScreen(
             )
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
+        ProvideMenuLayoutScale(MenuLayoutScope.DRAFT_EXPENSE) { menuSpec ->
+            val spacingDp = (10f * menuSpec.paddingFactor).dp
+            val leftWeight = menuSpec.safeSplitRatio
+            val rightWeight = (1f - leftWeight).coerceAtLeast(0.32f)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
             // Filter Chips Row
             LazyRow(
                 modifier = Modifier
@@ -343,10 +349,10 @@ fun DraftQueueScreen(
                             ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .weight(0.43f)
+                                        .weight(leftWeight)
                                         .fillMaxHeight(),
                                     contentPadding = PaddingValues(bottom = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(spacingDp)
                                 ) {
                                     items(
                                         items = filteredDrafts,
@@ -364,7 +370,7 @@ fun DraftQueueScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.57f)
+                                        .weight(rightWeight)
                                         .fillMaxHeight()
                                 ) {
                                     if (activeDraft != null) {
@@ -410,7 +416,7 @@ fun DraftQueueScreen(
                                     .fillMaxSize()
                                     .widthIn(max = adaptive.maxContentWidth),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(spacingDp)
                             ) {
                                 items(
                                     items = filteredDrafts,
@@ -431,6 +437,7 @@ fun DraftQueueScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

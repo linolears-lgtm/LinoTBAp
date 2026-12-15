@@ -63,23 +63,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.AppWidgetRegistry
 import com.example.data.model.BusinessProfile
 import com.example.data.model.FinancialAccountType
 import com.example.data.model.PaymentMethod
+import com.example.data.model.RegisteredWidgetMeta
 import com.example.data.model.StoreProduct
 import com.example.data.model.StorePurchase
 import com.example.data.model.StoreSale
-import com.example.viewmodel.FinancialSummary
+import com.example.data.model.WidgetHostTarget
+import com.example.data.model.WorkspaceLayoutConfig
+import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
 import com.example.domain.MultiAccountFinancialSnapshot
 import com.example.domain.StoreProductLedgerSummary
 import com.example.domain.UnifiedDebtItem
+import com.example.ui.components.AddOnWidgetCardContent
+import com.example.ui.components.LocalWorkspaceLayout
+import com.example.ui.components.NewWidgetDiscoveryBanner
+import com.example.ui.components.ScaledWidgetSlot
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.StoreCoralError
 import com.example.ui.theme.StoreCyanTertiary
 import com.example.ui.theme.StoreSkyPrimary
 import com.example.ui.theme.StoreTealSecondary
 import com.example.ui.theme.TabularNumericStyle
+import com.example.viewmodel.FinancialSummary
 
 /**
  * Bright Sky-Blue & Fresh Teal Mode Toko Home Dashboard.
@@ -110,9 +119,29 @@ fun StoreDashboardScreen(
     onOpenCashMutation: (PaymentMethod) -> Unit = {},
     onOpenLedgerFinance: () -> Unit = {},
     onOpenLedgerReport: () -> Unit = {},
-    onOpenNonOperational: () -> Unit = {}
+    onOpenNonOperational: () -> Unit = {},
+    commodityStocks: List<CommodityStockSummary> = emptyList(),
+    unseenAddOnWidgets: List<RegisteredWidgetMeta> = emptyList(),
+    onPlaceAddOnWidget: (widgetId: String, host: WidgetHostTarget) -> Unit = { _, _ -> },
+    onDismissAddOnWidget: (widgetId: String) -> Unit = {}
 ) {
     val adaptive = LocalAdaptiveLayout.current
+    val workspaceLayout = LocalWorkspaceLayout.current
+
+    val storeDashboardRows = remember(workspaceLayout, isStaffRole) {
+        val staffAllowedIds = setOf(
+            AppWidgetRegistry.ST_POS_CARD,
+            AppWidgetRegistry.ST_STOCK_BOOK
+        )
+        val filtered = workspaceLayout
+            .visibleWidgetsForHost(WidgetHostTarget.DASHBOARD_STORE)
+            .filter { spec ->
+                !isStaffRole ||
+                    spec.widgetId in staffAllowedIds ||
+                    AppWidgetRegistry.find(spec.widgetId)?.isAddOnDiscovery == true
+            }
+        WorkspaceLayoutConfig.chunkIntoGridRows(filtered)
+    }
 
     val combinedReceivable = remember(unifiedDebts) {
         unifiedDebts.filter { it.isReceivable }.sumOf { it.outstandingAmount }
@@ -197,314 +226,302 @@ fun StoreDashboardScreen(
                     }
                 }
 
-                // Admin Financial Preview 2x2 Grid (Combined Hasil Bumi + Toko)
-                if (!isStaffRole) {
-                    item(key = "store_dash_financial_grid") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            // Row 1: Combined Kas Tunai & Kas Bank
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                StoreVibrantStatCard(
-                                    title = "KAS TUNAI",
-                                    subtitle = "${financialSummary.cashAccountCount} akun • Ketuk kelola & mutasi",
-                                    amount = financialSummary.currentCashBalance,
-                                    icon = Icons.Filled.Payments,
-                                    gradientColors = listOf(StoreSkyPrimary, Color(0xFF38BDF8)),
-                                    tag = "store_dash_cash_card",
-                                    onClick = { onOpenCashMutation(PaymentMethod.CASH) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StoreVibrantStatCard(
-                                    title = "KAS BANK",
-                                    subtitle = "${financialSummary.bankAccountCount} bank • Ketuk kelola & mutasi",
-                                    amount = financialSummary.currentBankBalance,
-                                    icon = Icons.Filled.AccountBalance,
-                                    gradientColors = listOf(StoreCyanTertiary, StoreTealSecondary),
-                                    tag = "store_dash_bank_card",
-                                    onClick = { onOpenCashMutation(PaymentMethod.BANK) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            // Row 2: Combined Piutang & Utang
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                StoreVibrantStatCard(
-                                    title = "TOTAL PIUTANG",
-                                    subtitle = "$combinedReceivableCount orang • Gabungan",
-                                    amount = combinedReceivable,
-                                    icon = Icons.Filled.ArrowDownward,
-                                    gradientColors = listOf(Color(0xFF0F766E), Color(0xFF14B8A6)),
-                                    tag = "store_dash_receivable_card",
-                                    onClick = onOpenUnifiedDebt,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StoreVibrantStatCard(
-                                    title = "TOTAL UTANG",
-                                    subtitle = "$combinedPayableCount orang • Gabungan",
-                                    amount = combinedPayable,
-                                    icon = Icons.Filled.ArrowUpward,
-                                    gradientColors = listOf(Color(0xFFEA580C), StoreCoralError),
-                                    tag = "store_dash_payable_card",
-                                    onClick = onOpenUnifiedDebt,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Primary Operational Actions
-                item(key = "store_dash_ops_label") {
-                    Text(
-                        text = "TRANSAKSI TOKO",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-
-                item(key = "store_dash_primary_pair") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        StoreBigActionTile(
-                            title = "Kasir Penjualan",
-                            subtitle = "Buat nota jual & struk",
-                            badge = "${sales.size} nota",
-                            icon = Icons.Filled.PointOfSale,
-                            accent = StoreSkyPrimary,
-                            tag = "store_menu_pos_card",
-                            onClick = onOpenPos,
-                            modifier = Modifier.weight(1f)
+                // New Developer Widget Discovery Notification Banner (Admin only)
+                if (!isStaffRole && unseenAddOnWidgets.isNotEmpty()) {
+                    item(key = "store_dash_new_widget_banner") {
+                        NewWidgetDiscoveryBanner(
+                            unseenWidgets = unseenAddOnWidgets,
+                            onPlaceWidget = onPlaceAddOnWidget,
+                            onDismissWidget = onDismissAddOnWidget
                         )
-                        if (!isStaffRole) {
-                            StoreBigActionTile(
-                                title = "Beli Stok",
-                                subtitle = "Supplier & masuk FIFO",
-                                badge = "Belanja",
-                                icon = Icons.Filled.LocalMall,
-                                accent = StoreTealSecondary,
-                                tag = "store_menu_purchase_card",
-                                onClick = onOpenPurchasing,
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            StoreBigActionTile(
-                                title = "Cek Buku Stok",
-                                subtitle = "Lihat sisa & harga jual",
-                                badge = "${products.size} item",
-                                icon = Icons.Filled.Inventory2,
-                                accent = StoreTealSecondary,
-                                tag = "store_menu_stock_card",
-                                onClick = onOpenStockBook,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
                     }
                 }
 
-                if (!isStaffRole) {
-                    // Dedicated Sales & Stock Purchase History Pair (same width as hero tiles, slightly shorter height)
-                    item(key = "store_dash_history_pair") {
+                // Dynamic User-Customizable Mode Toko Dashboard Grid
+                storeDashboardRows.forEachIndexed { rowIdx, rowWidgets ->
+                    val rowKey = "st_row_${rowIdx}_" + rowWidgets.joinToString("_") { it.widgetId }
+                    item(key = rowKey) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            StoreCompactHistoryTile(
-                                title = "Riwayat Penjualan",
-                                badge = "${sales.size} nota",
-                                icon = Icons.Filled.ReceiptLong,
-                                accent = StoreSkyPrimary,
-                                tag = "store_menu_sales_history_card",
-                                onClick = onOpenSalesHistory,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StoreCompactHistoryTile(
-                                title = "Riwayat Beli Stok",
-                                badge = "${purchases.size} faktur",
-                                icon = Icons.Filled.History,
-                                accent = StoreTealSecondary,
-                                tag = "store_menu_purchase_history_card",
-                                onClick = onOpenPurchaseHistory,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // Review Karyawan Toko Strip (matches Hasil Bumi compact Review Karyawan strip)
-                    item(key = "store_dash_review_strip") {
-                        val hasPending = pendingSalesCount > 0
-                        val accent = if (hasPending) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = if (hasPending) Color(0xFFFEF3C7) else MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(MaterialTheme.shapes.medium)
-                                .border(
-                                    1.dp,
-                                    if (hasPending) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outlineVariant,
-                                    MaterialTheme.shapes.medium
-                                )
-                                .clickable(onClick = onOpenReviewQueue)
-                                .testTag("store_menu_review_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DoneAll,
-                                    contentDescription = "Review Karyawan Toko",
-                                    tint = accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Review Penjualan Karyawan",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Setujui massal nota kasir karyawan toko",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (hasPending) Color(0xFFF59E0B) else MaterialTheme.colorScheme.surfaceContainerHigh
+                            rowWidgets.forEach { spec ->
+                                ScaledWidgetSlot(
+                                    sizeScale = spec.sizeScale,
+                                    modifier = Modifier.weight(spec.span.units.toFloat())
                                 ) {
-                                    Text(
-                                        text = if (hasPending) "$pendingSalesCount review" else "0 antrean",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (hasPending) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                                    )
+                                    when (spec.widgetId) {
+                                        AppWidgetRegistry.ST_CASH_CARD -> {
+                                            StoreVibrantStatCard(
+                                                title = "KAS TUNAI",
+                                                subtitle = "${financialSummary.cashAccountCount} akun • Ketuk kelola & mutasi",
+                                                amount = financialSummary.currentCashBalance,
+                                                icon = Icons.Filled.Payments,
+                                                gradientColors = listOf(StoreSkyPrimary, Color(0xFF38BDF8)),
+                                                tag = "store_dash_cash_card",
+                                                onClick = { onOpenCashMutation(PaymentMethod.CASH) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_BANK_CARD -> {
+                                            StoreVibrantStatCard(
+                                                title = "KAS BANK",
+                                                subtitle = "${financialSummary.bankAccountCount} bank • Ketuk kelola & mutasi",
+                                                amount = financialSummary.currentBankBalance,
+                                                icon = Icons.Filled.AccountBalance,
+                                                gradientColors = listOf(StoreCyanTertiary, StoreTealSecondary),
+                                                tag = "store_dash_bank_card",
+                                                onClick = { onOpenCashMutation(PaymentMethod.BANK) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_RECEIVABLE_CARD -> {
+                                            StoreVibrantStatCard(
+                                                title = "TOTAL PIUTANG",
+                                                subtitle = "$combinedReceivableCount orang • Gabungan",
+                                                amount = combinedReceivable,
+                                                icon = Icons.Filled.ArrowDownward,
+                                                gradientColors = listOf(Color(0xFF0F766E), Color(0xFF14B8A6)),
+                                                tag = "store_dash_receivable_card",
+                                                onClick = onOpenUnifiedDebt,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_PAYABLE_CARD -> {
+                                            StoreVibrantStatCard(
+                                                title = "TOTAL UTANG",
+                                                subtitle = "$combinedPayableCount orang • Gabungan",
+                                                amount = combinedPayable,
+                                                icon = Icons.Filled.ArrowUpward,
+                                                gradientColors = listOf(Color(0xFFEA580C), StoreCoralError),
+                                                tag = "store_dash_payable_card",
+                                                onClick = onOpenUnifiedDebt,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_POS_CARD -> {
+                                            StoreBigActionTile(
+                                                title = "Kasir Penjualan",
+                                                subtitle = "Buat nota jual & struk",
+                                                badge = "${sales.size} nota",
+                                                icon = Icons.Filled.PointOfSale,
+                                                accent = StoreSkyPrimary,
+                                                tag = "store_menu_pos_card",
+                                                onClick = onOpenPos,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_PURCHASE_CARD -> {
+                                            StoreBigActionTile(
+                                                title = "Beli Stok",
+                                                subtitle = "Supplier & masuk FIFO",
+                                                badge = "Belanja",
+                                                icon = Icons.Filled.LocalMall,
+                                                accent = StoreTealSecondary,
+                                                tag = "store_menu_purchase_card",
+                                                onClick = onOpenPurchasing,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_SALES_HISTORY -> {
+                                            StoreCompactHistoryTile(
+                                                title = "Riwayat Penjualan",
+                                                badge = "${sales.size} nota",
+                                                icon = Icons.Filled.ReceiptLong,
+                                                accent = StoreSkyPrimary,
+                                                tag = "store_menu_sales_history_card",
+                                                onClick = onOpenSalesHistory,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_PURCHASE_HISTORY -> {
+                                            StoreCompactHistoryTile(
+                                                title = "Riwayat Beli Stok",
+                                                badge = "${purchases.size} faktur",
+                                                icon = Icons.Filled.History,
+                                                accent = StoreTealSecondary,
+                                                tag = "store_menu_purchase_history_card",
+                                                onClick = onOpenPurchaseHistory,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_REVIEW_STRIP -> {
+                                            val hasPending = pendingSalesCount > 0
+                                            val accent = if (hasPending) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            Surface(
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = if (hasPending) Color(0xFFFEF3C7) else MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(MaterialTheme.shapes.medium)
+                                                    .border(
+                                                        1.dp,
+                                                        if (hasPending) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outlineVariant,
+                                                        MaterialTheme.shapes.medium
+                                                    )
+                                                    .clickable(onClick = onOpenReviewQueue)
+                                                    .testTag("store_menu_review_card")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.DoneAll,
+                                                        contentDescription = "Review Karyawan Toko",
+                                                        tint = accent,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Review Penjualan Karyawan",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "Setujui massal nota kasir karyawan toko",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = if (hasPending) Color(0xFFF59E0B) else MaterialTheme.colorScheme.surfaceContainerHigh
+                                                    ) {
+                                                        Text(
+                                                            text = if (hasPending) "$pendingSalesCount review" else "0 antrean",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (hasPending) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.ST_STOCK_BOOK -> {
+                                            if (isStaffRole) {
+                                                StoreBigActionTile(
+                                                    title = "Cek Buku Stok",
+                                                    subtitle = "Lihat sisa & harga jual",
+                                                    badge = "${products.size} item",
+                                                    icon = Icons.Filled.Inventory2,
+                                                    accent = StoreTealSecondary,
+                                                    tag = "store_menu_stock_card",
+                                                    onClick = onOpenStockBook,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            } else {
+                                                val stockDesc = buildString {
+                                                    append("Nilai stok FIFO ${Formatters.formatRupiah(totalStockValue)}")
+                                                    if (lowStockCount > 0) append(" • $lowStockCount stok menipis")
+                                                    append(" • Riwayat, Manufaktur & Lapor Hilang")
+                                                }
+                                                StoreCleanMenuCard(
+                                                    title = "Buku Stok & Manufaktur",
+                                                    description = stockDesc,
+                                                    trailingBadge = "${products.size} barang",
+                                                    icon = Icons.Filled.Inventory2,
+                                                    accent = StoreSkyPrimary,
+                                                    tag = "store_menu_stock_card",
+                                                    onClick = onOpenStockBook
+                                                )
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.ST_DEBT_BOOK -> {
+                                            StoreCleanMenuCard(
+                                                title = "Buku Utang & Piutang Terpadu",
+                                                description = "Kelola piutang pelanggan & utang supplier gabungan Hasil Bumi dan Toko",
+                                                trailingBadge = "${unifiedDebts.size} aktif",
+                                                icon = Icons.Filled.AccountBalanceWallet,
+                                                accent = StoreTealSecondary,
+                                                tag = "store_menu_debt_card",
+                                                onClick = onOpenUnifiedDebt
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_CONTACTS -> {
+                                            StoreCleanMenuCard(
+                                                title = "Pelanggan & Supplier Toko",
+                                                description = "Database nasabah terpadu, bayar/terima, potong nota & riwayat lengkap",
+                                                trailingBadge = "$contactCount kontak",
+                                                icon = Icons.Filled.People,
+                                                accent = StoreCyanTertiary,
+                                                tag = "store_menu_contacts_card",
+                                                onClick = onOpenContacts
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_LEDGER_FINANCE -> {
+                                            StoreCompactHistoryTile(
+                                                title = "Laporan Kas",
+                                                badge = "Keuangan & Saldo",
+                                                icon = Icons.Filled.Assessment,
+                                                accent = StoreSkyPrimary,
+                                                tag = "store_shortcut_ledger_finance",
+                                                onClick = onOpenLedgerFinance,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_NON_OPS -> {
+                                            StoreCompactHistoryTile(
+                                                title = "Non-Ops",
+                                                badge = "CAPEX & Prive",
+                                                icon = Icons.Filled.Savings,
+                                                accent = StoreTealSecondary,
+                                                tag = "store_shortcut_non_operational",
+                                                onClick = onOpenNonOperational,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.ST_GLOBAL_REPORT -> {
+                                            StoreCleanMenuCard(
+                                                title = "Laba Rugi & Neraca Usaha",
+                                                description = "Laporan keuangan global & stok gudang dalam tema terang Mode Toko",
+                                                trailingBadge = "Laporan",
+                                                icon = Icons.Filled.TrendingUp,
+                                                accent = StoreCyanTertiary,
+                                                tag = "store_shortcut_ledger_report",
+                                                onClick = onOpenLedgerReport
+                                            )
+                                        }
+
+                                        else -> {
+                                            AddOnWidgetCardContent(
+                                                spec = spec,
+                                                commodityStocks = commodityStocks,
+                                                onOpenBukuBesar = onOpenLedgerReport
+                                            )
+                                        }
+                                    }
                                 }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
                             }
                         }
-                    }
-
-                    // Section: Inventaris, Utang & Kontak
-                    item(key = "store_dash_books_label") {
-                        Text(
-                            text = "BUKU STOK, UTANG & PELANGGAN",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-
-                    item(key = "store_dash_stock_menu") {
-                        val stockDesc = buildString {
-                            append("Nilai stok FIFO ${Formatters.formatRupiah(totalStockValue)}")
-                            if (lowStockCount > 0) append(" • $lowStockCount stok menipis")
-                            append(" • Riwayat, Manufaktur & Lapor Hilang")
-                        }
-                        StoreCleanMenuCard(
-                            title = "Buku Stok & Manufaktur",
-                            description = stockDesc,
-                            trailingBadge = "${products.size} barang",
-                            icon = Icons.Filled.Inventory2,
-                            accent = StoreSkyPrimary,
-                            tag = "store_menu_stock_card",
-                            onClick = onOpenStockBook
-                        )
-                    }
-
-                    item(key = "store_dash_debt_menu") {
-                        StoreCleanMenuCard(
-                            title = "Buku Utang & Piutang Terpadu",
-                            description = "Kelola piutang pelanggan & utang supplier gabungan Hasil Bumi dan Toko",
-                            trailingBadge = "${unifiedDebts.size} aktif",
-                            icon = Icons.Filled.AccountBalanceWallet,
-                            accent = StoreTealSecondary,
-                            tag = "store_menu_debt_card",
-                            onClick = onOpenUnifiedDebt
-                        )
-                    }
-
-                    item(key = "store_dash_contacts_menu") {
-                        StoreCleanMenuCard(
-                            title = "Pelanggan & Supplier Toko",
-                            description = "Database nasabah terpadu, bayar/terima, potong nota & riwayat lengkap",
-                            trailingBadge = "$contactCount kontak",
-                            icon = Icons.Filled.People,
-                            accent = StoreCyanTertiary,
-                            tag = "store_menu_contacts_card",
-                            onClick = onOpenContacts
-                        )
-                    }
-
-                    // Section: Shortcut Keuangan, Laporan Kas & Non-Ops (palet warna Toko)
-                    item(key = "store_dash_finance_shortcuts_label") {
-                        Text(
-                            text = "LAPORAN KAS, NERACA & NON-OPS",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-
-                    item(key = "store_dash_finance_shortcut_pair") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StoreCompactHistoryTile(
-                                title = "Laporan Kas",
-                                badge = "Keuangan & Saldo",
-                                icon = Icons.Filled.Assessment,
-                                accent = StoreSkyPrimary,
-                                tag = "store_shortcut_ledger_finance",
-                                onClick = onOpenLedgerFinance,
-                                modifier = Modifier.weight(1f)
-                            )
-                            StoreCompactHistoryTile(
-                                title = "Non-Ops",
-                                badge = "CAPEX & Prive",
-                                icon = Icons.Filled.Savings,
-                                accent = StoreTealSecondary,
-                                tag = "store_shortcut_non_operational",
-                                onClick = onOpenNonOperational,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    item(key = "store_dash_global_report_shortcut") {
-                        StoreCleanMenuCard(
-                            title = "Laba Rugi & Neraca Usaha",
-                            description = "Laporan keuangan global & stok gudang dalam tema terang Mode Toko",
-                            trailingBadge = "Laporan",
-                            icon = Icons.Filled.TrendingUp,
-                            accent = StoreCyanTertiary,
-                            tag = "store_shortcut_ledger_report",
-                            onClick = onOpenLedgerReport
-                        )
                     }
                 }
 

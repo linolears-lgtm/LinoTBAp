@@ -83,8 +83,10 @@ import com.example.domain.HistoricalSummaryCalculator
 import com.example.domain.HistoricalTimePreset
 import com.example.domain.HistoricalTxScope
 import com.example.domain.ReceiptDataBuilder
+import com.example.data.model.MenuLayoutScope
 import com.example.ui.components.AdminPinDeleteConfirmDialog
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.riwayat.SaleDetailDialog
@@ -736,111 +738,122 @@ fun HistoricalSummaryScreen(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .scaffoldImeContentPadding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            if (useSplitPane) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = adaptive.maxContentWidth)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(0.43f)
-                            .widthIn(min = 310.dp, max = 460.dp)
-                            .fillMaxHeight()
-                            .verticalScroll(leftFilterScrollState),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        filterCardBlock()
-                        heroSummaryCardBlock()
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
+        ProvideMenuLayoutScale(MenuLayoutScope.REKAP_HISTORIS) { menuSpec ->
+            val spacingDp = (10f * menuSpec.paddingFactor).dp
+            val leftWeight = menuSpec.safeSplitRatio
+            val rightWeight = (1f - leftWeight).coerceAtLeast(0.32f)
 
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scaffoldImeContentPadding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                if (useSplitPane) {
+                    Row(
                         modifier = Modifier
-                            .weight(0.57f)
-                            .fillMaxHeight()
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(18.dp)
-                            )
+                            .fillMaxSize()
+                            .widthIn(max = adaptive.maxContentWidth)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .weight(leftWeight)
+                                .widthIn(min = 290.dp, max = 500.dp)
+                                .fillMaxHeight()
+                                .verticalScroll(leftFilterScrollState),
+                            verticalArrangement = Arrangement.spacedBy(spacingDp)
                         ) {
-                            historyHeaderRow()
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            LazyColumn(
+                            filterCardBlock()
+                            heroSummaryCardBlock()
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .weight(rightWeight)
+                                .fillMaxHeight()
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(18.dp)
+                                )
+                        ) {
+                            Column(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentPadding = PaddingValues(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .fillMaxSize()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(spacingDp)
                             ) {
-                                if (summary.items.isEmpty()) {
-                                    item { emptyHistoryCard() }
-                                } else {
-                                    items(
-                                        items = summary.items,
-                                        key = { it.id }
-                                    ) { record ->
-                                        HistoricalRecordRowCard(
-                                            record = record,
-                                            onClick = {
-                                                if (record.isPurchase) {
-                                                    dialogPurchase = record.purchase
-                                                } else {
-                                                    dialogSale = record.sale
+                                historyHeaderRow()
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth(),
+                                    contentPadding = PaddingValues(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(spacingDp)
+                                ) {
+                                    if (summary.items.isEmpty()) {
+                                        item { emptyHistoryCard() }
+                                    } else {
+                                        items(
+                                            items = summary.items,
+                                            key = { it.id }
+                                        ) { record ->
+                                            HistoricalRecordRowCard(
+                                                record = record,
+                                                onClick = {
+                                                    if (record.isPurchase) {
+                                                        dialogPurchase = record.purchase
+                                                    } else {
+                                                        dialogSale = record.sale
+                                                    }
                                                 }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = adaptive.maxContentWidth),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item { filterCardBlock() }
-                    item { heroSummaryCardBlock() }
-                    item { historyHeaderRow() }
-                    if (summary.items.isEmpty()) {
-                        item { emptyHistoryCard() }
-                    } else {
-                        items(
-                            items = summary.items,
-                            key = { it.id }
-                        ) { record ->
-                            HistoricalRecordRowCard(
-                                record = record,
-                                onClick = {
-                                    if (record.isPurchase) {
-                                        dialogPurchase = record.purchase
-                                    } else {
-                                        dialogSale = record.sale
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = adaptive.maxContentWidth),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(spacingDp)
+                    ) {
+                        item { filterCardBlock() }
+                        if (menuSpec.summaryOnTop) {
+                            item { heroSummaryCardBlock() }
+                        }
+                        item { historyHeaderRow() }
+                        if (summary.items.isEmpty()) {
+                            item { emptyHistoryCard() }
+                        } else {
+                            items(
+                                items = summary.items,
+                                key = { it.id }
+                            ) { record ->
+                                HistoricalRecordRowCard(
+                                    record = record,
+                                    onClick = {
+                                        if (record.isPurchase) {
+                                            dialogPurchase = record.purchase
+                                        } else {
+                                            dialogSale = record.sale
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
+                        }
+                        if (!menuSpec.summaryOnTop) {
+                            item { heroSummaryCardBlock() }
                         }
                     }
                 }

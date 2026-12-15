@@ -57,8 +57,10 @@ import com.example.data.model.StoreApprovalStatus
 import com.example.data.model.StorePurchase
 import com.example.data.model.StoreSale
 import com.example.data.model.TeamOrder
+import com.example.data.model.MenuLayoutScope
 import com.example.domain.DeliveryNoteDeductionHelper
 import com.example.domain.Formatters
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.StoreCoralError
 import com.example.ui.theme.StoreSkyPrimary
@@ -134,19 +136,21 @@ fun StoreSalesHistoryScreen(
 
     val totalValue = remember(filteredSales) { filteredSales.sumOf { it.totalAmount } }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
+    ProvideMenuLayoutScale(MenuLayoutScope.STORE_HISTORY) { menuSpec ->
+        val spacingDp = (10f * menuSpec.paddingFactor).dp
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = adaptive.maxContentWidth),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = adaptive.maxContentWidth),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(spacingDp)
+            ) {
             item(key = "sales_history_summary") {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -458,6 +462,7 @@ fun StoreSalesHistoryScreen(
 
             item { Spacer(Modifier.height(24.dp)) }
         }
+        }
     }
 }
 
@@ -509,19 +514,21 @@ fun StorePurchaseHistoryScreen(
 
     val totalValue = remember(filteredPurchases) { filteredPurchases.sumOf { it.totalAmount } }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
+    ProvideMenuLayoutScale(MenuLayoutScope.STORE_HISTORY) { menuSpec ->
+        val spacingDp = (10f * menuSpec.paddingFactor).dp
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = adaptive.maxContentWidth),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = adaptive.maxContentWidth),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(spacingDp)
+            ) {
             item(key = "purchase_history_summary") {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -731,6 +738,7 @@ fun StorePurchaseHistoryScreen(
             }
 
             item { Spacer(Modifier.height(24.dp)) }
+        }
         }
     }
 }

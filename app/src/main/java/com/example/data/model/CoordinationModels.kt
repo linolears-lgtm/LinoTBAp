@@ -47,6 +47,7 @@ data class WorkspacePublicInfo(
     val defaultStaffAllowEceran: Boolean = true,
     val activeReceiptTemplateId: String = "",
     val activeStoreReceiptTemplateId: String = "",
+    val activeLayoutPresetId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

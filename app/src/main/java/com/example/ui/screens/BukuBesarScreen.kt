@@ -76,10 +76,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.MenuLayoutScope
 import com.example.data.model.PaymentMethod
 import com.example.data.model.UiState
+import com.example.data.model.WidgetHostTarget
 import com.example.domain.CommodityStockSummary
 import com.example.domain.Formatters
+import com.example.ui.components.PlacedAddOnWidgetsHost
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.screens.ledger.CommodityStockHistoryDialog
 import com.example.ui.screens.ledger.LedgerFinanceTab
 import com.example.ui.screens.ledger.LedgerProfitTab
@@ -550,13 +554,20 @@ private fun PurchasesAndStockTab(
     onClickCommodityStock: (String) -> Unit
 ) {
     val adaptive = LocalAdaptiveLayout.current
+    ProvideMenuLayoutScale(MenuLayoutScope.BUKU_BESAR) { menuSpec ->
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = adaptive.maxContentWidth),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = (14f * menuSpec.paddingFactor).dp),
+        verticalArrangement = Arrangement.spacedBy((14f * menuSpec.paddingFactor).dp)
     ) {
+        item(key = "buku_besar_addon_widgets", contentType = "addon_widgets") {
+            PlacedAddOnWidgetsHost(
+                hostTarget = WidgetHostTarget.MENU_BUKU_BESAR,
+                commodityStocks = commodityStocks
+            )
+        }
         item(key = "purchase_filter_card", contentType = "filter") {
             Surface(
                 shape = MaterialTheme.shapes.large,
@@ -772,10 +783,15 @@ private fun PurchasesAndStockTab(
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
-            val stockCols = when {
+            val defaultStockCols = when {
                 adaptive.useThreeColumnCards -> 3
                 adaptive.useTwoColumnCards -> 2
                 else -> 1
+            }
+            val stockCols = if (menuSpec.gridColumns != MenuLayoutScope.BUKU_BESAR.defaultGridColumns) {
+                menuSpec.gridColumns.coerceIn(1, if (adaptive.isCompact) 2 else 4)
+            } else {
+                defaultStockCols
             }
             if (stockCols > 1) {
                 val groupedStocks = commodityStocks.chunked(stockCols)
@@ -851,10 +867,15 @@ private fun PurchasesAndStockTab(
                 }
             }
         } else {
-            val breakdownCols = when {
+            val defaultBreakdownCols = when {
                 adaptive.useThreeColumnCards -> 3
                 adaptive.useTwoColumnCards -> 2
                 else -> 1
+            }
+            val breakdownCols = if (menuSpec.gridColumns != MenuLayoutScope.BUKU_BESAR.defaultGridColumns) {
+                menuSpec.gridColumns.coerceIn(1, if (adaptive.isCompact) 2 else 4)
+            } else {
+                defaultBreakdownCols
             }
             if (breakdownCols > 1) {
                 val groupedBreakdowns = breakdowns.chunked(breakdownCols)
@@ -886,6 +907,7 @@ private fun PurchasesAndStockTab(
                 }
             }
         }
+    }
     }
 }
 

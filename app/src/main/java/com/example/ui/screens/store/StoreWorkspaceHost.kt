@@ -188,6 +188,8 @@ fun StoreWorkspaceHost(
     val pendingSales by storeViewModel.pendingSales.collectAsStateWithLifecycle()
     val stockAdjustments by storeViewModel.stockAdjustments.collectAsStateWithLifecycle()
     val stockSummaries by storeViewModel.stockSummaries.collectAsStateWithLifecycle()
+    val hbCommodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
+    val unseenAddOnWidgets by appViewModel.unseenAddOnWidgets.collectAsStateWithLifecycle()
     val sharedContacts by storeViewModel.sharedContacts.collectAsStateWithLifecycle()
     val storeUnits by storeViewModel.storeUnits.collectAsStateWithLifecycle()
     val statusMessage by storeViewModel.statusMessage.collectAsStateWithLifecycle()
@@ -489,7 +491,15 @@ fun StoreWorkspaceHost(
                         },
                         onOpenLedgerFinance = { currentRouteName = StoreRoute.LEDGER_FINANCE.name },
                         onOpenLedgerReport = { currentRouteName = StoreRoute.LEDGER_REPORT.name },
-                        onOpenNonOperational = { currentRouteName = StoreRoute.NON_OPERATIONAL.name }
+                        onOpenNonOperational = { currentRouteName = StoreRoute.NON_OPERATIONAL.name },
+                        commodityStocks = hbCommodityStocks,
+                        unseenAddOnWidgets = unseenAddOnWidgets,
+                        onPlaceAddOnWidget = { widgetId, host ->
+                            appViewModel.placeAddOnWidget(widgetId, host)
+                        },
+                        onDismissAddOnWidget = { widgetId ->
+                            appViewModel.dismissNewWidgetNotification(widgetId)
+                        }
                     )
 
                     StoreRoute.POS -> StorePosScreen(
@@ -537,6 +547,7 @@ fun StoreWorkspaceHost(
                         products = products,
                         stockSummaries = stockSummaries,
                         availableUnits = storeUnits,
+                        hbCommodityStocks = hbCommodityStocks,
                         isStaffRole = isStaffRole,
                         canAdminWrite = canAdminWrite,
                         onRequireUpgrade = onRequireUpgrade,

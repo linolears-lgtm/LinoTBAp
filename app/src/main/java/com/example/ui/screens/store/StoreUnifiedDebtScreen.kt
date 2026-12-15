@@ -61,8 +61,10 @@ import com.example.domain.StoreFilterEngine
 import com.example.domain.UnifiedDebtFilterState
 import com.example.domain.UnifiedDebtModuleFilter
 import com.example.domain.UnifiedDebtSortOption
+import com.example.data.model.MenuLayoutScope
 import com.example.domain.UnifiedDebtStatusFilter
 import com.example.domain.UnifiedDebtTypeFilter
+import com.example.ui.components.ProvideMenuLayoutScale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,12 +104,15 @@ fun StoreUnifiedDebtScreen(
     val totalReceivable = items.filter { it.isReceivable }.sumOf { it.outstandingAmount }
     val totalPayable = items.filter { !it.isReceivable }.sumOf { it.outstandingAmount }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    ProvideMenuLayoutScale(MenuLayoutScope.CUSTOMERS_DEBT) { menuSpec ->
+        val spacingDp = (8f * menuSpec.paddingFactor).dp
+
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(spacingDp)
+        ) {
         // Summary KPI Row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -258,7 +263,7 @@ fun StoreUnifiedDebtScreen(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(spacingDp)
         ) {
             if (items.isEmpty()) {
                 item {
@@ -362,6 +367,7 @@ fun StoreUnifiedDebtScreen(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -64,6 +65,7 @@ import com.example.data.model.BusinessProfile
 import com.example.ui.components.KeyboardAwareFormDialog
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.components.screenScaffoldInsets
+import com.example.ui.screens.layoutstudio.LayoutStudioTab
 import com.example.ui.screens.receiptdesign.ReceiptDesignStudioTab
 import com.example.ui.screens.voice.VoiceAssistantSettingsTab
 import com.example.ui.theme.LocalAdaptiveLayout
@@ -83,7 +85,8 @@ enum class SettingsTab(
     DATA_BACKUP(3, "Backup & Data", Icons.Filled.CloudUpload, "settings_tab_backup"),
     UPLINE_DOWNLINE(4, "Upline & Downline", Icons.Filled.AccountTree, "settings_tab_upline"),
     VOICE_AI(5, "Asisten AI & Suara", Icons.Filled.RecordVoiceOver, "settings_tab_voice_ai"),
-    RECEIPT_DESIGN(6, "Desain Nota", Icons.Filled.ReceiptLong, "settings_tab_receipt_design");
+    RECEIPT_DESIGN(6, "Desain Nota", Icons.Filled.ReceiptLong, "settings_tab_receipt_design"),
+    LAYOUT_STUDIO(7, "Tata Letak", Icons.Filled.DashboardCustomize, "settings_tab_layout_studio");
 
     companion object {
         fun fromIndex(index: Int): SettingsTab = entries.getOrElse(index) { GENERAL }
@@ -249,6 +252,9 @@ fun UnifiedSettingsScreen(
                         onVoiceEnabledChanged = onVoiceEnabledChanged
                     )
                     SettingsTab.RECEIPT_DESIGN -> ReceiptDesignStudioTab(
+                        appViewModel = appViewModel
+                    )
+                    SettingsTab.LAYOUT_STUDIO -> LayoutStudioTab(
                         appViewModel = appViewModel
                     )
                 }

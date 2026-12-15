@@ -1308,3 +1308,137 @@ test("15. ReceiptDesignTemplate multi-preset cloud sync enforces owner CRUD, act
   await assertSucceeds(adminDb.doc("users/admin1/receiptTemplates/tpl_custom_1").delete());
 });
 
+test("16. Workspace Layout Presets enforce max 2 custom slots (slot_1/slot_2) and >50-change Community Gallery rules", async () => {
+  const adminDb = dbFor("admin1", "admin@test.com");
+  const otherDb = dbFor("other1", "other@test.com");
+  const ts = nowTs();
+
+  // Owner can save custom preset to slot_1 and slot_2
+  await assertSucceeds(
+    adminDb.doc("users/admin1/layoutPresets/slot_1").set({
+      userId: "admin1",
+      slotId: "slot_1",
+      name: "Layout Kasir Cepat",
+      authorLabel: "Gudang Nusantara",
+      layoutJson: JSON.stringify({ v: 1, hasilBumiWidgets: [], storeWidgets: [], menuLayouts: {} }),
+      changeCount: 18,
+      publishedToGallery: false,
+      sourceGalleryId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.doc("users/admin1/layoutPresets/slot_2").set({
+      userId: "admin1",
+      slotId: "slot_2",
+      name: "Layout Pro Tablet",
+      authorLabel: "Gudang Nusantara",
+      layoutJson: JSON.stringify({ v: 1, hasilBumiWidgets: [], storeWidgets: [], menuLayouts: {} }),
+      changeCount: 54,
+      publishedToGallery: true,
+      sourceGalleryId: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Strict max 2 custom slots: slot_3 or arbitrary ID is REJECTED by rules
+  await assertFails(
+    adminDb.doc("users/admin1/layoutPresets/slot_3").set({
+      userId: "admin1",
+      slotId: "slot_3",
+      name: "Slot Ke-3 Tidak Boleh",
+      layoutJson: "{}",
+      changeCount: 10,
+      publishedToGallery: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Other user cannot read or overwrite admin1's private layoutPresets
+  await assertFails(otherDb.doc("users/admin1/layoutPresets/slot_1").get());
+  await assertFails(
+    otherDb.doc("users/admin1/layoutPresets/slot_1").update({
+      name: "Hacked",
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Community Gallery REJECTS publishing preset with changeCount <= 50
+  await assertFails(
+    adminDb.doc("publicLayoutPresets/admin1_slot_1").set({
+      authorUid: "admin1",
+      slotId: "slot_1",
+      name: "Kurang Perubahan",
+      authorLabel: "Gudang Nusantara",
+      summary: "Belum cukup ubahan",
+      layoutJson: "{}",
+      changeCount: 50,
+      widgetCount: 20,
+      menuCount: 8,
+      installCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Community Gallery ALLOWS publishing preset with changeCount > 50 (e.g. 54)
+  await assertSucceeds(
+    adminDb.doc("publicLayoutPresets/admin1_slot_2").set({
+      authorUid: "admin1",
+      slotId: "slot_2",
+      name: "Layout Pro Tablet",
+      authorLabel: "Gudang Nusantara",
+      summary: "Grid 3 kolom + tabel rapat + monitoring stok di beranda",
+      layoutJson: JSON.stringify({ v: 1, hasilBumiWidgets: [], storeWidgets: [], menuLayouts: {} }),
+      changeCount: 54,
+      widgetCount: 33,
+      menuCount: 10,
+      installCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Another signed-in user can browse/read the community gallery & atomically increment installCount by 1
+  await assertSucceeds(otherDb.collection("publicLayoutPresets").get());
+  await assertSucceeds(otherDb.doc("publicLayoutPresets/admin1_slot_2").get());
+  await assertSucceeds(
+    otherDb.doc("publicLayoutPresets/admin1_slot_2").update({
+      installCount: 1,
+      updatedAt: nowTs(),
+    })
+  );
+
+  // Another user CANNOT jump installCount by +5 or tamper with preset name/layoutJson or delete it
+  await assertFails(
+    otherDb.doc("publicLayoutPresets/admin1_slot_2").update({
+      installCount: 6,
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(
+    otherDb.doc("publicLayoutPresets/admin1_slot_2").update({
+      name: "Diubah Orang Lain",
+      updatedAt: nowTs(),
+    })
+  );
+  await assertFails(otherDb.doc("publicLayoutPresets/admin1_slot_2").delete());
+
+  // Author can update activeLayoutPresetId in workspacePublic/info & delete own public preset
+  await assertSucceeds(
+    adminDb.doc("users/admin1/workspacePublic/info").set({
+      userId: "admin1",
+      businessName: "UD Hasil Bumi",
+      activeLayoutPresetId: "slot_2",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(adminDb.doc("publicLayoutPresets/admin1_slot_2").delete());
+});
+
+

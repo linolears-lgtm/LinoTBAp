@@ -119,6 +119,7 @@ class CoordinationRepository(
         defaultStaffAllowEceran: Boolean,
         activeReceiptTemplateId: String = "",
         activeStoreReceiptTemplateId: String = "",
+        activeLayoutPresetId: String = "",
         isOnline: Boolean
     ): Result<Unit> {
         return try {
@@ -133,6 +134,7 @@ class CoordinationRepository(
                 "defaultStaffAllowEceran" to defaultStaffAllowEceran,
                 "activeReceiptTemplateId" to activeReceiptTemplateId.trim().take(128),
                 "activeStoreReceiptTemplateId" to activeStoreReceiptTemplateId.trim().take(128),
+                "activeLayoutPresetId" to activeLayoutPresetId.trim().take(40),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )

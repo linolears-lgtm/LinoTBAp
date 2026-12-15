@@ -67,8 +67,12 @@ import com.example.data.model.UiState
 import com.example.data.model.WeighingTransaction
 import com.example.domain.Formatters
 import com.example.domain.ReceiptDataBuilder
+import com.example.data.model.MenuLayoutScope
+import com.example.data.model.WidgetHostTarget
 import com.example.ui.components.AdminPinDeleteConfirmDialog
+import com.example.ui.components.PlacedAddOnWidgetsHost
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.screens.riwayat.EmptyDetailPanePlaceholder
 import com.example.ui.screens.riwayat.SaleDetailDialog
 import com.example.ui.screens.riwayat.SaleDetailPane
@@ -96,6 +100,7 @@ fun RiwayatScreen(
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val debtEntries by appViewModel.debtEntries.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
+    val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
 
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var selectedPurchaseKey by remember { mutableStateOf<String?>(null) }
@@ -223,6 +228,7 @@ fun RiwayatScreen(
                                 ?: state.data.firstOrNull()
                             val activeKey = activePurchase?.let { purchaseKey(it) }
 
+                            ProvideMenuLayoutScale(MenuLayoutScope.RIWAYAT_HB) { menuSpec ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -232,11 +238,17 @@ fun RiwayatScreen(
                             ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .weight(0.44f)
+                                        .weight(menuSpec.safeSplitRatio)
                                         .fillMaxHeight(),
                                     contentPadding = PaddingValues(bottom = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                                 ) {
+                                    item(key = "riwayat_addon_host_tablet") {
+                                        PlacedAddOnWidgetsHost(
+                                            hostTarget = WidgetHostTarget.MENU_RIWAYAT,
+                                            commodityStocks = commodityStocks
+                                        )
+                                    }
                                     items(
                                         items = state.data,
                                         key = { purchaseKey(it) },
@@ -254,7 +266,7 @@ fun RiwayatScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.56f)
+                                        .weight((1f - menuSpec.safeSplitRatio).coerceAtLeast(0.32f))
                                         .fillMaxHeight()
                                 ) {
                                     if (activePurchase != null) {
@@ -294,14 +306,22 @@ fun RiwayatScreen(
                                     }
                                 }
                             }
+                            }
                         } else {
+                            ProvideMenuLayoutScale(MenuLayoutScope.RIWAYAT_HB) { menuSpec ->
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .widthIn(max = adaptive.maxContentWidth),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                             ) {
+                                item(key = "riwayat_addon_host_phone") {
+                                    PlacedAddOnWidgetsHost(
+                                        hostTarget = WidgetHostTarget.MENU_RIWAYAT,
+                                        commodityStocks = commodityStocks
+                                    )
+                                }
                                 items(
                                     items = state.data,
                                     key = { purchaseKey(it) },
@@ -317,6 +337,7 @@ fun RiwayatScreen(
                                         onDeleteClick = { pendingDeletePurchase = syncedItem.transaction }
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -344,6 +365,7 @@ fun RiwayatScreen(
                                 ?: state.data.firstOrNull()
                             val activeKey = activeSale?.let { saleKey(it) }
 
+                            ProvideMenuLayoutScale(MenuLayoutScope.RIWAYAT_HB) { menuSpec ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -353,10 +375,10 @@ fun RiwayatScreen(
                             ) {
                                 LazyColumn(
                                     modifier = Modifier
-                                        .weight(0.44f)
+                                        .weight(menuSpec.safeSplitRatio)
                                         .fillMaxHeight(),
                                     contentPadding = PaddingValues(bottom = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                                 ) {
                                     items(
                                         items = state.data,
@@ -375,7 +397,7 @@ fun RiwayatScreen(
 
                                 Box(
                                     modifier = Modifier
-                                        .weight(0.56f)
+                                        .weight((1f - menuSpec.safeSplitRatio).coerceAtLeast(0.32f))
                                         .fillMaxHeight()
                                 ) {
                                     if (activeSale != null) {
@@ -404,13 +426,15 @@ fun RiwayatScreen(
                                     }
                                 }
                             }
+                            }
                         } else {
+                            ProvideMenuLayoutScale(MenuLayoutScope.RIWAYAT_HB) { menuSpec ->
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .widthIn(max = adaptive.maxContentWidth),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                             ) {
                                 items(
                                     items = state.data,
@@ -427,6 +451,7 @@ fun RiwayatScreen(
                                         onDeleteClick = { pendingDeleteSale = syncedSale.sale }
                                     )
                                 }
+                            }
                             }
                         }
                     }

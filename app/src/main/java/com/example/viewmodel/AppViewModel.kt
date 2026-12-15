@@ -15,13 +15,22 @@ import com.example.data.ReceiptActiveThemeHolder
 import com.example.data.ReceiptTemplateRepository
 import com.example.data.RestoreExistingIds
 import com.example.data.RestoreResultSummary
+import com.example.data.WorkspaceLayoutHolder
+import com.example.data.WorkspaceLayoutRepository
 import com.example.data.local.FullBackupArchive
 import com.example.data.local.LocalMirrorRepository
 import com.example.data.local.LocalStorageStats
 import com.example.data.local.toDto
+import com.example.data.model.AppWidgetRegistry
 import com.example.data.model.BusinessProfile
+import com.example.data.model.LayoutPresetSlots
+import com.example.data.model.PublicLayoutPreset
 import com.example.data.model.ReceiptBuiltInPresets
 import com.example.data.model.ReceiptDesignPreset
+import com.example.data.model.RegisteredWidgetMeta
+import com.example.data.model.UserLayoutPreset
+import com.example.data.model.WidgetHostTarget
+import com.example.data.model.WorkspaceLayoutConfig
 import com.example.data.model.CashJournalEntry
 import com.example.data.model.CatalogEntry
 import com.example.data.model.CatalogType
@@ -146,7 +155,8 @@ class AppViewModel(
     private val deviceIdentityStore: DeviceIdentityStore,
     private val currentUserId: String,
     private val coordinationRepository: CoordinationRepository = CoordinationRepository(appContext),
-    private val receiptTemplateRepository: ReceiptTemplateRepository = ReceiptTemplateRepository(appContext)
+    private val receiptTemplateRepository: ReceiptTemplateRepository = ReceiptTemplateRepository(appContext),
+    private val workspaceLayoutRepository: WorkspaceLayoutRepository = WorkspaceLayoutRepository(appContext)
 ) : ViewModel() {
 
     private val idLocale = Locale("id", "ID")
@@ -442,6 +452,80 @@ class AppViewModel(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = ReceiptActiveThemeHolder.currentStore(appContext)
+        )
+
+    private val layoutPrefsStore = com.example.util.AppPreferencesStore(appContext)
+
+    val userLayoutPresets: StateFlow<List<UserLayoutPreset>> = activeWorkspaceUid
+        .flatMapLatest { uid -> workspaceLayoutRepository.observeUserLayoutPresets(uid) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val communityLayoutPresets: StateFlow<List<PublicLayoutPreset>> =
+        workspaceLayoutRepository.observeCommunityGallery(limit = 60L)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList()
+            )
+
+    val activeLayoutPresetId: StateFlow<String> = workspacePublicInfo
+        .map { info ->
+            val raw = info?.activeLayoutPresetId?.trim().orEmpty()
+            when {
+                raw.isNotBlank() -> raw
+                else -> WorkspaceLayoutHolder.currentSlotId(appContext)
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = WorkspaceLayoutHolder.currentSlotId(appContext)
+        )
+
+    val activeLayoutConfig: StateFlow<WorkspaceLayoutConfig> = combine(
+        userLayoutPresets,
+        activeLayoutPresetId
+    ) { presets, activeSlot ->
+        val resolved = if (LayoutPresetSlots.isCustomSlot(activeSlot)) {
+            presets.firstOrNull { it.slotId == activeSlot }?.parsedConfig()
+                ?: WorkspaceLayoutConfig.defaultConfig()
+        } else {
+            WorkspaceLayoutConfig.defaultConfig()
+        }
+        resolved to activeSlot
+    }
+        .onEach { (cfg, slot) ->
+            WorkspaceLayoutHolder.updateActive(cfg, slot, appContext)
+        }
+        .map { it.first }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = WorkspaceLayoutHolder.current(appContext)
+        )
+
+    private val _seenAddOnWidgetIds = MutableStateFlow(layoutPrefsStore.getSeenAddOnWidgetIds())
+    val seenAddOnWidgetIds: StateFlow<Set<String>> = _seenAddOnWidgetIds.asStateFlow()
+
+    val unseenAddOnWidgets: StateFlow<List<RegisteredWidgetMeta>> = combine(
+        seenAddOnWidgetIds,
+        activeLayoutConfig
+    ) { seen, layout ->
+        AppWidgetRegistry.addOnDiscoveryWidgets.filter { meta ->
+            val spec = layout.widgets.firstOrNull { it.widgetId == meta.id }
+            val alreadyPlaced = spec != null && spec.hostTarget != WidgetHostTarget.UNPLACED && spec.visible
+            !seen.contains(meta.id) && !alreadyPlaced
+        }
+    }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
         )
 
     val effectiveBusinessName: StateFlow<String> = combine(
@@ -1343,6 +1427,7 @@ class AppViewModel(
                     defaultStaffAllowEceran = businessProfile.value.defaultStaffAllowEceran,
                     activeReceiptTemplateId = activeReceiptTemplateId.value,
                     activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
+                    activeLayoutPresetId = activeLayoutPresetId.value,
                     isOnline = isOnline.value
                 )
                 _statusBanner.value = "Pengaturan usaha berhasil disimpan."
@@ -1390,6 +1475,7 @@ class AppViewModel(
                         defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
                         activeReceiptTemplateId = if (doHasilBumi) savedId else activeReceiptTemplateId.value,
                         activeStoreReceiptTemplateId = if (doStore) savedId else activeStoreReceiptTemplateId.value,
+                        activeLayoutPresetId = activeLayoutPresetId.value,
                         isOnline = isOnline.value
                     )
                 }
@@ -1427,6 +1513,7 @@ class AppViewModel(
                 defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
                 activeReceiptTemplateId = targetHasilBumiId,
                 activeStoreReceiptTemplateId = targetStoreId,
+                activeLayoutPresetId = activeLayoutPresetId.value,
                 isOnline = isOnline.value
             )
             val modeText = when {
@@ -1467,6 +1554,7 @@ class AppViewModel(
                         defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
                         activeReceiptTemplateId = if (resetHb) ReceiptBuiltInPresets.CLASSIC_GREEN_ID else activeReceiptTemplateId.value,
                         activeStoreReceiptTemplateId = if (resetStore) ReceiptBuiltInPresets.MODERN_BLUE_ID else activeStoreReceiptTemplateId.value,
+                        activeLayoutPresetId = activeLayoutPresetId.value,
                         isOnline = isOnline.value
                     )
                 }
@@ -1476,6 +1564,206 @@ class AppViewModel(
                 _statusBanner.value = "Gagal menghapus preset: ${err.localizedMessage ?: "Kesalahan"}"
             }
         }
+    }
+
+    fun saveLayoutPreset(
+        slotId: String,
+        name: String,
+        authorLabel: String,
+        config: WorkspaceLayoutConfig,
+        sourceGalleryId: String = "",
+        activate: Boolean = true,
+        onComplete: (Boolean) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!LayoutPresetSlots.isCustomSlot(slotId)) {
+                val msg = "Pilih Slot 1 atau Slot 2 (maksimal 2 preset kustom selain Default)."
+                _statusBanner.value = msg
+                onError(msg)
+                return@launch
+            }
+            val existing = userLayoutPresets.value.firstOrNull { it.slotId == slotId }
+            val safeAuthor = authorLabel.trim().ifBlank {
+                businessProfile.value.businessName.trim().take(28).ifBlank { "Pengguna" }
+            }
+            val result = workspaceLayoutRepository.saveUserLayoutPreset(
+                slotId = slotId,
+                name = name,
+                authorLabel = safeAuthor,
+                config = config,
+                sourceGalleryId = sourceGalleryId,
+                existingCreatedAt = existing?.createdAt,
+                isOnline = isOnline.value
+            )
+            result.onSuccess { outcome ->
+                if (activate) {
+                    WorkspaceLayoutHolder.updateActive(config, slotId, appContext)
+                    val prof = businessProfile.value
+                    coordinationRepository.syncWorkspacePublicInfo(
+                        businessName = prof.businessName,
+                        businessAddress = prof.businessAddress,
+                        businessPhone = prof.businessPhone,
+                        defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                        activeReceiptTemplateId = activeReceiptTemplateId.value,
+                        activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
+                        activeLayoutPresetId = slotId,
+                        isOnline = isOnline.value
+                    )
+                }
+                _statusBanner.value = if (outcome.publishedToGallery) {
+                    "Preset \"$name\" (${outcome.changeCount} ubahan) tersimpan & otomatis tampil di Galeri Layout Komunitas!"
+                } else {
+                    "Preset \"$name\" (${outcome.changeCount} ubahan) berhasil disimpan di ${LayoutPresetSlots.displaySlotLabel(slotId)}."
+                }
+                onComplete(outcome.publishedToGallery)
+            }.onFailure { err ->
+                val msg = "Gagal menyimpan preset tata letak: ${err.localizedMessage ?: "Kesalahan jaringan"}"
+                _statusBanner.value = msg
+                onError(msg)
+            }
+        }
+    }
+
+    fun activateLayoutSlot(
+        slotId: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val targetSlot = if (LayoutPresetSlots.isCustomSlot(slotId)) slotId else LayoutPresetSlots.DEFAULT_ID
+            val targetConfig = if (LayoutPresetSlots.isCustomSlot(targetSlot)) {
+                userLayoutPresets.value.firstOrNull { it.slotId == targetSlot }?.parsedConfig()
+                    ?: WorkspaceLayoutConfig.defaultConfig()
+            } else {
+                WorkspaceLayoutConfig.defaultConfig()
+            }
+            WorkspaceLayoutHolder.updateActive(targetConfig, targetSlot, appContext)
+            val prof = businessProfile.value
+            val result = coordinationRepository.syncWorkspacePublicInfo(
+                businessName = prof.businessName,
+                businessAddress = prof.businessAddress,
+                businessPhone = prof.businessPhone,
+                defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                activeReceiptTemplateId = activeReceiptTemplateId.value,
+                activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
+                activeLayoutPresetId = targetSlot,
+                isOnline = isOnline.value
+            )
+            val label = userLayoutPresets.value.firstOrNull { it.slotId == targetSlot }?.name
+                ?: LayoutPresetSlots.displaySlotLabel(targetSlot)
+            result.onSuccess {
+                _statusBanner.value = "Tata letak aktif: $label (sinkron semua perangkat)."
+                onComplete()
+            }.onFailure {
+                _statusBanner.value = "Tata letak aktif: $label di perangkat ini."
+                onComplete()
+            }
+        }
+    }
+
+    fun deleteLayoutPreset(
+        slotId: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = workspaceLayoutRepository.deleteUserLayoutPreset(
+                slotId = slotId,
+                isOnline = isOnline.value
+            )
+            result.onSuccess {
+                if (activeLayoutPresetId.value == slotId) {
+                    WorkspaceLayoutHolder.updateActive(
+                        WorkspaceLayoutConfig.defaultConfig(),
+                        LayoutPresetSlots.DEFAULT_ID,
+                        appContext
+                    )
+                    val prof = businessProfile.value
+                    coordinationRepository.syncWorkspacePublicInfo(
+                        businessName = prof.businessName,
+                        businessAddress = prof.businessAddress,
+                        businessPhone = prof.businessPhone,
+                        defaultStaffAllowEceran = prof.defaultStaffAllowEceran,
+                        activeReceiptTemplateId = activeReceiptTemplateId.value,
+                        activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
+                        activeLayoutPresetId = LayoutPresetSlots.DEFAULT_ID,
+                        isOnline = isOnline.value
+                    )
+                }
+                _statusBanner.value = "${LayoutPresetSlots.displaySlotLabel(slotId)} berhasil dihapus."
+                onComplete()
+            }.onFailure { err ->
+                _statusBanner.value = "Gagal menghapus preset tata letak: ${err.localizedMessage ?: "Kesalahan"}"
+            }
+        }
+    }
+
+    fun installCommunityLayoutPreset(
+        publicPreset: PublicLayoutPreset,
+        targetSlotId: String,
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val parsed = publicPreset.parsedConfig()
+        saveLayoutPreset(
+            slotId = targetSlotId,
+            name = publicPreset.name.ifBlank { "Preset Komunitas" },
+            authorLabel = businessProfile.value.businessName.trim().take(28).ifBlank { "Pengguna" },
+            config = parsed,
+            sourceGalleryId = publicPreset.id,
+            activate = true,
+            onComplete = {
+                viewModelScope.launch {
+                    workspaceLayoutRepository.incrementCommunityInstallCount(
+                        publicId = publicPreset.id,
+                        authorUid = publicPreset.authorUid,
+                        isOnline = isOnline.value
+                    )
+                }
+                _statusBanner.value = "Preset \"${publicPreset.name}\" terpasang & aktif di ${LayoutPresetSlots.displaySlotLabel(targetSlotId)}!"
+                onComplete()
+            },
+            onError = onError
+        )
+    }
+
+    fun dismissNewWidgetNotification(widgetId: String) {
+        layoutPrefsStore.markAddOnWidgetSeen(widgetId)
+        _seenAddOnWidgetIds.value = layoutPrefsStore.getSeenAddOnWidgetIds()
+    }
+
+    fun placeAddOnWidget(
+        widgetId: String,
+        targetHost: WidgetHostTarget,
+        onComplete: () -> Unit = {}
+    ) {
+        layoutPrefsStore.markAddOnWidgetSeen(widgetId)
+        _seenAddOnWidgetIds.value = layoutPrefsStore.getSeenAddOnWidgetIds()
+        val updatedConfig = activeLayoutConfig.value.placeAddOnWidget(widgetId, targetHost)
+        val currentSlot = activeLayoutPresetId.value
+        val targetSlot = if (LayoutPresetSlots.isCustomSlot(currentSlot)) {
+            currentSlot
+        } else {
+            LayoutPresetSlots.SLOT_1
+        }
+        val existing = userLayoutPresets.value.firstOrNull { it.slotId == targetSlot }
+        val presetName = existing?.name?.ifBlank { "Tata Letak Kustom 1" } ?: "Tata Letak Kustom 1"
+        val widgetTitle = AppWidgetRegistry.find(widgetId)?.title ?: "Widget Baru"
+        saveLayoutPreset(
+            slotId = targetSlot,
+            name = presetName,
+            authorLabel = existing?.authorLabel.orEmpty(),
+            config = updatedConfig,
+            sourceGalleryId = existing?.sourceGalleryId.orEmpty(),
+            activate = true,
+            onComplete = {
+                _statusBanner.value = if (targetHost == WidgetHostTarget.UNPLACED) {
+                    "\"$widgetTitle\" disimpan di daftar Widget Baru."
+                } else {
+                    "\"$widgetTitle\" berhasil dipasang di ${targetHost.label}!"
+                }
+                onComplete()
+            }
+        )
     }
 
     fun toggleWeighingOnlyMode(enabled: Boolean) {
@@ -2019,6 +2307,7 @@ class AppViewModel(
                     defaultStaffAllowEceran = profile.defaultStaffAllowEceran,
                     activeReceiptTemplateId = activeReceiptTemplateId.value,
                     activeStoreReceiptTemplateId = activeStoreReceiptTemplateId.value,
+                    activeLayoutPresetId = activeLayoutPresetId.value,
                     isOnline = isOnline.value
                 )
                 deviceIdentityStore.setCachedPinEnabled(currentUserId, true)

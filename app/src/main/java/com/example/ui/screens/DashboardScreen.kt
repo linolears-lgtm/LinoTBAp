@@ -85,19 +85,25 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.heightIn
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AppWidgetRegistry
 import com.example.data.model.CashJournalType
 import com.example.data.model.PaymentMethod
+import com.example.data.model.SubscriptionUiState
 import com.example.data.model.UiState
+import com.example.data.model.WidgetHostTarget
+import com.example.data.model.WorkspaceLayoutConfig
 import com.example.domain.Formatters
+import com.example.ui.components.AddOnWidgetCardContent
 import com.example.ui.components.AdminPinSetupReminderDialog
+import com.example.ui.components.LocalWorkspaceLayout
+import com.example.ui.components.NewWidgetDiscoveryBanner
+import com.example.ui.components.ReadOnlySubscriptionBanner
+import com.example.ui.components.ScaledWidgetSlot
 import com.example.ui.components.SetAdminPinDialog
 import com.example.ui.screens.ledger.CashJournalEntryDialog
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.AppViewModel
-
-import com.example.data.model.SubscriptionUiState
-import com.example.ui.components.ReadOnlySubscriptionBanner
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Storefront
@@ -155,6 +161,9 @@ fun DashboardScreen(
     val totalTransactionCount by appViewModel.totalTransactionCount.collectAsStateWithLifecycle()
     val shouldShowSheetsSyncReminder by appViewModel.shouldShowSheetsSyncReminder.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
+    val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
+    val unseenAddOnWidgets by appViewModel.unseenAddOnWidgets.collectAsStateWithLifecycle()
+    val workspaceLayout = LocalWorkspaceLayout.current
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showSignOutDialog by remember { mutableStateOf(false) }
@@ -184,6 +193,24 @@ fun DashboardScreen(
     val weighingRecordCount = (weighingRecordsState as? UiState.Success)?.data?.size ?: 0
     val activeStaffEmailCount = remember(staffMembers) { staffMembers.count { it.activeMember } }
     val adaptive = LocalAdaptiveLayout.current
+
+    val hbDashboardRows = remember(workspaceLayout, weighingOnlyMode) {
+        val hiddenInWeighingOnly = setOf(
+            AppWidgetRegistry.HB_CASH_BANK,
+            AppWidgetRegistry.HB_CATAT_PENGELUARAN,
+            AppWidgetRegistry.HB_CATAT_PEMASUKAN,
+            AppWidgetRegistry.HB_PIUTANG_UTANG,
+            AppWidgetRegistry.HB_NOTA_ECERAN,
+            AppWidgetRegistry.HB_LAPOR_JUALAN,
+            AppWidgetRegistry.HB_BUKU_BESAR,
+            AppWidgetRegistry.HB_CUSTOMER,
+            AppWidgetRegistry.HB_REKAP_HISTORIS
+        )
+        val filtered = workspaceLayout
+            .visibleWidgetsForHost(WidgetHostTarget.DASHBOARD_HASIL_BUMI)
+            .filter { spec -> !weighingOnlyMode || spec.widgetId !in hiddenInWeighingOnly }
+        WorkspaceLayoutConfig.chunkIntoGridRows(filtered)
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -289,65 +316,21 @@ fun DashboardScreen(
                     }
                 }
 
-                // Network & Cloud Sync Status Strip
-                item {
-                    StatusConnectivityCard(
-                        isOnline = isOnline,
-                        pendingSyncCount = pendingSyncCount
-                    )
-                }
-
-                // Mode Timbang Saja Toggle Card
-                item(key = "dashboard_weighing_only_toggle") {
-                    val accent = if (weighingOnlyMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = if (weighingOnlyMode) {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.13f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, accent.copy(alpha = if (weighingOnlyMode) 0.55f else 0.7f), MaterialTheme.shapes.large)
-                            .testTag("dashboard_weighing_only_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Scale,
-                                contentDescription = "Mode Timbang Saja",
-                                tint = if (weighingOnlyMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Mode Timbang Saja",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (weighingOnlyMode) {
-                                        "Aktif • Eceran, Buku Besar, Keuangan & Penjualan disembunyikan."
-                                    } else {
-                                        "Sembunyikan Eceran, Buku Besar & Keuangan bila hanya ingin menimbang."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                // New Developer Widget Discovery Notification Banner
+                if (unseenAddOnWidgets.isNotEmpty()) {
+                    item(key = "dashboard_new_widget_banner") {
+                        NewWidgetDiscoveryBanner(
+                            unseenWidgets = unseenAddOnWidgets,
+                            onPlaceWidget = { widgetId, host ->
+                                appViewModel.placeAddOnWidget(widgetId, host)
+                            },
+                            onDismissWidget = { widgetId ->
+                                appViewModel.dismissNewWidgetNotification(widgetId)
+                            },
+                            onOpenLayoutStudio = {
+                                onNavigateToSettings(SettingsTab.LAYOUT_STUDIO.index)
                             }
-                            Switch(
-                                checked = weighingOnlyMode,
-                                onCheckedChange = { appViewModel.toggleWeighingOnlyMode(it) },
-                                modifier = Modifier.testTag("dashboard_weighing_only_switch")
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -364,603 +347,606 @@ fun DashboardScreen(
                     }
                 }
 
-                // Live Financial KPI Strip: hidden in Mode Timbang Saja
-                if (!weighingOnlyMode) {
-                    // Kas Tunai & Kas Bank (gabungan, ketuk untuk rincian per akun & pindah saldo)
-                    item(key = "dashboard_cash_bank_row") {
-                        val cashSub = "${financialSummary.cashAccountCount} akun • Ketuk rincian"
-                        val bankSub = "${financialSummary.bankAccountCount} bank • Ketuk rincian"
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (adaptive.isMediumOrLarger) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                // Dynamic User-Customizable Dashboard Grid (order, width span, scale, visibility + Add-On widgets)
+                hbDashboardRows.forEachIndexed { rowIdx, rowWidgets ->
+                    val rowKey = "hb_row_${rowIdx}_" + rowWidgets.joinToString("_") { it.widgetId }
+                    item(key = rowKey) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            rowWidgets.forEach { spec ->
+                                ScaledWidgetSlot(
+                                    sizeScale = spec.sizeScale,
+                                    modifier = Modifier.weight(spec.span.units.toFloat())
                                 ) {
-                                    DebtDashboardTile(
-                                        title = "KAS TUNAI",
-                                        subtitle = cashSub,
-                                        amount = financialSummary.currentCashBalance,
-                                        icon = Icons.Filled.Payments,
-                                        accent = if (financialSummary.currentCashBalance < 0.0) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        },
-                                        tag = "dashboard_cash_strip",
-                                        onClick = { onNavigateToCashMutation(PaymentMethod.CASH) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    DebtDashboardTile(
-                                        title = "KAS BANK",
-                                        subtitle = bankSub,
-                                        amount = financialSummary.currentBankBalance,
-                                        icon = Icons.Filled.AccountBalance,
-                                        accent = if (financialSummary.currentBankBalance < 0.0) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.tertiary
-                                        },
-                                        tag = "dashboard_bank_strip",
-                                        onClick = { onNavigateToCashMutation(PaymentMethod.BANK) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            } else {
-                                Surface(
-                                    shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.large)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { onNavigateToCashMutation(PaymentMethod.CASH) }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                                .testTag("dashboard_cash_strip")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Payments,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "KAS TUNAI",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = Formatters.formatRupiah(financialSummary.currentCashBalance),
-                                                style = TabularNumericStyle.copy(fontSize = 15.sp),
-                                                color = if (financialSummary.currentCashBalance < 0.0) {
-                                                    MaterialTheme.colorScheme.error
-                                                } else {
-                                                    MaterialTheme.colorScheme.primary
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = cashSub,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    when (spec.widgetId) {
+                                        AppWidgetRegistry.HB_SYNC_STATUS -> {
+                                            StatusConnectivityCard(
+                                                isOnline = isOnline,
+                                                pendingSyncCount = pendingSyncCount
                                             )
                                         }
 
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { onNavigateToCashMutation(PaymentMethod.BANK) }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                                .testTag("dashboard_bank_strip")
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.AccountBalance,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.tertiary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "KAS BANK",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = Formatters.formatRupiah(financialSummary.currentBankBalance),
-                                                style = TabularNumericStyle.copy(fontSize = 15.sp),
-                                                color = if (financialSummary.currentBankBalance < 0.0) {
-                                                    MaterialTheme.colorScheme.error
+                                        AppWidgetRegistry.HB_WEIGHING_ONLY -> {
+                                            val accent = if (weighingOnlyMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                                            Surface(
+                                                shape = MaterialTheme.shapes.large,
+                                                color = if (weighingOnlyMode) {
+                                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.13f)
                                                 } else {
-                                                    MaterialTheme.colorScheme.tertiary
+                                                    MaterialTheme.colorScheme.surfaceContainer
                                                 },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = bankSub,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(1.dp, accent.copy(alpha = if (weighingOnlyMode) 0.55f else 0.7f), MaterialTheme.shapes.large)
+                                                    .testTag("dashboard_weighing_only_card")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Scale,
+                                                        contentDescription = "Mode Timbang Saja",
+                                                        tint = if (weighingOnlyMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Mode Timbang Saja",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = if (weighingOnlyMode) {
+                                                                "Aktif • Eceran, Buku Besar, Keuangan & Penjualan disembunyikan."
+                                                            } else {
+                                                                "Sembunyikan Eceran, Buku Besar & Keuangan bila hanya ingin menimbang."
+                                                            },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Switch(
+                                                        checked = weighingOnlyMode,
+                                                        onCheckedChange = { appViewModel.toggleWeighingOnlyMode(it) },
+                                                        modifier = Modifier.testTag("dashboard_weighing_only_switch")
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.HB_CASH_BANK -> {
+                                            val cashSub = "${financialSummary.cashAccountCount} akun • Ketuk rincian"
+                                            val bankSub = "${financialSummary.bankAccountCount} bank • Ketuk rincian"
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (adaptive.isMediumOrLarger) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        DebtDashboardTile(
+                                                            title = "KAS TUNAI",
+                                                            subtitle = cashSub,
+                                                            amount = financialSummary.currentCashBalance,
+                                                            icon = Icons.Filled.Payments,
+                                                            accent = if (financialSummary.currentCashBalance < 0.0) {
+                                                                MaterialTheme.colorScheme.error
+                                                            } else {
+                                                                MaterialTheme.colorScheme.primary
+                                                            },
+                                                            tag = "dashboard_cash_strip",
+                                                            onClick = { onNavigateToCashMutation(PaymentMethod.CASH) },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        DebtDashboardTile(
+                                                            title = "KAS BANK",
+                                                            subtitle = bankSub,
+                                                            amount = financialSummary.currentBankBalance,
+                                                            icon = Icons.Filled.AccountBalance,
+                                                            accent = if (financialSummary.currentBankBalance < 0.0) {
+                                                                MaterialTheme.colorScheme.error
+                                                            } else {
+                                                                MaterialTheme.colorScheme.tertiary
+                                                            },
+                                                            tag = "dashboard_bank_strip",
+                                                            onClick = { onNavigateToCashMutation(PaymentMethod.BANK) },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                } else {
+                                                    Surface(
+                                                        shape = MaterialTheme.shapes.large,
+                                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(MaterialTheme.shapes.large)
+                                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .clickable { onNavigateToCashMutation(PaymentMethod.CASH) }
+                                                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                                    .testTag("dashboard_cash_strip")
+                                                            ) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Filled.Payments,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.primary,
+                                                                        modifier = Modifier.size(15.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "KAS TUNAI",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                                Spacer(modifier = Modifier.height(3.dp))
+                                                                Text(
+                                                                    text = Formatters.formatRupiah(financialSummary.currentCashBalance),
+                                                                    style = TabularNumericStyle.copy(fontSize = 15.sp),
+                                                                    color = if (financialSummary.currentCashBalance < 0.0) {
+                                                                        MaterialTheme.colorScheme.error
+                                                                    } else {
+                                                                        MaterialTheme.colorScheme.primary
+                                                                    },
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = cashSub,
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .weight(1f)
+                                                                    .clickable { onNavigateToCashMutation(PaymentMethod.BANK) }
+                                                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                                    .testTag("dashboard_bank_strip")
+                                                            ) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Filled.AccountBalance,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.tertiary,
+                                                                        modifier = Modifier.size(15.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "KAS BANK",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                                Spacer(modifier = Modifier.height(3.dp))
+                                                                Text(
+                                                                    text = Formatters.formatRupiah(financialSummary.currentBankBalance),
+                                                                    style = TabularNumericStyle.copy(fontSize = 15.sp),
+                                                                    color = if (financialSummary.currentBankBalance < 0.0) {
+                                                                        MaterialTheme.colorScheme.error
+                                                                    } else {
+                                                                        MaterialTheme.colorScheme.tertiary
+                                                                    },
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = bankSub,
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (financialSummary.staffEceranCount > 0) {
+                                                    Surface(
+                                                        shape = MaterialTheme.shapes.medium,
+                                                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(MaterialTheme.shapes.medium)
+                                                            .border(
+                                                                1.dp,
+                                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                                                                MaterialTheme.shapes.medium
+                                                            )
+                                                            .clickable { onNavigateToCashMutation(PaymentMethod.CASH) }
+                                                            .testTag("dashboard_staff_eceran_strip")
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = "Kas Eceran Karyawan (${financialSummary.staffEceranCount} staf)",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.secondary
+                                                            )
+                                                            Text(
+                                                                text = Formatters.formatRupiah(financialSummary.staffEceranBalance),
+                                                                style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                                                color = if (financialSummary.staffEceranBalance < 0.0) {
+                                                                    MaterialTheme.colorScheme.error
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.secondary
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.HB_CATAT_PENGELUARAN -> {
+                                            SlimRedActionStrip(
+                                                title = "Catat Pengeluaran",
+                                                subtitle = "Catat gaji, bensin & biaya operasional harian",
+                                                badgeText = "$expenseCount beban",
+                                                icon = Icons.Filled.ReceiptLong,
+                                                tag = "menu_expenses_card",
+                                                onClick = onNavigateToExpenses
                                             )
                                         }
-                                    }
-                                }
-                            }
 
-                            if (financialSummary.staffEceranCount > 0) {
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(MaterialTheme.shapes.medium)
-                                        .border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
-                                            MaterialTheme.shapes.medium
-                                        )
-                                        .clickable { onNavigateToCashMutation(PaymentMethod.CASH) }
-                                        .testTag("dashboard_staff_eceran_strip")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Kas Eceran Karyawan (${financialSummary.staffEceranCount} staf)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
-                                        Text(
-                                            text = Formatters.formatRupiah(financialSummary.staffEceranBalance),
-                                            style = TabularNumericStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                                            color = if (financialSummary.staffEceranBalance < 0.0) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
+                                        AppWidgetRegistry.HB_CATAT_PEMASUKAN -> {
+                                            SlimGreenActionStrip(
+                                                title = "Catat Pemasukan",
+                                                subtitle = "Catat bunga bank, bonus, jasa giro & pemasukan kas/bank lainnya",
+                                                badgeText = if (financialSummary.totalOtherIncome > 0.5) {
+                                                    Formatters.formatRupiah(financialSummary.totalOtherIncome)
+                                                } else {
+                                                    "Bunga / Bonus"
+                                                },
+                                                icon = Icons.Filled.Savings,
+                                                tag = "dashboard_catat_pemasukan_button",
+                                                onClick = { showIncomeOtherDialog = true }
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_PIUTANG_UTANG -> {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                DebtDashboardTile(
+                                                    title = "TOTAL PIUTANG",
+                                                    subtitle = "${financialSummary.activeReceivablePartyCount} orang • Piutang kita",
+                                                    amount = financialSummary.totalReceivableFromBuyers,
+                                                    icon = Icons.Filled.ArrowDownward,
+                                                    accent = MaterialTheme.colorScheme.secondary,
+                                                    tag = "dashboard_total_piutang_card",
+                                                    onClick = onNavigateToReceivableList,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                DebtDashboardTile(
+                                                    title = "TOTAL UTANG",
+                                                    subtitle = "${financialSummary.activePayablePartyCount} orang • Utang kita",
+                                                    amount = financialSummary.totalPayableToSellers,
+                                                    icon = Icons.Filled.ArrowUpward,
+                                                    accent = MaterialTheme.colorScheme.error,
+                                                    tag = "dashboard_total_utang_card",
+                                                    onClick = onNavigateToPayableList,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.HB_NOTA_30 -> {
+                                            NotaModeCard(
+                                                title = "Nota 30",
+                                                subtitle = "30 kotak + suara non-stop",
+                                                badge = "30 KOTAK",
+                                                icon = Icons.Filled.Speed,
+                                                accentColor = MaterialTheme.colorScheme.secondary,
+                                                tag = "menu_nota_30_card",
+                                                onClick = onNavigateToNota30,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_NOTA_ECERAN -> {
+                                            NotaModeCard(
+                                                title = "Eceran",
+                                                subtitle = "1 timbang + kemasan",
+                                                badge = "TUNGGAL",
+                                                icon = Icons.Filled.ShoppingBag,
+                                                accentColor = MaterialTheme.colorScheme.tertiary,
+                                                tag = "menu_nota_eceran_card",
+                                                onClick = onNavigateToNotaEceran,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_NOTA_300 -> {
+                                            NotaModeCard(
+                                                title = "Nota 300",
+                                                subtitle = if (weighingOnlyMode) "300 kotak + suara non-stop" else "300 kotak beli & jual",
+                                                badge = "LENGKAP",
+                                                icon = Icons.Filled.Scale,
+                                                accentColor = MaterialTheme.colorScheme.primary,
+                                                tag = "menu_nota_300_card",
+                                                onClick = onNavigateToNota300,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_REVIEW_KARYAWAN -> {
+                                            val hasPending = pendingDraftCount > 0
+                                            val accent = if (hasPending) {
                                                 MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
                                             }
-                                        )
+                                            Surface(
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = if (hasPending) {
+                                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(MaterialTheme.shapes.medium)
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = if (hasPending) {
+                                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                                        },
+                                                        shape = MaterialTheme.shapes.medium
+                                                    )
+                                                    .clickable(onClick = onNavigateToDraftQueue)
+                                                    .testTag("menu_draft_queue_card")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Inbox,
+                                                        contentDescription = "Review Karyawan",
+                                                        tint = accent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Review Karyawan",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = if (hasPending) FontWeight.SemiBold else FontWeight.Medium,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "Review 1-per-1 Nota Eceran, Nota 30 & Nota 300",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = if (hasPending) {
+                                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            text = if (hasPending) "$pendingDraftCount review" else "0 antrean",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            fontWeight = if (hasPending) FontWeight.Bold else FontWeight.Medium,
+                                                            color = accent,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                        contentDescription = "Buka Review Karyawan",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.HB_LAPOR_JUALAN -> {
+                                            RedPrimaryActionBox(
+                                                title = "Lapor Jualan",
+                                                subtitle = "Catat penjualan, modal stok otomatis, susut & kas masuk",
+                                                badgeText = "$saleCount jual",
+                                                icon = Icons.Filled.PointOfSale,
+                                                tag = "menu_sales_card",
+                                                onClick = onNavigateToSales
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_BUKU_BESAR -> {
+                                            MenuNavigationCard(
+                                                title = "Buku Besar & Neraca",
+                                                description = "Stok komoditas, saldo kas tunai/bank, hutang/piutang, & laporan global",
+                                                icon = Icons.Filled.AccountBalanceWallet,
+                                                accentColor = MaterialTheme.colorScheme.secondary,
+                                                trailingLabel = "Global",
+                                                tag = "menu_buku_besar_card",
+                                                onClick = onNavigateToBukuBesar
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_RIWAYAT -> {
+                                            if (weighingOnlyMode) {
+                                                MenuNavigationCard(
+                                                    title = "Riwayat Timbang",
+                                                    description = "Arsip penimbangan non-buku besar (tanpa harga/keuangan), filter tanggal & bagikan WA",
+                                                    icon = Icons.Filled.FactCheck,
+                                                    accentColor = MaterialTheme.colorScheme.primary,
+                                                    trailingLabel = "$weighingRecordCount slip",
+                                                    tag = "menu_weighing_records_card",
+                                                    onClick = onNavigateToWeighingRecords
+                                                )
+                                            } else {
+                                                MenuNavigationCard(
+                                                    title = stringResource(id = R.string.menu_riwayat),
+                                                    description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA & print",
+                                                    icon = Icons.Filled.History,
+                                                    accentColor = MaterialTheme.colorScheme.tertiary,
+                                                    trailingLabel = "${purchaseCount + saleCount} data",
+                                                    tag = "menu_riwayat_card",
+                                                    onClick = onNavigateToRiwayat
+                                                )
+                                            }
+                                        }
+
+                                        AppWidgetRegistry.HB_CUSTOMER -> {
+                                            CompactPairedMenuCard(
+                                                title = "Catatan Customer",
+                                                subtitle = "Nasabah, saldo & cicilan",
+                                                badge = "${partySummaries.size} orang",
+                                                icon = Icons.Filled.People,
+                                                accentColor = MaterialTheme.colorScheme.primary,
+                                                tag = "menu_customers_card",
+                                                onClick = onNavigateToCustomers,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_REKAP_HISTORIS -> {
+                                            CompactPairedMenuCard(
+                                                title = "Rekap Historis",
+                                                subtitle = "Filter kg, nasabah & bulan",
+                                                badge = "Filter",
+                                                icon = Icons.Filled.Analytics,
+                                                accentColor = MaterialTheme.colorScheme.secondary,
+                                                tag = "menu_historical_summary_card",
+                                                onClick = onNavigateToHistoricalSummary,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_ORDER_INTERCOM -> {
+                                            MenuNavigationCard(
+                                                title = "Order & Intercom",
+                                                description = "Teruskan gambar nota order tanpa harga (AI/OCR) & panggilan suara 2 arah ke 1 atau banyak karyawan",
+                                                icon = Icons.Filled.Campaign,
+                                                accentColor = MaterialTheme.colorScheme.secondary,
+                                                trailingLabel = "Tim Live",
+                                                tag = "menu_order_intercom_card",
+                                                onClick = onNavigateToOrderIntercom
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_SETTINGS -> {
+                                            val settingsSummary = "${commodityConfigs.size} barang • $activeStaffEmailCount email • ${registeredDevices.size} HP • ${myDownlineLinks.size} downline"
+                                            MenuNavigationCard(
+                                                title = "Pengaturan",
+                                                description = "Jenis Barang, Akses & PIN, Backup, Desain Nota, Tata Letak & Widget ($settingsSummary)",
+                                                icon = Icons.Filled.Settings,
+                                                accentColor = if (deviceAccessState.hasAdminPin) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondary
+                                                },
+                                                trailingLabel = "8 Tab",
+                                                tag = "menu_unified_settings_card",
+                                                onClick = { onNavigateToSettings(SettingsTab.COMMODITIES.index) }
+                                            )
+                                        }
+
+                                        AppWidgetRegistry.HB_JOIN_STAFF -> {
+                                            Surface(
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(MaterialTheme.shapes.medium)
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
+                                                        MaterialTheme.shapes.medium
+                                                    )
+                                                    .clickable { showStaffPairingDialog = true }
+                                                    .testTag("dashboard_pair_as_staff_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(14.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Badge,
+                                                        contentDescription = "Masuk sebagai Karyawan",
+                                                        tint = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "Masuk sebagai Karyawan (Email Admin + PIN)",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "Hubungkan akun Google pribadi HP ini ke ruang kerja gudang Admin",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                        contentDescription = "Hubungkan sebagai Karyawan",
+                                                        tint = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        else -> {
+                                            AddOnWidgetCardContent(
+                                                spec = spec,
+                                                commodityStocks = commodityStocks,
+                                                onOpenBukuBesar = onNavigateToBukuBesar
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    // Slim Red Action Button: Catat Pengeluaran (right above Catat Pemasukan & Total Piutang/Utang)
-                    item(key = "dashboard_catat_pengeluaran_strip") {
-                        SlimRedActionStrip(
-                            title = "Catat Pengeluaran",
-                            subtitle = "Catat gaji, bensin & biaya operasional harian",
-                            badgeText = "$expenseCount beban",
-                            icon = Icons.Filled.ReceiptLong,
-                            tag = "menu_expenses_card",
-                            onClick = onNavigateToExpenses
-                        )
-                    }
-
-                    // Slim Emerald Action Button: Catat Pemasukan (bonus bank, bunga, jasa giro, dll)
-                    item(key = "dashboard_catat_pemasukan_strip") {
-                        SlimGreenActionStrip(
-                            title = "Catat Pemasukan",
-                            subtitle = "Catat bunga bank, bonus, jasa giro & pemasukan kas/bank lainnya",
-                            badgeText = if (financialSummary.totalOtherIncome > 0.5) {
-                                Formatters.formatRupiah(financialSummary.totalOtherIncome)
-                            } else {
-                                "Bunga / Bonus"
-                            },
-                            icon = Icons.Filled.Savings,
-                            tag = "dashboard_catat_pemasukan_button",
-                            onClick = { showIncomeOtherDialog = true }
-                        )
-                    }
-
-                    // Live Total Piutang & Total Utang Clickable Strip
-                    item(key = "dashboard_piutang_utang_row") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            DebtDashboardTile(
-                                title = "TOTAL PIUTANG",
-                                subtitle = "${financialSummary.activeReceivablePartyCount} orang • Piutang kita",
-                                amount = financialSummary.totalReceivableFromBuyers,
-                                icon = Icons.Filled.ArrowDownward,
-                                accent = MaterialTheme.colorScheme.secondary,
-                                tag = "dashboard_total_piutang_card",
-                                onClick = onNavigateToReceivableList,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DebtDashboardTile(
-                                title = "TOTAL UTANG",
-                                subtitle = "${financialSummary.activePayablePartyCount} orang • Utang kita",
-                                amount = financialSummary.totalPayableToSellers,
-                                icon = Icons.Filled.ArrowUpward,
-                                accent = MaterialTheme.colorScheme.error,
-                                tag = "dashboard_total_utang_card",
-                                onClick = onNavigateToPayableList,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Section: Nota Timbang (3 cards in Full Mode, 2 cards in Mode Timbang Saja)
-                item {
-                    Text(
-                        text = if (weighingOnlyMode) "NOTA TIMBANG GUDANG (TANPA HARGA)" else "NOTA TIMBANG (BELI & JUAL)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        NotaModeCard(
-                            title = "Nota 30",
-                            subtitle = "30 kotak + suara non-stop",
-                            badge = "30 KOTAK",
-                            icon = Icons.Filled.Speed,
-                            accentColor = MaterialTheme.colorScheme.secondary,
-                            tag = "menu_nota_30_card",
-                            onClick = onNavigateToNota30,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (!weighingOnlyMode) {
-                            NotaModeCard(
-                                title = "Eceran",
-                                subtitle = "1 timbang + kemasan",
-                                badge = "TUNGGAL",
-                                icon = Icons.Filled.ShoppingBag,
-                                accentColor = MaterialTheme.colorScheme.tertiary,
-                                tag = "menu_nota_eceran_card",
-                                onClick = onNavigateToNotaEceran,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        NotaModeCard(
-                            title = "Nota 300",
-                            subtitle = if (weighingOnlyMode) "300 kotak + suara non-stop" else "300 kotak beli & jual",
-                            badge = "LENGKAP",
-                            icon = Icons.Filled.Scale,
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            tag = "menu_nota_300_card",
-                            onClick = onNavigateToNota300,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                // Antrean Draf Timbang 300 Karyawan (ringkas agar tidak mengganggu area utama)
-                item {
-                    val hasPending = pendingDraftCount > 0
-                    val accent = if (hasPending) {
-                        MaterialTheme.colorScheme.secondary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (hasPending) {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .border(
-                                width = 1.dp,
-                                color = if (hasPending) {
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                                },
-                                shape = MaterialTheme.shapes.medium
-                            )
-                            .clickable(onClick = onNavigateToDraftQueue)
-                            .testTag("menu_draft_queue_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Inbox,
-                                contentDescription = "Review Karyawan",
-                                tint = accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Review Karyawan",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (hasPending) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Review 1-per-1 Nota Eceran, Nota 30 & Nota 300",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (hasPending) {
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                }
-                            ) {
-                                Text(
-                                    text = if (hasPending) "$pendingDraftCount review" else "0 antrean",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    fontWeight = if (hasPending) FontWeight.Bold else FontWeight.Medium,
-                                    color = accent,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Buka Review Karyawan",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Red Action Box: Lapor Jualan (directly below Review Karyawan, hidden in Mode Timbang Saja)
-                if (!weighingOnlyMode) {
-                    item(key = "dashboard_lapor_jualan_button") {
-                        RedPrimaryActionBox(
-                            title = "Lapor Jualan",
-                            subtitle = "Catat penjualan, modal stok otomatis, susut & kas masuk",
-                            badgeText = "$saleCount jual",
-                            icon = Icons.Filled.PointOfSale,
-                            tag = "menu_sales_card",
-                            onClick = onNavigateToSales
-                        )
-                    }
-                }
-
-                // Section: Menu Utama (Mode-aware)
-                item(key = "dashboard_main_section_label") {
-                    Text(
-                        text = if (weighingOnlyMode) {
-                            "RIWAYAT TIMBANG (TANPA HARGA)"
-                        } else {
-                            "BUKU BESAR, RIWAYAT & NASABAH"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-
-                if (weighingOnlyMode) {
-                    // Riwayat Timbang (tanpa harga) ONLY visible in Mode Timbang Saja
-                    item(key = "dashboard_weighing_records_only") {
-                        MenuNavigationCard(
-                            title = "Riwayat Timbang",
-                            description = "Arsip penimbangan non-buku besar (tanpa harga/keuangan), filter tanggal & bagikan WA",
-                            icon = Icons.Filled.FactCheck,
-                            accentColor = MaterialTheme.colorScheme.primary,
-                            trailingLabel = "$weighingRecordCount slip",
-                            tag = "menu_weighing_records_card",
-                            onClick = onNavigateToWeighingRecords
-                        )
-                    }
-                } else {
-                    // Buku Besar & Riwayat Transaksi (side-by-side on tablet, stacked on compact phone)
-                    if (adaptive.useTwoColumnCards) {
-                        item(key = "dashboard_ledger_history_tablet_row") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    MenuNavigationCard(
-                                        title = "Buku Besar & Neraca",
-                                        description = "Stok komoditas, saldo kas tunai/bank, hutang/piutang, & laporan global",
-                                        icon = Icons.Filled.AccountBalanceWallet,
-                                        accentColor = MaterialTheme.colorScheme.secondary,
-                                        trailingLabel = "Global",
-                                        tag = "menu_buku_besar_card",
-                                        onClick = onNavigateToBukuBesar
-                                    )
-                                }
-                                Box(modifier = Modifier.weight(1f)) {
-                                    MenuNavigationCard(
-                                        title = stringResource(id = R.string.menu_riwayat),
-                                        description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA & print",
-                                        icon = Icons.Filled.History,
-                                        accentColor = MaterialTheme.colorScheme.tertiary,
-                                        trailingLabel = "${purchaseCount + saleCount} data",
-                                        tag = "menu_riwayat_card",
-                                        onClick = onNavigateToRiwayat
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        item(key = "dashboard_buku_besar_card") {
-                            MenuNavigationCard(
-                                title = "Buku Besar & Neraca",
-                                description = "Stok komoditas, saldo kas tunai/bank, hutang/piutang, & laporan global",
-                                icon = Icons.Filled.AccountBalanceWallet,
-                                accentColor = MaterialTheme.colorScheme.secondary,
-                                trailingLabel = "Global",
-                                tag = "menu_buku_besar_card",
-                                onClick = onNavigateToBukuBesar
-                            )
-                        }
-                        item(key = "dashboard_riwayat_card") {
-                            MenuNavigationCard(
-                                title = stringResource(id = R.string.menu_riwayat),
-                                description = "Daftar nota pembelian & penjualan, ekspor ulang struk WA & print",
-                                icon = Icons.Filled.History,
-                                accentColor = MaterialTheme.colorScheme.tertiary,
-                                trailingLabel = "${purchaseCount + saleCount} data",
-                                tag = "menu_riwayat_card",
-                                onClick = onNavigateToRiwayat
-                            )
-                        }
-                    }
-
-                    // Catatan Customer side-by-side with Rekap Historis (both Phone & Tablet)
-                    item(key = "dashboard_customer_rekap_pair") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CompactPairedMenuCard(
-                                title = "Catatan Customer",
-                                subtitle = "Nasabah, saldo & cicilan",
-                                badge = "${partySummaries.size} orang",
-                                icon = Icons.Filled.People,
-                                accentColor = MaterialTheme.colorScheme.primary,
-                                tag = "menu_customers_card",
-                                onClick = onNavigateToCustomers,
-                                modifier = Modifier.weight(1f)
-                            )
-                            CompactPairedMenuCard(
-                                title = "Rekap Historis",
-                                subtitle = "Filter kg, nasabah & bulan",
-                                badge = "Filter",
-                                icon = Icons.Filled.Analytics,
-                                accentColor = MaterialTheme.colorScheme.secondary,
-                                tag = "menu_historical_summary_card",
-                                onClick = onNavigateToHistoricalSummary,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Bottom Section: Order & Intercom directly above Pengaturan
-                item(key = "dashboard_bottom_section_label") {
-                    Text(
-                        text = "KOORDINASI & PENGATURAN",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-
-                item(key = "dashboard_order_intercom_card") {
-                    MenuNavigationCard(
-                        title = "Order & Intercom",
-                        description = "Teruskan gambar nota order tanpa harga (AI/OCR) & panggilan suara 2 arah ke 1 atau banyak karyawan",
-                        icon = Icons.Filled.Campaign,
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        trailingLabel = "Tim Live",
-                        tag = "menu_order_intercom_card",
-                        onClick = onNavigateToOrderIntercom
-                    )
-                }
-
-                item(key = "dashboard_unified_settings_card") {
-                    val settingsSummary = "${commodityConfigs.size} barang • $activeStaffEmailCount email • ${registeredDevices.size} HP • ${myDownlineLinks.size} downline"
-                    MenuNavigationCard(
-                        title = "Pengaturan",
-                        description = "Jenis Barang, Akses & PIN, Backup & Data, Upline & Downline, Asisten AI & Suara ($settingsSummary)",
-                        icon = Icons.Filled.Settings,
-                        accentColor = if (deviceAccessState.hasAdminPin) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.secondary
-                        },
-                        trailingLabel = "5 Tab",
-                        tag = "menu_unified_settings_card",
-                        onClick = { onNavigateToSettings(SettingsTab.COMMODITIES.index) }
-                    )
-                }
-
-                item(key = "dashboard_join_as_staff_card") {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
-                                MaterialTheme.shapes.medium
-                            )
-                            .clickable { showStaffPairingDialog = true }
-                            .testTag("dashboard_pair_as_staff_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Badge,
-                                contentDescription = "Masuk sebagai Karyawan",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Masuk sebagai Karyawan (Email Admin + PIN)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Hubungkan akun Google pribadi HP ini ke ruang kerja gudang Admin",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Hubungkan sebagai Karyawan",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

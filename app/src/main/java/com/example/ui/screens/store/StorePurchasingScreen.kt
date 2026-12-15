@@ -85,8 +85,10 @@ import com.example.domain.PaymentAllocationDraft
 import com.example.domain.PaymentAllocationHelper
 import com.example.domain.StoreProductLedgerSummary
 import com.example.domain.TransferDetailFormatter
+import com.example.data.model.MenuLayoutScope
 import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.MultiAccountPaymentSection
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.ui.theme.TabularNumericStyle
 import kotlinx.coroutines.delay
@@ -310,25 +312,29 @@ fun StorePurchasingScreen(
         else contacts.filter { it.name.contains(supplierName, ignoreCase = true) }.take(25)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding()
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter
+    ProvideMenuLayoutScale(MenuLayoutScope.STORE_PURCHASING) { menuSpec ->
+        val spacingDp = (10f * menuSpec.paddingFactor).dp
+        val submitBtnHeight = (50f * menuSpec.safeButtonScale).coerceAtLeast(48f).dp
+
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .imePadding()
         ) {
-            LazyColumn(
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = adaptive.maxContentWidth),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
             ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptive.maxContentWidth),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(spacingDp)
+                ) {
                 // Header Row
                 item(key = "purchase_header") {
                     Row(
@@ -751,7 +757,7 @@ fun StorePurchasingScreen(
                         contentColor = MaterialTheme.colorScheme.onSecondary
                     ),
                     modifier = Modifier
-                        .height(50.dp)
+                        .height(submitBtnHeight)
                         .testTag("store_purchase_submit_btn")
                 ) {
                     Icon(Icons.Default.LocalMall, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -759,6 +765,7 @@ fun StorePurchasingScreen(
                     Text("Simpan Beli", fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
+        }
         }
     }
 

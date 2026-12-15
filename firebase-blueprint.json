@@ -60,6 +60,7 @@
         "defaultStaffAllowEceran": { "type": "boolean" },
         "activeReceiptTemplateId": { "type": "string" },
         "activeStoreReceiptTemplateId": { "type": "string" },
+        "activeLayoutPresetId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -628,6 +629,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "name", "configJson", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "UserLayoutPreset": {
+      "title": "UserLayoutPreset",
+      "description": "Per-user custom Dashboard & Menu grid/column layout preset (strictly max 2 slots: slot_1 and slot_2, excluding built-in default). Color palette is locked to app themes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "slotId": { "type": "string", "enum": ["slot_1", "slot_2"] },
+        "name": { "type": "string" },
+        "authorLabel": { "type": "string" },
+        "layoutJson": { "type": "string" },
+        "changeCount": { "type": "integer" },
+        "publishedToGallery": { "type": "boolean" },
+        "sourceGalleryId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "slotId", "name", "layoutJson", "changeCount", "publishedToGallery", "createdAt", "updatedAt"]
+    },
+    "PublicLayoutPreset": {
+      "title": "PublicLayoutPreset",
+      "description": "Sanitized community layout preset auto-published when a user saves >50 layout adjustments. Zero business/financial PII; pure widget & column layout metadata browsable by signed-in users.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "slotId": { "type": "string", "enum": ["slot_1", "slot_2"] },
+        "name": { "type": "string" },
+        "authorLabel": { "type": "string" },
+        "summary": { "type": "string" },
+        "layoutJson": { "type": "string" },
+        "changeCount": { "type": "integer" },
+        "widgetCount": { "type": "integer" },
+        "menuCount": { "type": "integer" },
+        "installCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "slotId", "name", "authorLabel", "layoutJson", "changeCount", "installCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -662,6 +701,8 @@
     "/users/{userId}/storeSales/{saleId}": { "schema": { "$ref": "#/entities/StoreSale" } },
     "/users/{userId}/deliveryNotes/{deliveryId}": { "schema": { "$ref": "#/entities/DeliveryNote" } },
     "/users/{userId}/storeStockAdjustments/{adjustmentId}": { "schema": { "$ref": "#/entities/StoreStockAdjustment" } },
-    "/users/{userId}/receiptTemplates/{templateId}": { "schema": { "$ref": "#/entities/ReceiptDesignTemplate" } }
+    "/users/{userId}/receiptTemplates/{templateId}": { "schema": { "$ref": "#/entities/ReceiptDesignTemplate" } },
+    "/users/{userId}/layoutPresets/{slotId}": { "schema": { "$ref": "#/entities/UserLayoutPreset" } },
+    "/publicLayoutPresets/{publicId}": { "schema": { "$ref": "#/entities/PublicLayoutPreset" } }
   }
 }

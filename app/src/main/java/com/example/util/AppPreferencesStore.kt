@@ -141,6 +141,45 @@ class AppPreferencesStore(context: Context) {
             .apply()
     }
 
+    fun getCachedWorkspaceLayoutConfig(): com.example.data.model.WorkspaceLayoutConfig {
+        val raw = prefs.getString(KEY_ACTIVE_WORKSPACE_LAYOUT_JSON, null)
+        return com.example.data.model.WorkspaceLayoutConfig.fromJsonString(raw)
+    }
+
+    fun saveCachedWorkspaceLayoutConfig(config: com.example.data.model.WorkspaceLayoutConfig) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_WORKSPACE_LAYOUT_JSON, config.toJsonString())
+            .apply()
+    }
+
+    fun getCachedActiveLayoutSlotId(): String {
+        return prefs.getString(KEY_ACTIVE_LAYOUT_SLOT_ID, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: com.example.data.model.LayoutPresetSlots.DEFAULT_ID
+    }
+
+    fun saveCachedActiveLayoutSlotId(slotId: String) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_LAYOUT_SLOT_ID, slotId.ifBlank { com.example.data.model.LayoutPresetSlots.DEFAULT_ID })
+            .apply()
+    }
+
+    fun getSeenAddOnWidgetIds(): Set<String> {
+        return prefs.getStringSet(KEY_SEEN_ADDON_WIDGET_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun markAddOnWidgetSeen(widgetId: String) {
+        if (widgetId.isBlank()) return
+        val updated = getSeenAddOnWidgetIds().toMutableSet().apply { add(widgetId) }
+        prefs.edit().putStringSet(KEY_SEEN_ADDON_WIDGET_IDS, updated).apply()
+    }
+
+    fun markAllAddOnWidgetsSeen(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val updated = getSeenAddOnWidgetIds().toMutableSet().apply { addAll(ids) }
+        prefs.edit().putStringSet(KEY_SEEN_ADDON_WIDGET_IDS, updated).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "bukubesar_general_prefs"
         private const val KEY_DEFAULT_STARTUP_VIEW = "default_startup_view"
@@ -151,5 +190,8 @@ class AppPreferencesStore(context: Context) {
         private const val KEY_ACK_PRICE_PREFIX = "ack_cash_price_"
         private const val KEY_ACTIVE_RECEIPT_PRESET_JSON = "active_receipt_preset_json"
         private const val KEY_ACTIVE_STORE_RECEIPT_PRESET_JSON = "active_store_receipt_preset_json"
+        private const val KEY_ACTIVE_WORKSPACE_LAYOUT_JSON = "active_workspace_layout_json"
+        private const val KEY_ACTIVE_LAYOUT_SLOT_ID = "active_layout_slot_id"
+        private const val KEY_SEEN_ADDON_WIDGET_IDS = "seen_addon_widget_ids"
     }
 }

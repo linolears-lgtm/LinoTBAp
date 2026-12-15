@@ -92,6 +92,10 @@ import com.example.ui.screens.customers.CustomerEditProfileDialog
 import com.example.ui.screens.customers.DebtMovementDialog
 import com.example.ui.screens.customers.FinancialMutationReceiptDialog
 import com.example.ui.screens.customers.PartyHighlightMode
+import com.example.data.model.MenuLayoutScope
+import com.example.data.model.WidgetHostTarget
+import com.example.ui.components.PlacedAddOnWidgetsHost
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.screens.customers.PartySummaryCard
 import com.example.ui.screens.customers.UnifiedCustomerHistoryContent
 import com.example.ui.screens.customers.UnifiedCustomerHistoryDialog
@@ -139,6 +143,7 @@ fun CustomerDirectoryScreen(
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
     val multiAccountSnapshot by appViewModel.multiAccountSnapshot.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
+    val commodityStocks by appViewModel.commodityStocks.collectAsStateWithLifecycle()
 
     val storeSalesState = storeViewModel?.sales?.collectAsStateWithLifecycle()
     val storePurchasesState = storeViewModel?.purchases?.collectAsStateWithLifecycle()
@@ -370,6 +375,7 @@ fun CustomerDirectoryScreen(
                 .scaffoldImeContentPadding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
+            ProvideMenuLayoutScale(MenuLayoutScope.CUSTOMERS_DEBT) { menuSpec ->
             if (adaptive.useListDetail) {
                 Row(
                     modifier = Modifier
@@ -380,11 +386,17 @@ fun CustomerDirectoryScreen(
                 ) {
                     LazyColumn(
                         modifier = Modifier
-                            .weight(0.44f)
+                            .weight(menuSpec.safeSplitRatio)
                             .fillMaxHeight(),
                         contentPadding = PaddingValues(bottom = 92.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                     ) {
+                        item(key = "directory_addon_widgets_tablet") {
+                            PlacedAddOnWidgetsHost(
+                                hostTarget = WidgetHostTarget.MENU_CUSTOMERS,
+                                commodityStocks = commodityStocks
+                            )
+                        }
                         item(key = "directory_search_and_sort") {
                             DirectorySearchAndSortHeader(
                                 searchQuery = searchQuery,
@@ -438,7 +450,7 @@ fun CustomerDirectoryScreen(
 
                     Box(
                         modifier = Modifier
-                            .weight(0.56f)
+                            .weight((1f - menuSpec.safeSplitRatio).coerceAtLeast(0.32f))
                             .fillMaxHeight()
                             .padding(bottom = 76.dp)
                     ) {
@@ -544,8 +556,14 @@ fun CustomerDirectoryScreen(
                         .fillMaxSize()
                         .widthIn(max = adaptive.maxContentWidth),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy((10f * menuSpec.paddingFactor).dp)
                 ) {
+                    item(key = "directory_addon_widgets_phone") {
+                        PlacedAddOnWidgetsHost(
+                            hostTarget = WidgetHostTarget.MENU_CUSTOMERS,
+                            commodityStocks = commodityStocks
+                        )
+                    }
                     item(key = "directory_search_and_sort") {
                         DirectorySearchAndSortHeader(
                             searchQuery = searchQuery,
@@ -599,6 +617,7 @@ fun CustomerDirectoryScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

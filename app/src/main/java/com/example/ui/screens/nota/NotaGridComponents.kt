@@ -45,7 +45,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.MenuLayoutScope
 import com.example.domain.Formatters
+import com.example.ui.components.LocalWorkspaceLayout
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.theme.TabularNumericStyle
 import com.example.viewmodel.NotaUiState
@@ -253,10 +255,14 @@ fun WeighingBlockCard(
     onCellValueChange: (Int, String) -> Unit,
     onMoveToNextCell: (Int) -> Unit
 ) {
+    val menuSpec = LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG)
+    val effectiveCols = menuSpec.gridColumns.coerceIn(2, 5)
     val rowsPerBlock = NotaUiState.ROWS_PER_BLOCK
     val cellsPerBlock = rowsPerBlock * colsPerBlock
     val baseIdx = block.blockIndex * cellsPerBlock
     val isBlockVoiceActive = activeVoiceCellInBlock != null
+    val padDp = (10f * menuSpec.paddingFactor).dp
+    val spaceDp = (6f * menuSpec.paddingFactor).dp
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -274,8 +280,8 @@ fun WeighingBlockCard(
             )
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(padDp),
+            verticalArrangement = Arrangement.spacedBy((8f * menuSpec.paddingFactor).dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -283,7 +289,7 @@ fun WeighingBlockCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val blockHeader = if (totalCells == NotaUiState.CAPACITY_30) {
-                    "BLOK ${block.blockIndex + 1} • KOTAK ${block.startBox}–${block.endBox} (3×5)"
+                    "BLOK ${block.blockIndex + 1} • KOTAK ${block.startBox}–${block.endBox} (${effectiveCols} Kol)"
                 } else {
                     "BLOK ${block.blockIndex + 1} • KOTAK ${block.startBox}–${block.endBox}"
                 }
@@ -305,63 +311,95 @@ fun WeighingBlockCard(
                 }
             }
 
-            // Vertical columns side-by-side so composition & focus order strictly follow:
-            // Block 1: Col 1 (1..5), Col 2 (6..10), Col 3 (11..15)
-            // Block 2 (Nota 30): Col 1 (16..20), Col 2 (21..25), Col 3 (26..30)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                for (col in 0 until colsPerBlock) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        for (row in 0 until rowsPerBlock) {
-                            val localIndex = col * rowsPerBlock + row
-                            val cellIndex = baseIdx + localIndex
-                            if (cellIndex >= totalCells || localIndex !in block.cellValues.indices) continue
-                            WeighingCellInput(
-                                cellIndex = cellIndex,
-                                boxNumber = cellIndex + 1,
-                                value = block.cellValues[localIndex],
-                                isActiveVoiceTarget = activeVoiceCellInBlock == cellIndex,
-                                focusRequester = focusRequesterPool.items[cellIndex],
-                                isLastCell = cellIndex == totalCells - 1,
-                                onCellValueChange = onCellValueChange,
-                                onMoveToNextCell = onMoveToNextCell
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-
-                        val subtotal = block.colSubtotals.getOrElse(col) { 0.0 }
-                        Surface(
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth()
+            if (effectiveCols == colsPerBlock) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spaceDp)
+                ) {
+                    for (col in 0 until colsPerBlock) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(spaceDp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.End
+                            for (row in 0 until rowsPerBlock) {
+                                val localIndex = col * rowsPerBlock + row
+                                val cellIndex = baseIdx + localIndex
+                                if (cellIndex >= totalCells || localIndex !in block.cellValues.indices) continue
+                                WeighingCellInput(
+                                    cellIndex = cellIndex,
+                                    boxNumber = cellIndex + 1,
+                                    value = block.cellValues[localIndex],
+                                    isActiveVoiceTarget = activeVoiceCellInBlock == cellIndex,
+                                    focusRequester = focusRequesterPool.items[cellIndex],
+                                    isLastCell = cellIndex == totalCells - 1,
+                                    onCellValueChange = onCellValueChange,
+                                    onMoveToNextCell = onMoveToNextCell
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+
+                            val subtotal = block.colSubtotals.getOrElse(col) { 0.0 }
+                            Surface(
+                                shape = MaterialTheme.shapes.extraSmall,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "Sub K${col + 1}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = Formatters.formatWeightPlain(subtotal),
-                                    style = TabularNumericStyle.copy(fontSize = 13.sp),
-                                    color = if (subtotal > 0.0) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    Text(
+                                        text = "Sub K${col + 1}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = Formatters.formatWeightPlain(subtotal),
+                                        style = TabularNumericStyle.copy(fontSize = 13.sp),
+                                        color = if (subtotal > 0.0) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val localIndices = (0 until cellsPerBlock).filter { localIdx ->
+                    val cellIndex = baseIdx + localIdx
+                    cellIndex < totalCells && localIdx in block.cellValues.indices
+                }
+                val cellRows = localIndices.chunked(effectiveCols)
+                Column(verticalArrangement = Arrangement.spacedBy(spaceDp)) {
+                    cellRows.forEach { rowLocalIndices ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spaceDp)
+                        ) {
+                            rowLocalIndices.forEach { localIndex ->
+                                val cellIndex = baseIdx + localIndex
+                                Box(modifier = Modifier.weight(1f)) {
+                                    WeighingCellInput(
+                                        cellIndex = cellIndex,
+                                        boxNumber = cellIndex + 1,
+                                        value = block.cellValues[localIndex],
+                                        isActiveVoiceTarget = activeVoiceCellInBlock == cellIndex,
+                                        focusRequester = focusRequesterPool.items[cellIndex],
+                                        isLastCell = cellIndex == totalCells - 1,
+                                        onCellValueChange = onCellValueChange,
+                                        onMoveToNextCell = onMoveToNextCell
+                                    )
+                                }
+                            }
+                            repeat((effectiveCols - rowLocalIndices.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }

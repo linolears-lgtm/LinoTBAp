@@ -98,6 +98,8 @@ import com.example.ui.components.CurrencyVisualTransformation
 import com.example.ui.components.EditableComboBox
 import com.example.ui.components.KeyboardAwareFormDialog
 import com.example.ui.components.bringIntoViewOnFocus
+import com.example.data.model.MenuLayoutScope
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.components.scaffoldImeContentPadding
 import com.example.ui.components.screenScaffoldInsets
 import com.example.ui.screens.ledger.AccountPickerDropdown
@@ -330,47 +332,49 @@ fun ExpenseBookScreen(
             )
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .scaffoldImeContentPadding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            when (val state = expensesState) {
-                is UiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+        ProvideMenuLayoutScale(MenuLayoutScope.DRAFT_EXPENSE) { menuSpec ->
+            val spacingDp = (12f * menuSpec.paddingFactor).dp
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scaffoldImeContentPadding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                when (val state = expensesState) {
+                    is UiState.Loading -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
-                }
 
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                    is UiState.Error -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
-                }
 
-                is UiState.Success -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = adaptive.maxContentWidth),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 14.dp,
-                            bottom = 92.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    is UiState.Success -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = adaptive.maxContentWidth),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 14.dp,
+                                bottom = 92.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(spacingDp)
+                        ) {
                         // Summary Card
                         item(key = "expense_summary_card", contentType = "summary") {
                             Surface(
@@ -852,6 +856,7 @@ fun ExpenseBookScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

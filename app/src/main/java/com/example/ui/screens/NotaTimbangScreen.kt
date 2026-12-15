@@ -77,6 +77,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import com.example.data.model.ContactType
+import com.example.data.model.MenuLayoutScope
 import com.example.data.model.UiState
 import com.example.data.model.WeighingSaleDraft
 import com.example.domain.Formatters
@@ -86,6 +87,7 @@ import com.example.ui.components.EditableComboBox
 import com.example.ui.components.PartyBalanceNotaBanner
 import com.example.ui.components.PriceChangeReminderBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
+import com.example.ui.components.ProvideMenuLayoutScale
 import com.example.ui.components.QuickAddHasilBumiCustomerDialog
 import com.example.ui.components.SellerComboBoxWithQuickAdd
 import com.example.ui.components.bringIntoViewOnFocus
@@ -663,6 +665,7 @@ fun NotaTimbangScreen(
                 )
         ) {
             staffModeSwitcher?.invoke()
+            ProvideMenuLayoutScale(MenuLayoutScope.NOTA_TIMBANG) { notaMenuSpec ->
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -686,7 +689,7 @@ fun NotaTimbangScreen(
                     state = listState,
                     modifier = if (useSideSummaryPane) {
                         Modifier
-                            .weight(0.58f)
+                            .weight(notaMenuSpec.safeSplitRatio)
                             .fillMaxHeight()
                     } else {
                         Modifier.fillMaxSize()
@@ -694,9 +697,9 @@ fun NotaTimbangScreen(
                     contentPadding = if (useSideSummaryPane) {
                         PaddingValues(bottom = 16.dp)
                     } else {
-                        PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                        PaddingValues(horizontal = 16.dp, vertical = (12f * notaMenuSpec.paddingFactor).dp)
                     },
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy((12f * notaMenuSpec.paddingFactor).dp)
                 ) {
                     if (hasStaffEditBanner) {
                         item(key = "staff_edit_mode_banner") {
@@ -1220,12 +1223,13 @@ fun NotaTimbangScreen(
                         onDockFocusChanged = { isDockInputFocused = it },
                         isSidePanel = true,
                         modifier = Modifier
-                            .weight(0.42f)
-                            .widthIn(min = 310.dp, max = 440.dp)
+                            .weight((1f - notaMenuSpec.safeSplitRatio).coerceAtLeast(0.32f))
+                            .widthIn(min = 310.dp, max = 460.dp)
                             .fillMaxHeight()
                     )
                 }
                 }
+            }
             }
         }
     }

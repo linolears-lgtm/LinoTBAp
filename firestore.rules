@@ -786,6 +786,61 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidLayoutSlotId(slotId) {
+      return slotId in ['slot_1', 'slot_2'];
+    }
+
+    function isValidUserLayoutPreset(data, userId, slotId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.slotId is string &&
+        data.slotId == slotId &&
+        isValidLayoutSlotId(data.slotId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        (!('authorLabel' in data) || (data.authorLabel is string && data.authorLabel.size() <= 40)) &&
+        data.layoutJson is string &&
+        data.layoutJson.size() >= 2 &&
+        data.layoutJson.size() <= 28000 &&
+        data.changeCount is int &&
+        data.changeCount >= 0 &&
+        data.changeCount <= 2000 &&
+        data.publishedToGallery is bool &&
+        (!('sourceGalleryId' in data) || (data.sourceGalleryId is string && data.sourceGalleryId.size() <= 160)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPublicLayoutPreset(data, publicId) {
+      return data.authorUid is string &&
+        data.authorUid == request.auth.uid &&
+        data.slotId is string &&
+        isValidLayoutSlotId(data.slotId) &&
+        publicId == (data.authorUid + '_' + data.slotId) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 60 &&
+        data.authorLabel is string &&
+        data.authorLabel.size() >= 1 &&
+        data.authorLabel.size() <= 40 &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 200)) &&
+        data.layoutJson is string &&
+        data.layoutJson.size() >= 2 &&
+        data.layoutJson.size() <= 28000 &&
+        data.changeCount is int &&
+        data.changeCount > 50 &&
+        data.changeCount <= 2000 &&
+        (!('widgetCount' in data) || (data.widgetCount is int && data.widgetCount >= 0 && data.widgetCount <= 200)) &&
+        (!('menuCount' in data) || (data.menuCount is int && data.menuCount >= 0 && data.menuCount <= 100)) &&
+        data.installCount is int &&
+        data.installCount >= 0 &&
+        data.installCount <= 1000000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // -------------------------------------------------------------------------
     // Top-level lookup & link collections (strictly zero-trust)
     // -------------------------------------------------------------------------
@@ -882,6 +937,49 @@ service cloud.firestore {
         existing().downlineUid == request.auth.uid ||
         (authEmailLower() != '' && existing().uplineEmail == authEmailLower())
       );
+    }
+
+    // Community Layout Gallery (auto-published only when changeCount > 50, zero business PII)
+    match /publicLayoutPresets/{publicId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(publicId) &&
+        incoming().keys().hasAll([
+          'authorUid', 'slotId', 'name', 'authorLabel', 'layoutJson',
+          'changeCount', 'installCount', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'authorUid', 'slotId', 'name', 'authorLabel', 'summary', 'layoutJson',
+          'changeCount', 'widgetCount', 'menuCount', 'installCount', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().installCount == 0 &&
+        isValidPublicLayoutPreset(incoming(), publicId);
+
+      allow update: if isSignedIn() &&
+        isValidId(publicId) &&
+        (
+          (
+            existing().authorUid == request.auth.uid &&
+            incoming().authorUid == existing().authorUid &&
+            incoming().slotId == existing().slotId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().installCount == existing().installCount &&
+            isValidPublicLayoutPreset(incoming(), publicId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'authorLabel', 'summary', 'layoutJson',
+              'changeCount', 'widgetCount', 'menuCount', 'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['installCount', 'updatedAt']) &&
+            incoming().installCount is int &&
+            incoming().installCount == existing().installCount + 1 &&
+            isValidTimestamp(incoming().updatedAt)
+          )
+        );
+
+      allow delete: if isSignedIn() && existing().authorUid == request.auth.uid;
     }
 
     // -------------------------------------------------------------------------
@@ -982,10 +1080,13 @@ service cloud.firestore {
           (!('defaultStaffAllowEceran' in incoming()) || incoming().defaultStaffAllowEceran is bool) &&
           (!('activeReceiptTemplateId' in incoming()) || (incoming().activeReceiptTemplateId is string && incoming().activeReceiptTemplateId.size() <= 128)) &&
           (!('activeStoreReceiptTemplateId' in incoming()) || (incoming().activeStoreReceiptTemplateId is string && incoming().activeStoreReceiptTemplateId.size() <= 128)) &&
+          (!('activeLayoutPresetId' in incoming()) || (incoming().activeLayoutPresetId is string && incoming().activeLayoutPresetId.size() <= 40)) &&
           isValidTimestamp(incoming().createdAt) &&
           isValidTimestamp(incoming().updatedAt) &&
           incoming().keys().hasOnly([
-            'userId', 'businessName', 'businessAddress', 'businessPhone', 'defaultStaffAllowEceran', 'activeReceiptTemplateId', 'activeStoreReceiptTemplateId', 'createdAt', 'updatedAt'
+            'userId', 'businessName', 'businessAddress', 'businessPhone', 'defaultStaffAllowEceran',
+            'activeReceiptTemplateId', 'activeStoreReceiptTemplateId', 'activeLayoutPresetId',
+            'createdAt', 'updatedAt'
           ]);
         allow delete: if isOwner(userId);
       }
@@ -1475,6 +1576,34 @@ service cloud.firestore {
             'name', 'builtInKey', 'configJson', 'headerLogoBase64', 'footerImageBase64', 'sortOrder', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(templateId);
+      }
+
+      // Workspace Dashboard & Menu Layout Presets — Strictly max 2 custom slots (slot_1, slot_2) per user
+      match /layoutPresets/{slotId} {
+        allow get: if isOwnerOrStaff(userId) && isValidLayoutSlotId(slotId);
+        allow list: if isOwnerOrStaff(userId);
+        allow create: if isOwner(userId) &&
+          isValidLayoutSlotId(slotId) &&
+          incoming().keys().hasAll([
+            'userId', 'slotId', 'name', 'layoutJson', 'changeCount',
+            'publishedToGallery', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'slotId', 'name', 'authorLabel', 'layoutJson', 'changeCount',
+            'publishedToGallery', 'sourceGalleryId', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidUserLayoutPreset(incoming(), userId, slotId);
+        allow update: if isOwner(userId) &&
+          isValidLayoutSlotId(slotId) &&
+          isValidUserLayoutPreset(incoming(), userId, slotId) &&
+          incoming().userId == existing().userId &&
+          incoming().slotId == existing().slotId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'authorLabel', 'layoutJson', 'changeCount',
+            'publishedToGallery', 'sourceGalleryId', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidLayoutSlotId(slotId);
       }
     }
   }

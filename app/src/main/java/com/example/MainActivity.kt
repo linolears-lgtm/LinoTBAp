@@ -98,6 +98,7 @@ import com.example.ui.components.AdminNavigationRail
 import com.example.ui.components.AdminSilentIntercomBanner
 import com.example.ui.components.PaywallDialog
 import com.example.ui.components.PinchZoomImageDialog
+import com.example.ui.components.ProvideWorkspaceLayout
 import com.example.ui.components.SIDEBAR_COLLAPSED_WIDTH
 import com.example.ui.components.SIDEBAR_EXPANDED_WIDTH
 import com.example.ui.components.StaffInvasiveIntercomOverlay
@@ -209,11 +210,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             NotaTimbangTheme {
                 ProvideAdaptiveLayout {
-                    AppRoot(
-                        subscriptionManager = subscriptionManager,
-                        sharedImageUriFlow = _sharedImageUri.asStateFlow(),
-                        onConsumeSharedImage = { _sharedImageUri.value = null }
-                    )
+                    ProvideWorkspaceLayout {
+                        AppRoot(
+                            subscriptionManager = subscriptionManager,
+                            sharedImageUriFlow = _sharedImageUri.asStateFlow(),
+                            onConsumeSharedImage = { _sharedImageUri.value = null }
+                        )
+                    }
                 }
             }
         }
