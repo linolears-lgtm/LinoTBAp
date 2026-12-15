@@ -58,9 +58,11 @@ import com.example.data.model.WorkspaceLayoutConfig
 fun LayoutDashboardEditorPanel(
     draftConfig: WorkspaceLayoutConfig,
     onConfigChanged: (WorkspaceLayoutConfig) -> Unit,
+    onSelectedHostChanged: (WidgetHostTarget) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedHost by remember { mutableStateOf(WidgetHostTarget.DASHBOARD_HASIL_BUMI) }
+    LaunchedEffect(selectedHost) { onSelectedHostChanged(selectedHost) }
     val hostWidgets = remember(draftConfig, selectedHost) {
         draftConfig.widgetsForHost(selectedHost)
     }

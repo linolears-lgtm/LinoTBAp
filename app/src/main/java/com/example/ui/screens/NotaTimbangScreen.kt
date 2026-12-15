@@ -77,13 +77,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import com.example.data.model.ContactType
+import com.example.data.model.DeductionType
+import com.example.data.model.MenuFieldRegistry
 import com.example.data.model.MenuLayoutScope
 import com.example.data.model.UiState
 import com.example.data.model.WeighingSaleDraft
 import com.example.domain.Formatters
 import com.example.domain.PartyBalanceCalculator
 import com.example.domain.PriceMemoryEngine
+import com.example.domain.ThousandRoundingMode
 import com.example.ui.components.EditableComboBox
+import com.example.ui.components.LocalWorkspaceLayout
 import com.example.ui.components.PartyBalanceNotaBanner
 import com.example.ui.components.PriceChangeReminderBanner
 import com.example.ui.components.PrintReceiptOptionsDialog
@@ -203,8 +207,27 @@ fun NotaTimbangScreen(
         reminderAckTick++
     }
 
-    LaunchedEffect(Unit) {
-        notaViewModel.syncPreferredRoundingMode(appPrefs.getPreferredRoundingMode())
+    val notaTimbangLayout = LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG)
+    val ntDefaultDeduction = notaTimbangLayout.defaultChoice(MenuFieldRegistry.NT_DEFAULT_DEDUCTION)
+    val ntDefaultRounding = notaTimbangLayout.defaultChoice(MenuFieldRegistry.NT_DEFAULT_ROUNDING)
+
+    LaunchedEffect(ntDefaultDeduction, ntDefaultRounding) {
+        val configuredRounding = ThousandRoundingMode.entries.firstOrNull { it.name == ntDefaultRounding }
+            ?: appPrefs.getPreferredRoundingMode()
+        val effectiveRounding = if (ntDefaultRounding != "NONE") configuredRounding else appPrefs.getPreferredRoundingMode()
+        notaViewModel.syncPreferredRoundingMode(effectiveRounding)
+
+        val isFreshForm = state.editingStaffDraft == null &&
+            state.activeSourceDraftId == null &&
+            state.grossWeightKg <= 0.0 &&
+            state.pricePerKgInput.isBlank() &&
+            state.deductionInput.isBlank()
+        if (isFreshForm) {
+            notaViewModel.updateDeductionType(DeductionType.fromRaw(ntDefaultDeduction))
+            if (ntDefaultRounding != "NONE") {
+                notaViewModel.updateRoundingMode(configuredRounding)
+            }
+        }
     }
 
     LaunchedEffect(commodityConfigs) {

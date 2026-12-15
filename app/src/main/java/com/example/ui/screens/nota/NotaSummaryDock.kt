@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.BusinessProfile
 import com.example.data.model.DeductionType
 import com.example.data.model.FinancialAccount
+import com.example.data.model.MenuFieldRegistry
+import com.example.data.model.MenuLayoutScope
 import com.example.data.model.StaffDraftKind
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
@@ -78,6 +80,7 @@ import com.example.domain.PaymentAllocationHelper
 import com.example.domain.PaymentFlowSelection
 import com.example.domain.ThousandRoundingMode
 import com.example.ui.components.CurrencyVisualTransformation
+import com.example.ui.components.LocalWorkspaceLayout
 import com.example.ui.components.MultiAccountPaymentSection
 import com.example.ui.components.bringIntoViewOnFocus
 import com.example.ui.screens.ledger.CompactAccountChipRow
@@ -622,102 +625,236 @@ fun CollapsibleSummaryDock(
                             )
                         }
 
-                        OutlinedTextField(
-                            value = state.pricePerKgInput,
-                            onValueChange = onPriceInputChange,
-                            label = { Text("Harga / Kilo (Rp)") },
-                            prefix = { Text("Rp ") },
-                            isError = state.highlightPriceInput,
-                            supportingText = if (state.highlightPriceInput) {
-                                { Text("Wajib isi harga per kilo", color = MaterialTheme.colorScheme.error) }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next
-                            ),
-                            visualTransformation = CurrencyVisualTransformation,
-                            textStyle = TabularNumericStyle.copy(fontSize = 15.sp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bringIntoViewOnFocus()
-                                .testTag("price_per_kg_input")
+                        val ntLayout = LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG)
+                        val ntPriceSpec = ntLayout.fieldSpec(MenuFieldRegistry.NT_PRICE_PER_KG)
+                        val ntRoundingSpec = ntLayout.fieldSpec(MenuFieldRegistry.NT_ROUNDING)
+                        val ntRoundingVisible = ntLayout.isFieldVisible(MenuFieldRegistry.NT_ROUNDING)
+                        val ntPriceLabel = ntLayout.resolvedLabel(MenuFieldRegistry.NT_PRICE_PER_KG, "Harga / Kilo (Rp)")
+                        val ntRoundingLabel = ntLayout.resolvedLabel(
+                            MenuFieldRegistry.NT_ROUNDING,
+                            "PEMBULATAN RIBUAN (NOTA KE NASABAH)"
                         )
+                        val priceAndRoundingSideBySide = ntRoundingVisible && ntRoundingSpec.sameRowAsPrev
+
+                        val renderNtPriceField: @Composable (Boolean) -> Unit = { compact ->
+                            OutlinedTextField(
+                                value = state.pricePerKgInput,
+                                onValueChange = onPriceInputChange,
+                                label = if (ntPriceLabel.isNotBlank()) ({ Text(ntPriceLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                                prefix = { Text("Rp ") },
+                                isError = state.highlightPriceInput,
+                                supportingText = if (state.highlightPriceInput) {
+                                    { Text("Wajib isi harga", color = MaterialTheme.colorScheme.error) }
+                                } else {
+                                    null
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next
+                                ),
+                                visualTransformation = CurrencyVisualTransformation,
+                                textStyle = TabularNumericStyle.copy(fontSize = if (compact) 14.sp else 15.sp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bringIntoViewOnFocus()
+                                    .testTag("price_per_kg_input")
+                            )
+                        }
+
+                        val renderNtRoundingBlock: @Composable (Boolean) -> Unit = { compact ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (state.needsRoundingWarning) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    Color.Transparent
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (state.needsRoundingWarning) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                MaterialTheme.colorScheme.secondary,
+                                                MaterialTheme.shapes.medium
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            ) {
+                                Column(
+                                    modifier = if (state.needsRoundingWarning) Modifier.padding(8.dp) else Modifier,
+                                    verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)
+                                ) {
+                                    if (ntRoundingLabel.isNotBlank()) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (state.needsRoundingWarning) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.WarningAmber,
+                                                    contentDescription = "Saran Pembulatan",
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (compact) ntRoundingLabel.take(18).uppercase() else ntRoundingLabel.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (state.needsRoundingWarning) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (state.needsRoundingWarning) {
+                                                    MaterialTheme.colorScheme.secondary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (state.needsRoundingWarning && !compact) {
+                                        Text(
+                                            text = "Total (${Formatters.formatRupiah(state.subtotalBeforeRounding)}) memiliki nominal ratusan/satuan rupiah. Pilih Bulat Bawah atau Bulat Atas — pilihan akan diingat otomatis di nota berikutnya.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        ThousandRoundingMode.entries.forEach { mode ->
+                                            val lbl = if (compact) {
+                                                when (mode) {
+                                                    ThousandRoundingMode.NONE -> "Asli"
+                                                    ThousandRoundingMode.DOWN -> "↓Bwh"
+                                                    ThousandRoundingMode.UP -> "↑Ats"
+                                                }
+                                            } else mode.shortLabel
+                                            FilterChip(
+                                                selected = state.roundingMode == mode,
+                                                onClick = { onRoundingModeChange(mode) },
+                                                label = { Text(lbl, fontSize = 11.sp) },
+                                                modifier = Modifier.testTag("nota_rounding_${mode.name.lowercase()}_chip")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (priceAndRoundingSideBySide) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(modifier = Modifier.weight(ntPriceSpec.safeWidthPercent)) {
+                                    renderNtPriceField(true)
+                                }
+                                Box(modifier = Modifier.weight(ntRoundingSpec.safeWidthPercent)) {
+                                    renderNtRoundingBlock(true)
+                                }
+                            }
+                        } else {
+                            if (ntPriceSpec.safeWidthPercent >= 0.96f) {
+                                renderNtPriceField(false)
+                            } else {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Box(modifier = Modifier.weight(ntPriceSpec.safeWidthPercent)) {
+                                        renderNtPriceField(true)
+                                    }
+                                    Spacer(modifier = Modifier.weight((1f - ntPriceSpec.safeWidthPercent).coerceAtLeast(0.05f)))
+                                }
+                            }
+                        }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // Thousand rounding option (smart warning only when subtotal has sub-thousand digits)
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (state.needsRoundingWarning) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            Color.Transparent
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (state.needsRoundingWarning) {
-                                    Modifier.border(
-                                        1.5.dp,
-                                        MaterialTheme.colorScheme.secondary,
-                                        MaterialTheme.shapes.medium
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            )
+                    if (!LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG).let {
+                            it.isFieldVisible(MenuFieldRegistry.NT_ROUNDING) && it.fieldSpec(MenuFieldRegistry.NT_ROUNDING).sameRowAsPrev
+                        } && LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG).isFieldVisible(MenuFieldRegistry.NT_ROUNDING)
                     ) {
-                        Column(
-                            modifier = if (state.needsRoundingWarning) Modifier.padding(10.dp) else Modifier,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (state.needsRoundingWarning) {
-                                    Icon(
-                                        imageVector = Icons.Filled.WarningAmber,
-                                        contentDescription = "Saran Pembulatan",
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "PEMBULATAN RIBUAN (NOTA KE NASABAH)",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (state.needsRoundingWarning) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    color = if (state.needsRoundingWarning) {
-                                        MaterialTheme.colorScheme.secondary
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Thousand rounding option (smart warning only when subtotal has sub-thousand digits)
+                        val ntRoundLblStandalone = LocalWorkspaceLayout.current.menuSpec(MenuLayoutScope.NOTA_TIMBANG)
+                            .resolvedLabel(MenuFieldRegistry.NT_ROUNDING, "PEMBULATAN RIBUAN (NOTA KE NASABAH)")
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (state.needsRoundingWarning) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                Color.Transparent
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (state.needsRoundingWarning) {
+                                        Modifier.border(
+                                            1.5.dp,
+                                            MaterialTheme.colorScheme.secondary,
+                                            MaterialTheme.shapes.medium
+                                        )
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        Modifier
                                     }
                                 )
-                            }
-                            if (state.needsRoundingWarning) {
-                                Text(
-                                    text = "Total (${Formatters.formatRupiah(state.subtotalBeforeRounding)}) memiliki nominal ratusan/satuan rupiah. Pilih Bulat Bawah atau Bulat Atas — pilihan akan diingat otomatis di nota berikutnya.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Column(
+                                modifier = if (state.needsRoundingWarning) Modifier.padding(10.dp) else Modifier,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                ThousandRoundingMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = state.roundingMode == mode,
-                                        onClick = { onRoundingModeChange(mode) },
-                                        label = { Text(mode.shortLabel, fontSize = 11.sp) },
-                                        modifier = Modifier.testTag("nota_rounding_${mode.name.lowercase()}_chip")
+                                if (ntRoundLblStandalone.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (state.needsRoundingWarning) {
+                                            Icon(
+                                                imageVector = Icons.Filled.WarningAmber,
+                                                contentDescription = "Saran Pembulatan",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = ntRoundLblStandalone.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (state.needsRoundingWarning) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (state.needsRoundingWarning) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                                if (state.needsRoundingWarning) {
+                                    Text(
+                                        text = "Total (${Formatters.formatRupiah(state.subtotalBeforeRounding)}) memiliki nominal ratusan/satuan rupiah. Pilih Bulat Bawah atau Bulat Atas — pilihan akan diingat otomatis di nota berikutnya.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
                                     )
+                                }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ThousandRoundingMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = state.roundingMode == mode,
+                                            onClick = { onRoundingModeChange(mode) },
+                                            label = { Text(mode.shortLabel, fontSize = 11.sp) },
+                                            modifier = Modifier.testTag("nota_rounding_${mode.name.lowercase()}_chip")
+                                        )
+                                    }
                                 }
                             }
                         }

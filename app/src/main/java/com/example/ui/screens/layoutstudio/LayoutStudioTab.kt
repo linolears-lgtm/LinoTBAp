@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -60,6 +62,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.LayoutPresetSlots
+import com.example.data.model.MenuLayoutScope
+import com.example.data.model.WidgetHostTarget
 import com.example.data.model.WorkspaceLayoutConfig
 import com.example.ui.theme.LocalAdaptiveLayout
 import com.example.viewmodel.AppViewModel
@@ -86,6 +90,9 @@ fun LayoutStudioTab(
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
 
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var activeDashboardHost by remember { mutableStateOf(WidgetHostTarget.DASHBOARD_HASIL_BUMI) }
+    var activeMenuScope by remember { mutableStateOf(MenuLayoutScope.NOTA_ECERAN) }
+    var showFloatingPreview by rememberSaveable { mutableStateOf(true) }
     var draftConfig by remember { mutableStateOf(activeConfig) }
     var hasLocalDraftChanges by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf<String?>(null) }
@@ -402,10 +409,13 @@ fun LayoutStudioTab(
                             onConfigChanged = { updated ->
                                 draftConfig = updated
                                 hasLocalDraftChanges = true
-                            }
+                            },
+                            onSelectedHostChanged = { activeDashboardHost = it }
                         )
                         LayoutStudioSubTab.MENUS -> LayoutMenuEditorPanel(
                             draftConfig = draftConfig,
+                            selectedScope = activeMenuScope,
+                            onSelectedScopeChanged = { activeMenuScope = it },
                             onConfigChanged = { updated ->
                                 draftConfig = updated
                                 hasLocalDraftChanges = true
@@ -444,6 +454,11 @@ fun LayoutStudioTab(
                         )
                     }
                 }
+
+                // Bottom breathing space so the last controls stay reachable above the floating preview
+                item(key = "bottom_clearance") {
+                    Spacer(modifier = Modifier.height(140.dp))
+                }
             }
 
             // Bottom Save / Reset Action Bar for Dashboard & Menu editors
@@ -463,11 +478,26 @@ fun LayoutStudioTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
+                            onClick = { showFloatingPreview = !showFloatingPreview },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("layout_toggle_floating_preview_button")
+                        ) {
+                            Icon(
+                                imageVector = if (showFloatingPreview) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                contentDescription = "Tampilkan/Sembunyikan Preview Mini",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        OutlinedButton(
                             onClick = {
                                 draftConfig = WorkspaceLayoutConfig.defaultConfig()
                                 hasLocalDraftChanges = true
                                 localNotice = "Pratinjau direset ke Default. Klik Simpan Preset atau pilih kartu Default di atas."
                             },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("layout_reset_default_button")
@@ -477,7 +507,7 @@ fun LayoutStudioTab(
                                 contentDescription = "Reset ke default",
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.size(6.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
                             Text("Reset")
                         }
 
@@ -493,12 +523,12 @@ fun LayoutStudioTab(
                                 contentDescription = "Simpan preset tata letak",
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.size(8.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
                             Text(
                                 text = if (hasLocalDraftChanges) {
-                                    "Simpan & Terapkan ($changeCount ubahan)"
+                                    "Simpan ($changeCount ubahan)"
                                 } else {
-                                    "Simpan ke Slot Preset"
+                                    "Simpan Preset"
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -507,6 +537,20 @@ fun LayoutStudioTab(
                     }
                 }
             }
+        }
+
+        // Free 2D-draggable (up/down/left/right) Live Small Preview for Dashboard & Semua Menu
+        if (showFloatingPreview &&
+            (selectedSubTab == LayoutStudioSubTab.DASHBOARD.ordinal ||
+                selectedSubTab == LayoutStudioSubTab.MENUS.ordinal)
+        ) {
+            LayoutFloatingPreviewOverlay(
+                draftConfig = draftConfig,
+                isMenuMode = selectedSubTab == LayoutStudioSubTab.MENUS.ordinal,
+                activeDashboardHost = activeDashboardHost,
+                activeMenuScope = activeMenuScope,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 
