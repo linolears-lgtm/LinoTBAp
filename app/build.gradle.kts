@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.notatimbang.kxrmvq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "17"
+    versionCode = 19
+    versionName = "19.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -47,8 +47,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       ndk {
         debugSymbolLevel = "SYMBOL_TABLE"
       }

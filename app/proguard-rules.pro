@@ -11,6 +11,10 @@
     @androidx.annotation.Keep *;
 }
 
+# Keep enums parsed dynamically via Enum.valueOf(String) from JSON or saved route state
+-keep enum com.example.voice.VoiceCommandStage { *; }
+-keep enum com.example.ui.screens.store.StoreRoute { *; }
+
 # Firebase Firestore data models (serialized/deserialized via reflection)
 -keep class com.example.data.model.** { *; }
 -keepclassmembers class com.example.data.model.** {
