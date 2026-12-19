@@ -9,6 +9,8 @@ import com.example.data.model.StorePurchase
 import com.example.data.model.StoreSale
 import com.example.data.model.StoreStockAdjustment
 import com.example.data.model.StoreStockAdjustmentType
+import com.example.util.ProductPhotoStorageManager
+import com.example.util.SyncCollectionKeys
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -156,7 +158,26 @@ class StoreRepository(context: Context) {
             val isExisting = product.id.isNotBlank()
             val docRef = if (isExisting) colRef.document(product.id) else colRef.document()
             val cleanPhoto = product.photoBase64.take(315_000)
+            val hasPhotoFlag = cleanPhoto.isNotBlank() ||
+                (isExisting && product.hasPhoto && ProductPhotoStorageManager.exists(appContext, docRef.id))
             val nowMillis = System.currentTimeMillis()
+
+            var inlinePhotoFallback = ""
+            if (cleanPhoto.isNotBlank()) {
+                ProductPhotoStorageManager.saveBase64(appContext, docRef.id, cleanPhoto)
+                val decoupledRes = saveProductPhoto(ownerUid, docRef.id, cleanPhoto, isOnline)
+                if (decoupledRes.isFailure) {
+                    // Fallback gracefully if firestore.rules for storeProductPhotos is not deployed yet
+                    inlinePhotoFallback = cleanPhoto
+                }
+            } else if (!hasPhotoFlag) {
+                ProductPhotoStorageManager.delete(appContext, docRef.id)
+                runCatching {
+                    val photoTask = db.collection("users").document(ownerUid)
+                        .collection("storeProductPhotos").document(docRef.id).delete()
+                    if (isOnline) photoTask.await()
+                }
+            }
 
             val task = if (isExisting) {
                 // Regular edit NEVER overwrites openingStockQty/openingUnitCost (PIN-gated separately)
@@ -166,7 +187,8 @@ class StoreRepository(context: Context) {
                         "unit" to cleanUnit,
                         "referenceBuyPrice" to product.referenceBuyPrice.coerceAtLeast(0.0),
                         "referenceSellPrice" to product.referenceSellPrice.coerceAtLeast(0.0),
-                        "photoBase64" to cleanPhoto,
+                        "photoBase64" to inlinePhotoFallback,
+                        "hasPhoto" to hasPhotoFlag,
                         "archived" to product.archived,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -187,7 +209,8 @@ class StoreRepository(context: Context) {
                         "openingStockDateMillis" to openDate,
                         "referenceBuyPrice" to initCost,
                         "referenceSellPrice" to product.referenceSellPrice.coerceAtLeast(0.0),
-                        "photoBase64" to cleanPhoto,
+                        "photoBase64" to inlinePhotoFallback,
+                        "hasPhoto" to hasPhotoFlag,
                         "archived" to false,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -201,7 +224,8 @@ class StoreRepository(context: Context) {
                     userId = ownerUid,
                     name = cleanName,
                     unit = cleanUnit,
-                    photoBase64 = cleanPhoto
+                    photoBase64 = "",
+                    hasPhoto = hasPhotoFlag
                 )
             )
         } catch (e: CancellationException) {
@@ -302,6 +326,13 @@ class StoreRepository(context: Context) {
                 .collection("storeProducts").document(productId)
             val task = docRef.delete()
             if (isOnline) task.await()
+            ProductPhotoStorageManager.delete(appContext, productId)
+            runCatching {
+                val photoTask = db.collection("users").document(ownerUid)
+                    .collection("storeProductPhotos").document(productId).delete()
+                if (isOnline) photoTask.await()
+            }
+            writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.STORE_PRODUCTS, productId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -613,6 +644,7 @@ class StoreRepository(context: Context) {
             val ref = db.collection("users").document(ownerUid).collection("storeSales").document(saleId)
             val task = ref.delete()
             if (isOnline) task.await()
+            writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.STORE_SALES, saleId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -633,6 +665,7 @@ class StoreRepository(context: Context) {
             val ref = db.collection("users").document(ownerUid).collection("storePurchases").document(purchaseId)
             val task = ref.delete()
             if (isOnline) task.await()
+            writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.STORE_PURCHASES, purchaseId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -877,6 +910,10 @@ class StoreRepository(context: Context) {
             }
             val task = batch.commit()
             if (isOnline) task.await()
+            writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.STORE_STOCK_ADJUSTMENTS, adjustment.id, isOnline)
+            if (adjustment.linkedExpenseId.isNotBlank()) {
+                writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.EXPENSES, adjustment.linkedExpenseId, isOnline)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1031,6 +1068,161 @@ class StoreRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "incrementDeliveryNotePrintCount failed", e)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== DELTA SYNC & DECOUPLED PRODUCT PHOTOS ====================
+
+    fun observePendingSales(ownerUid: String): Flow<List<StoreSale>> = flow {
+        require(ownerUid.isNotBlank()) { "Owner UID kosong" }
+        val colRef = db.collection("users").document(ownerUid).collection("storeSales")
+        emitAll(
+            colRef
+                .whereEqualTo("approvalStatus", StoreApprovalStatus.PENDING.name)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        StoreSale::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    rethrowIfCancellation(error)
+                    Log.w(TAG, "observePendingSales failed for $ownerUid", error)
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun fetchProductsDelta(
+        ownerUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<StoreProduct>> {
+        val res = fetchCollectionDelta(
+            colRef = db.collection("users").document(ownerUid).collection(SyncCollectionKeys.STORE_PRODUCTS),
+            sinceMillis = sinceMillis
+        ) { doc ->
+            doc.toObject(StoreProduct::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        return res.map { delta ->
+            val lightweight = delta.items.map { prod ->
+                if (prod.photoBase64.isNotBlank()) {
+                    ProductPhotoStorageManager.saveBase64(appContext, prod.id, prod.photoBase64)
+                    prod.copy(photoBase64 = "", hasPhoto = true)
+                } else {
+                    prod
+                }
+            }
+            delta.copy(items = lightweight)
+        }
+    }
+
+    suspend fun fetchPurchasesDelta(
+        ownerUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<StorePurchase>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(ownerUid).collection(SyncCollectionKeys.STORE_PURCHASES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(StorePurchase::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchSalesDelta(
+        ownerUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<StoreSale>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(ownerUid).collection(SyncCollectionKeys.STORE_SALES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(StoreSale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchDeliveryNotesDelta(
+        ownerUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<DeliveryNote>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(ownerUid).collection(SyncCollectionKeys.DELIVERY_NOTES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(DeliveryNote::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchStockAdjustmentsDelta(
+        ownerUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<StoreStockAdjustment>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(ownerUid).collection(SyncCollectionKeys.STORE_STOCK_ADJUSTMENTS),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(StoreStockAdjustment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun saveProductPhoto(
+        ownerUid: String,
+        productId: String,
+        photoBase64: String,
+        isOnline: Boolean
+    ): Result<Boolean> {
+        return try {
+            val uid = requireAuthUid()
+            require(uid == ownerUid)
+            require(productId.isNotBlank())
+            val clean = photoBase64.take(315_000)
+            val photoRef = db.collection("users").document(ownerUid)
+                .collection("storeProductPhotos").document(productId)
+            if (clean.isBlank()) {
+                ProductPhotoStorageManager.delete(appContext, productId)
+                val task = photoRef.delete()
+                if (isOnline) task.await()
+            } else {
+                ProductPhotoStorageManager.saveBase64(appContext, productId, clean)
+                val task = photoRef.set(
+                    mapOf(
+                        "userId" to ownerUid,
+                        "productId" to productId,
+                        "photoBase64" to clean,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (isOnline) task.await()
+            }
+            Result.success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "saveProductPhoto failed for $productId: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchProductPhoto(
+        ownerUid: String,
+        productId: String
+    ): Result<String?> {
+        if (ownerUid.isBlank() || productId.isBlank()) return Result.success(null)
+        return try {
+            requireAuthUid()
+            val userRoot = db.collection("users").document(ownerUid)
+            val decoupled = runCatching {
+                userRoot.collection("storeProductPhotos").document(productId).get().await()
+            }.getOrNull()
+            val fromDecoupled = decoupled?.getString("photoBase64")?.takeIf { it.isNotBlank() }
+            if (fromDecoupled != null) {
+                ProductPhotoStorageManager.saveBase64(appContext, productId, fromDecoupled)
+                return Result.success(fromDecoupled)
+            }
+            val legacyDoc = runCatching {
+                userRoot.collection("storeProducts").document(productId).get().await()
+            }.getOrNull()
+            val fromLegacy = legacyDoc?.getString("photoBase64")?.takeIf { it.isNotBlank() }
+            if (fromLegacy != null) {
+                ProductPhotoStorageManager.saveBase64(appContext, productId, fromLegacy)
+            }
+            Result.success(fromLegacy)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

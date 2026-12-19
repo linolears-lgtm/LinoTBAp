@@ -10,7 +10,10 @@ import com.example.data.model.DeliveryNote
 import com.example.data.model.DeliveryNoteItem
 import com.example.data.model.DeviceAccess
 import com.example.data.model.ExpenseEntry
+import com.example.data.model.FinancialAccount
+import com.example.data.model.NonOperationalEntry
 import com.example.data.model.NoteOffsetRecord
+import com.example.data.model.PaymentAllocation
 import com.example.data.model.SalesTransaction
 import com.example.data.model.StoreProduct
 import com.example.data.model.StorePurchase
@@ -19,9 +22,12 @@ import com.example.data.model.StoreSale
 import com.example.data.model.StoreSaleItem
 import com.example.data.model.StoreStockAdjustment
 import com.example.data.model.WeighingDraft
+import com.example.data.model.WeighingRecord
 import com.example.data.model.WeighingTransaction
+import com.google.firebase.Timestamp
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import java.util.Date
 
 @JsonClass(generateAdapter = true)
 data class BusinessProfileDto(
@@ -35,7 +41,12 @@ data class BusinessProfileDto(
     val latestAppVersionCode: Long = 0L,
     val latestAppVersionName: String = "",
     val appUpdateUrl: String = "",
-    val appUpdateNotes: String = ""
+    val appUpdateNotes: String = "",
+    val adminPinHash: String = "",
+    val adminPinSalt: String = "",
+    val weighingOnlyMode: Boolean = false,
+    val defaultStaffAllowEceran: Boolean = true,
+    val createdAtMillis: Long? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -56,6 +67,15 @@ data class NoteOffsetRecordDto(
     val counterpartNoteId: String = "",
     val counterpartLabel: String = "",
     val note: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class PaymentAllocationDto(
+    val accountId: String = "",
+    val accountName: String = "",
+    val accountType: String = "CASH",
+    val amount: Double = 0.0,
+    val bankTransferDetail: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -81,6 +101,12 @@ data class WeighingTransactionDto(
     val bankPaid: Double = 0.0,
     val unpaidAmount: Double = 0.0,
     val settledAmount: Double = 0.0,
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocationDto> = emptyList(),
     val noteOffsets: List<NoteOffsetRecordDto> = emptyList()
 )
 
@@ -102,6 +128,12 @@ data class SalesTransactionDto(
     val bankReceived: Double = 0.0,
     val unpaidAmount: Double = 0.0,
     val settledAmount: Double = 0.0,
+    val cashAccountId: String = "",
+    val cashAccountName: String = "",
+    val bankAccountId: String = "",
+    val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocationDto> = emptyList(),
     val noteOffsets: List<NoteOffsetRecordDto> = emptyList(),
     val weights: List<Double> = emptyList(),
     val weightCellIndices: List<Long> = emptyList(),
@@ -130,7 +162,13 @@ data class CustomerContactDto(
     val address: String = "",
     val phone: String = "",
     val initialReceivable: Double = 0.0,
-    val initialPayable: Double = 0.0
+    val initialPayable: Double = 0.0,
+    val bankName: String = "",
+    val bankAccountNumber: String = "",
+    val bankAccountHolder: String = "",
+    val extraAddresses: List<String> = emptyList(),
+    val voiceAlias: String = "",
+    val voiceSignature: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -143,7 +181,12 @@ data class DebtLedgerEntryDto(
     val amount: Double = 0.0,
     val entryDateMillis: Long = 0L,
     val note: String = "",
-    val noteAllocations: List<String> = emptyList()
+    val noteAllocations: List<String> = emptyList(),
+    val accountId: String = "",
+    val accountName: String = "",
+    val bankTransferDetail: String = "",
+    val sourceModule: String = "HASIL_BUMI",
+    val relatedOrderId: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -212,7 +255,12 @@ data class ExpenseEntryDto(
     val categoryName: String = "",
     val amount: Double = 0.0,
     val paymentMethod: String = "CASH",
-    val note: String = ""
+    val note: String = "",
+    val accountId: String = "",
+    val accountName: String = "",
+    val nonCashAdjustment: Boolean = false,
+    val sourceModule: String = "HASIL_BUMI",
+    val linkedAdjustmentId: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -222,7 +270,62 @@ data class CashJournalEntryDto(
     val entryType: String = "BANK_TO_CASH",
     val account: String = "BOTH",
     val amount: Double = 0.0,
+    val note: String = "",
+    val fromAccountId: String = "",
+    val fromAccountName: String = "",
+    val toAccountId: String = "",
+    val toAccountName: String = "",
+    val incomeCategory: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class FinancialAccountDto(
+    val id: String = "",
+    val name: String = "",
+    val accountType: String = "CASH",
+    val bankName: String = "",
+    val accountNumber: String = "",
+    val accountHolderName: String = "",
+    val initialBalance: Double = 0.0,
+    val defaultQuickPay: Boolean = false,
+    val archived: Boolean = false,
+    val linkedStaffId: String = "",
+    val linkedStaffName: String = "",
+    val sortOrder: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class NonOperationalEntryDto(
+    val id: String = "",
+    val entryDateMillis: Long = 0L,
+    val entryType: String = "CAPEX",
+    val title: String = "",
+    val assetCategory: String = "",
+    val fundingSource: String = "CASH",
+    val accountId: String = "",
+    val accountName: String = "",
+    val amount: Double = 0.0,
     val note: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class WeighingRecordDto(
+    val id: String = "",
+    val recordDateMillis: Long = 0L,
+    val gridCapacity: Long = 300L,
+    val partyName: String = "",
+    val commodityName: String = "",
+    val weights: List<Double> = emptyList(),
+    val weightCellIndices: List<Long> = emptyList(),
+    val grossWeightKg: Double = 0.0,
+    val sackCount: Long = 0L,
+    val sackTarePerSackKg: Double = 0.0,
+    val autoSackDeductionKg: Double = 0.0,
+    val moistureDeductionKg: Double = 0.0,
+    val dirtDeductionKg: Double = 0.0,
+    val netWeightKg: Double = 0.0,
+    val note: String = "",
+    val sourceDeviceName: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -245,6 +348,7 @@ data class StoreProductDto(
     val openingStockDateMillis: Long = 0L,
     val referenceBuyPrice: Double = 0.0,
     val referenceSellPrice: Double = 0.0,
+    val hasPhoto: Boolean = false,
     val archived: Boolean = false
 )
 
@@ -275,6 +379,8 @@ data class StorePurchaseDto(
     val cashAccountName: String = "",
     val bankAccountId: String = "",
     val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocationDto> = emptyList(),
     val note: String = ""
 )
 
@@ -311,11 +417,14 @@ data class StoreSaleDto(
     val noteOffsets: List<NoteOffsetRecordDto> = emptyList(),
     val fifoCostTotal: Double = 0.0,
     val approvalStatus: String = "APPROVED",
+    val createdByUid: String = "",
     val createdByName: String = "",
     val cashAccountId: String = "",
     val cashAccountName: String = "",
     val bankAccountId: String = "",
     val bankAccountName: String = "",
+    val bankTransferDetail: String = "",
+    val paymentAllocations: List<PaymentAllocationDto> = emptyList(),
     val note: String = "",
     val deferredDelivery: Boolean = false,
     val documentationPhotoFileName: String = "",
@@ -394,16 +503,20 @@ data class FullBackupArchive(
     val storePurchases: List<StorePurchaseDto> = emptyList(),
     val storeSales: List<StoreSaleDto> = emptyList(),
     val storeDeliveryNotes: List<DeliveryNoteDto> = emptyList(),
-    val storeStockAdjustments: List<StoreStockAdjustmentDto> = emptyList()
+    val storeStockAdjustments: List<StoreStockAdjustmentDto> = emptyList(),
+    val financialAccounts: List<FinancialAccountDto> = emptyList(),
+    val nonOperationalEntries: List<NonOperationalEntryDto> = emptyList(),
+    val weighingRecords: List<WeighingRecordDto> = emptyList()
 ) {
     val totalRecords: Int
         get() = commodities.size + contacts.size + transactions.size + sales.size +
             debtEntries.size + weighingDrafts.size + expenses.size + cashJournals.size +
             storeProducts.size + storePurchases.size + storeSales.size +
-            storeDeliveryNotes.size + storeStockAdjustments.size
+            storeDeliveryNotes.size + storeStockAdjustments.size +
+            financialAccounts.size + nonOperationalEntries.size + weighingRecords.size
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }
 
@@ -420,7 +533,15 @@ object BackupJsonCodec {
     val draftAdapter by lazy { moshi.adapter(WeighingDraftDto::class.java) }
     val expenseAdapter by lazy { moshi.adapter(ExpenseEntryDto::class.java) }
     val cashJournalAdapter by lazy { moshi.adapter(CashJournalEntryDto::class.java) }
+    val financialAccountAdapter by lazy { moshi.adapter(FinancialAccountDto::class.java) }
+    val nonOperationalAdapter by lazy { moshi.adapter(NonOperationalEntryDto::class.java) }
+    val weighingRecordAdapter by lazy { moshi.adapter(WeighingRecordDto::class.java) }
     val deviceAdapter by lazy { moshi.adapter(DeviceAccessDto::class.java) }
+    val storeProductAdapter by lazy { moshi.adapter(StoreProductDto::class.java) }
+    val storePurchaseAdapter by lazy { moshi.adapter(StorePurchaseDto::class.java) }
+    val storeSaleAdapter by lazy { moshi.adapter(StoreSaleDto::class.java) }
+    val deliveryNoteAdapter by lazy { moshi.adapter(DeliveryNoteDto::class.java) }
+    val storeAdjustmentAdapter by lazy { moshi.adapter(StoreStockAdjustmentDto::class.java) }
     val archiveAdapter by lazy { moshi.adapter(FullBackupArchive::class.java).indent("  ") }
     val archiveCompactAdapter by lazy { moshi.adapter(FullBackupArchive::class.java) }
 
@@ -440,7 +561,12 @@ fun BusinessProfile.toDto(): BusinessProfileDto = BusinessProfileDto(
     businessPhone = businessPhone,
     appsScriptUrl = appsScriptUrl,
     initialCashBalance = initialCashBalance,
-    initialBankBalance = initialBankBalance
+    initialBankBalance = initialBankBalance,
+    adminPinHash = adminPinHash,
+    adminPinSalt = adminPinSalt,
+    weighingOnlyMode = weighingOnlyMode,
+    defaultStaffAllowEceran = defaultStaffAllowEceran,
+    createdAtMillis = createdAt?.toDate()?.time
 )
 
 fun BusinessProfileDto.toModel(userId: String): BusinessProfile = BusinessProfile(
@@ -451,7 +577,12 @@ fun BusinessProfileDto.toModel(userId: String): BusinessProfile = BusinessProfil
     businessPhone = businessPhone,
     appsScriptUrl = appsScriptUrl,
     initialCashBalance = initialCashBalance,
-    initialBankBalance = initialBankBalance
+    initialBankBalance = initialBankBalance,
+    adminPinHash = adminPinHash,
+    adminPinSalt = adminPinSalt,
+    weighingOnlyMode = weighingOnlyMode,
+    defaultStaffAllowEceran = defaultStaffAllowEceran,
+    createdAt = createdAtMillis?.let { Timestamp(Date(it)) }
 )
 
 fun CommodityConfig.toDto(): CommodityConfigDto = CommodityConfigDto(
@@ -491,6 +622,22 @@ fun NoteOffsetRecordDto.toModel(): NoteOffsetRecord = NoteOffsetRecord(
     note = note
 )
 
+fun PaymentAllocation.toDto(): PaymentAllocationDto = PaymentAllocationDto(
+    accountId = accountId,
+    accountName = accountName,
+    accountType = accountType,
+    amount = amount,
+    bankTransferDetail = bankTransferDetail
+)
+
+fun PaymentAllocationDto.toModel(): PaymentAllocation = PaymentAllocation(
+    accountId = accountId,
+    accountName = accountName,
+    accountType = accountType,
+    amount = amount,
+    bankTransferDetail = bankTransferDetail
+)
+
 fun WeighingTransaction.toDto(): WeighingTransactionDto = WeighingTransactionDto(
     id = id,
     transactionDateMillis = transactionDateMillis,
@@ -513,6 +660,12 @@ fun WeighingTransaction.toDto(): WeighingTransactionDto = WeighingTransactionDto
     bankPaid = bankPaid,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toDto() },
     noteOffsets = noteOffsets.map { it.toDto() }
 )
 
@@ -539,6 +692,12 @@ fun WeighingTransactionDto.toModel(userId: String): WeighingTransaction = Weighi
     bankPaid = bankPaid,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toModel() },
     noteOffsets = noteOffsets.map { it.toModel() }
 )
 
@@ -559,6 +718,12 @@ fun SalesTransaction.toDto(): SalesTransactionDto = SalesTransactionDto(
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toDto() },
     noteOffsets = noteOffsets.map { it.toDto() },
     weights = weights,
     weightCellIndices = weightCellIndices,
@@ -589,6 +754,12 @@ fun SalesTransactionDto.toModel(userId: String): SalesTransaction = SalesTransac
     bankReceived = bankReceived,
     unpaidAmount = unpaidAmount,
     settledAmount = settledAmount,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toModel() },
     noteOffsets = noteOffsets.map { it.toModel() },
     weights = weights,
     weightCellIndices = weightCellIndices,
@@ -622,7 +793,13 @@ fun CustomerContact.toDto(): CustomerContactDto = CustomerContactDto(
     address = address,
     phone = phone,
     initialReceivable = initialReceivable,
-    initialPayable = initialPayable
+    initialPayable = initialPayable,
+    bankName = bankName,
+    bankAccountNumber = bankAccountNumber,
+    bankAccountHolder = bankAccountHolder,
+    extraAddresses = extraAddresses,
+    voiceAlias = voiceAlias,
+    voiceSignature = voiceSignature
 )
 
 fun CustomerContactDto.toModel(userId: String): CustomerContact = CustomerContact(
@@ -634,7 +811,13 @@ fun CustomerContactDto.toModel(userId: String): CustomerContact = CustomerContac
     address = address,
     phone = phone,
     initialReceivable = initialReceivable,
-    initialPayable = initialPayable
+    initialPayable = initialPayable,
+    bankName = bankName,
+    bankAccountNumber = bankAccountNumber,
+    bankAccountHolder = bankAccountHolder,
+    extraAddresses = extraAddresses,
+    voiceAlias = voiceAlias,
+    voiceSignature = voiceSignature
 )
 
 fun DebtLedgerEntry.toDto(): DebtLedgerEntryDto = DebtLedgerEntryDto(
@@ -646,7 +829,12 @@ fun DebtLedgerEntry.toDto(): DebtLedgerEntryDto = DebtLedgerEntryDto(
     amount = amount,
     entryDateMillis = entryDateMillis,
     note = note,
-    noteAllocations = noteAllocations
+    noteAllocations = noteAllocations,
+    accountId = accountId,
+    accountName = accountName,
+    bankTransferDetail = bankTransferDetail,
+    sourceModule = sourceModule,
+    relatedOrderId = relatedOrderId
 )
 
 fun DebtLedgerEntryDto.toModel(userId: String): DebtLedgerEntry = DebtLedgerEntry(
@@ -659,7 +847,12 @@ fun DebtLedgerEntryDto.toModel(userId: String): DebtLedgerEntry = DebtLedgerEntr
     amount = amount,
     entryDateMillis = entryDateMillis,
     note = note,
-    noteAllocations = noteAllocations
+    noteAllocations = noteAllocations,
+    accountId = accountId,
+    accountName = accountName,
+    bankTransferDetail = bankTransferDetail,
+    sourceModule = sourceModule,
+    relatedOrderId = relatedOrderId
 )
 
 fun com.example.data.model.WeighingDraftOriginalSnapshot.toDto(): WeighingDraftOriginalSnapshotDto =
@@ -785,7 +978,12 @@ fun ExpenseEntry.toDto(): ExpenseEntryDto = ExpenseEntryDto(
     categoryName = categoryName,
     amount = amount,
     paymentMethod = paymentMethod,
-    note = note
+    note = note,
+    accountId = accountId,
+    accountName = accountName,
+    nonCashAdjustment = nonCashAdjustment,
+    sourceModule = sourceModule,
+    linkedAdjustmentId = linkedAdjustmentId
 )
 
 fun ExpenseEntryDto.toModel(userId: String): ExpenseEntry = ExpenseEntry(
@@ -795,7 +993,12 @@ fun ExpenseEntryDto.toModel(userId: String): ExpenseEntry = ExpenseEntry(
     categoryName = categoryName,
     amount = amount,
     paymentMethod = paymentMethod,
-    note = note
+    note = note,
+    accountId = accountId,
+    accountName = accountName,
+    nonCashAdjustment = nonCashAdjustment,
+    sourceModule = sourceModule,
+    linkedAdjustmentId = linkedAdjustmentId
 )
 
 fun DeviceAccess.toDto(): DeviceAccessDto = DeviceAccessDto(
@@ -821,7 +1024,12 @@ fun CashJournalEntry.toDto(): CashJournalEntryDto = CashJournalEntryDto(
     entryType = entryType,
     account = account,
     amount = amount,
-    note = note
+    note = note,
+    fromAccountId = fromAccountId,
+    fromAccountName = fromAccountName,
+    toAccountId = toAccountId,
+    toAccountName = toAccountName,
+    incomeCategory = incomeCategory
 )
 
 fun CashJournalEntryDto.toModel(userId: String): CashJournalEntry = CashJournalEntry(
@@ -831,7 +1039,109 @@ fun CashJournalEntryDto.toModel(userId: String): CashJournalEntry = CashJournalE
     entryType = entryType,
     account = account,
     amount = amount,
+    note = note,
+    fromAccountId = fromAccountId,
+    fromAccountName = fromAccountName,
+    toAccountId = toAccountId,
+    toAccountName = toAccountName,
+    incomeCategory = incomeCategory
+)
+
+fun FinancialAccount.toDto(): FinancialAccountDto = FinancialAccountDto(
+    id = id,
+    name = name,
+    accountType = accountType,
+    bankName = bankName,
+    accountNumber = accountNumber,
+    accountHolderName = accountHolderName,
+    initialBalance = initialBalance,
+    defaultQuickPay = defaultQuickPay,
+    archived = archived,
+    linkedStaffId = linkedStaffId,
+    linkedStaffName = linkedStaffName,
+    sortOrder = sortOrder
+)
+
+fun FinancialAccountDto.toModel(userId: String): FinancialAccount = FinancialAccount(
+    id = id,
+    userId = userId,
+    name = name,
+    accountType = accountType,
+    bankName = bankName,
+    accountNumber = accountNumber,
+    accountHolderName = accountHolderName,
+    initialBalance = initialBalance,
+    defaultQuickPay = defaultQuickPay,
+    archived = archived,
+    linkedStaffId = linkedStaffId,
+    linkedStaffName = linkedStaffName,
+    sortOrder = sortOrder
+)
+
+fun NonOperationalEntry.toDto(): NonOperationalEntryDto = NonOperationalEntryDto(
+    id = id,
+    entryDateMillis = entryDateMillis,
+    entryType = entryType,
+    title = title,
+    assetCategory = assetCategory,
+    fundingSource = fundingSource,
+    accountId = accountId,
+    accountName = accountName,
+    amount = amount,
     note = note
+)
+
+fun NonOperationalEntryDto.toModel(userId: String): NonOperationalEntry = NonOperationalEntry(
+    id = id,
+    userId = userId,
+    entryDateMillis = entryDateMillis,
+    entryType = entryType,
+    title = title,
+    assetCategory = assetCategory,
+    fundingSource = fundingSource,
+    accountId = accountId,
+    accountName = accountName,
+    amount = amount,
+    note = note
+)
+
+fun WeighingRecord.toDto(): WeighingRecordDto = WeighingRecordDto(
+    id = id,
+    recordDateMillis = recordDateMillis,
+    gridCapacity = gridCapacity,
+    partyName = partyName,
+    commodityName = commodityName,
+    weights = weights,
+    weightCellIndices = weightCellIndices,
+    grossWeightKg = grossWeightKg,
+    sackCount = sackCount,
+    sackTarePerSackKg = sackTarePerSackKg,
+    autoSackDeductionKg = autoSackDeductionKg,
+    moistureDeductionKg = moistureDeductionKg,
+    dirtDeductionKg = dirtDeductionKg,
+    netWeightKg = netWeightKg,
+    note = note,
+    sourceDeviceName = sourceDeviceName
+)
+
+fun WeighingRecordDto.toModel(userId: String): WeighingRecord = WeighingRecord(
+    id = id,
+    userId = userId,
+    recordDateMillis = recordDateMillis,
+    gridCapacity = gridCapacity,
+    partyName = partyName,
+    commodityName = commodityName,
+    weights = weights,
+    weightCellIndices = weightCellIndices,
+    grossWeightKg = grossWeightKg,
+    sackCount = sackCount,
+    sackTarePerSackKg = sackTarePerSackKg,
+    autoSackDeductionKg = autoSackDeductionKg,
+    moistureDeductionKg = moistureDeductionKg,
+    dirtDeductionKg = dirtDeductionKg,
+    netWeightKg = netWeightKg,
+    note = note,
+    sourceDeviceName = sourceDeviceName
 )
 
 fun StoreProduct.toDto(): StoreProductDto = StoreProductDto(
@@ -844,6 +1154,23 @@ fun StoreProduct.toDto(): StoreProductDto = StoreProductDto(
     openingStockDateMillis = openingStockDateMillis,
     referenceBuyPrice = referenceBuyPrice,
     referenceSellPrice = referenceSellPrice,
+    hasPhoto = hasPhoto || photoBase64.isNotBlank(),
+    archived = archived
+)
+
+fun StoreProductDto.toModel(userId: String): StoreProduct = StoreProduct(
+    id = id,
+    userId = userId,
+    name = name,
+    unit = unit,
+    stockQty = stockQty,
+    openingStockQty = openingStockQty,
+    openingUnitCost = openingUnitCost,
+    openingStockDateMillis = openingStockDateMillis,
+    referenceBuyPrice = referenceBuyPrice,
+    referenceSellPrice = referenceSellPrice,
+    photoBase64 = "",
+    hasPhoto = hasPhoto,
     archived = archived
 )
 
@@ -865,6 +1192,32 @@ fun StorePurchase.toDto(): StorePurchaseDto = StorePurchaseDto(
     cashAccountName = cashAccountName,
     bankAccountId = bankAccountId,
     bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toDto() },
+    note = note
+)
+
+fun StorePurchaseDto.toModel(userId: String): StorePurchase = StorePurchase(
+    id = id,
+    userId = userId,
+    voucherNumber = voucherNumber,
+    purchaseDateMillis = purchaseDateMillis,
+    supplierName = supplierName,
+    items = items.map {
+        StorePurchaseItem(it.productId, it.productName, it.unit, it.qty, it.buyPrice, it.subtotal)
+    },
+    totalAmount = totalAmount,
+    cashPaid = cashPaid,
+    bankPaid = bankPaid,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toModel() },
+    noteOffsets = noteOffsets.map { it.toModel() },
     note = note
 )
 
@@ -891,15 +1244,56 @@ fun StoreSale.toDto(): StoreSaleDto = StoreSaleDto(
     noteOffsets = noteOffsets.map { it.toDto() },
     fifoCostTotal = fifoCostTotal,
     approvalStatus = approvalStatus,
+    createdByUid = createdByUid,
     createdByName = createdByName,
     cashAccountId = cashAccountId,
     cashAccountName = cashAccountName,
     bankAccountId = bankAccountId,
     bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toDto() },
     note = note,
     deferredDelivery = deferredDelivery,
     documentationPhotoFileName = documentationPhotoFileName,
     documentationPhotoDriveFileId = documentationPhotoDriveFileId
+)
+
+fun StoreSaleDto.toModel(userId: String): StoreSale = StoreSale(
+    id = id,
+    userId = userId,
+    saleDateMillis = saleDateMillis,
+    orderNumber = orderNumber,
+    customerName = customerName,
+    customerAddress = customerAddress,
+    customerPhone = customerPhone,
+    quickCashSale = quickCashSale,
+    items = items.map {
+        StoreSaleItem(it.productId, it.productName, it.unit, it.qty, it.unitPrice, it.buyPrice, it.subtotal)
+    },
+    subtotalBeforeRounding = subtotalBeforeRounding,
+    roundingAdjustment = roundingAdjustment,
+    totalAmount = totalAmount,
+    fifoCostTotal = fifoCostTotal,
+    cashReceived = cashReceived,
+    bankReceived = bankReceived,
+    unpaidAmount = unpaidAmount,
+    settledAmount = settledAmount,
+    cashTendered = cashTendered,
+    cashChange = cashChange,
+    approvalStatus = approvalStatus,
+    createdByUid = createdByUid,
+    createdByName = createdByName,
+    cashAccountId = cashAccountId,
+    cashAccountName = cashAccountName,
+    bankAccountId = bankAccountId,
+    bankAccountName = bankAccountName,
+    bankTransferDetail = bankTransferDetail,
+    paymentAllocations = paymentAllocations.map { it.toModel() },
+    noteOffsets = noteOffsets.map { it.toModel() },
+    deferredDelivery = deferredDelivery,
+    documentationPhotoFileName = documentationPhotoFileName,
+    documentationPhotoDriveFileId = documentationPhotoDriveFileId,
+    note = note
 )
 
 fun DeliveryNote.toDto(): DeliveryNoteDto = DeliveryNoteDto(
@@ -925,8 +1319,53 @@ fun DeliveryNote.toDto(): DeliveryNoteDto = DeliveryNoteDto(
     forwardedDeductionNote = forwardedDeductionNote
 )
 
+fun DeliveryNoteDto.toModel(userId: String): DeliveryNote = DeliveryNote(
+    id = id,
+    userId = userId,
+    deliveryNumber = deliveryNumber,
+    saleId = saleId,
+    deliveryDateMillis = deliveryDateMillis,
+    customerName = customerName,
+    recipientName = recipientName,
+    destinationAddress = destinationAddress,
+    recipientPhone = recipientPhone,
+    items = items.map {
+        DeliveryNoteItem(it.productId, it.productName, it.unit, it.orderedQty, it.deliveredQty)
+    },
+    partialDelivery = partialDelivery,
+    deferredDeliveryOrder = deferredDeliveryOrder,
+    documentationPhotoFileName = documentationPhotoFileName,
+    documentationPhotoDriveFileId = documentationPhotoDriveFileId,
+    createdByName = createdByName,
+    note = note,
+    printCount = printCount.toInt(),
+    lastPrintedAtMillis = lastPrintedAtMillis,
+    forwardedDeductionNote = forwardedDeductionNote
+)
+
 fun StoreStockAdjustment.toDto(): StoreStockAdjustmentDto = StoreStockAdjustmentDto(
     id = id,
+    adjustmentDateMillis = adjustmentDateMillis,
+    voucherNumber = voucherNumber,
+    adjustmentType = adjustmentType,
+    sourceProductId = sourceProductId,
+    sourceProductName = sourceProductName,
+    sourceUnit = sourceUnit,
+    sourceQty = sourceQty,
+    sourceFifoUnitCost = sourceFifoUnitCost,
+    totalFifoCost = totalFifoCost,
+    targetProductId = targetProductId,
+    targetProductName = targetProductName,
+    targetUnit = targetUnit,
+    targetQty = targetQty,
+    targetDerivedUnitCost = targetDerivedUnitCost,
+    linkedExpenseId = linkedExpenseId,
+    reason = reason
+)
+
+fun StoreStockAdjustmentDto.toModel(userId: String): StoreStockAdjustment = StoreStockAdjustment(
+    id = id,
+    userId = userId,
     adjustmentDateMillis = adjustmentDateMillis,
     voucherNumber = voucherNumber,
     adjustmentType = adjustmentType,

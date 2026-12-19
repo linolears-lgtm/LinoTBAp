@@ -485,7 +485,9 @@ fun StaffLockedFlow(
                                             onSaveProduct = {},
                                             onDeleteProduct = {},
                                             onRecordStockLoss = { _, _, _ -> },
-                                            onRecordManufacture = { _, _, _, _, _ -> }
+                                            onRecordManufacture = { _, _, _, _, _ -> },
+                                            onLoadProductPhoto = { storeViewModel.loadProductPhotoBitmap(it) },
+                                            onLoadProductPhotoBase64 = { storeViewModel.loadProductPhotoBase64(it) }
                                         )
                                     }
                                 }

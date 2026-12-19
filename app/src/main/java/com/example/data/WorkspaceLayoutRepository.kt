@@ -135,6 +135,36 @@ class WorkspaceLayoutRepository(
         )
     }
 
+    suspend fun fetchUserLayoutPresetsOnce(workspaceUid: String): List<UserLayoutPreset> {
+        if (workspaceUid.isBlank()) return emptyList()
+        val path = "users/$workspaceUid/layoutPresets"
+        return try {
+            val snapshot = db.collection("users")
+                .document(workspaceUid)
+                .collection("layoutPresets")
+                .get()
+                .await()
+            snapshot.documents.mapNotNull { doc ->
+                val parsed = doc.toObject(
+                    UserLayoutPreset::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@mapNotNull null
+                parsed.copy(id = doc.id, slotId = parsed.slotId.ifBlank { doc.id })
+            }.sortedBy { it.slotId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreError = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val ex: Exception = firestoreError ?: e
+            if (auth.currentUser?.uid == workspaceUid) {
+                handleFirestoreError(ex, OperationType.LIST, path)
+            }
+            emptyList()
+        }
+    }
+
     fun observeCommunityGallery(limit: Long = 60L): Flow<List<PublicLayoutPreset>> = flow {
         if (auth.currentUser == null) {
             emit(emptyList())
@@ -168,6 +198,36 @@ class WorkspaceLayoutRepository(
                     emit(emptyList())
                 }
         )
+    }
+
+    suspend fun fetchCommunityGalleryOnce(limit: Long = 60L): List<PublicLayoutPreset> {
+        if (auth.currentUser == null) return emptyList()
+        val path = "publicLayoutPresets"
+        return try {
+            val snapshot = db.collection("publicLayoutPresets")
+                .orderBy("installCount", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(10L, 100L))
+                .get()
+                .await()
+            snapshot.documents.mapNotNull { doc ->
+                val parsed = doc.toObject(
+                    PublicLayoutPreset::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@mapNotNull null
+                parsed.copy(id = doc.id)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreError = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val ex: Exception = firestoreError ?: e
+            if (auth.currentUser != null) {
+                handleFirestoreError(ex, OperationType.LIST, path)
+            }
+            emptyList()
+        }
     }
 
     suspend fun saveUserLayoutPreset(

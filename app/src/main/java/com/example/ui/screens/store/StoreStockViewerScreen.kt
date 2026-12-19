@@ -70,10 +70,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,6 +146,8 @@ fun StoreStockViewerScreen(
         targetQty: Double,
         note: String
     ) -> Unit,
+    onLoadProductPhoto: (suspend (StoreProduct) -> Bitmap?)? = null,
+    onLoadProductPhotoBase64: (suspend (StoreProduct) -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     var filterState by remember { mutableStateOf(StockFilterState()) }
@@ -567,6 +573,7 @@ fun StoreStockViewerScreen(
                                         summary = sum,
                                         displayMode = stockDisplayMode,
                                         isStaffRole = isStaffRole,
+                                        onLoadProductPhoto = onLoadProductPhoto,
                                         onOpenHistory = { onOpenProductHistory(rawProduct) },
                                         onEdit = {
                                             if (!canAdminWrite) {
@@ -602,6 +609,7 @@ fun StoreStockViewerScreen(
             initial = editingProduct,
             currentClosingQty = editingProduct?.let { stockSummaries[it.id]?.closingQty ?: it.stockQty },
             availableUnits = availableUnits,
+            onLoadProductPhotoBase64 = onLoadProductPhotoBase64,
             onOpenManageUnits = if (!isStaffRole && onAddUnit != null && onRenameUnit != null) {
                 { showManageUnitsDialog = true }
             } else null,
@@ -681,12 +689,24 @@ private fun StoreProductCard(
     summary: StoreProductLedgerSummary?,
     displayMode: StoreStockDisplayMode,
     isStaffRole: Boolean,
+    onLoadProductPhoto: (suspend (StoreProduct) -> Bitmap?)? = null,
     onOpenHistory: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val decodedPhoto = remember(product.photoBase64) {
-        decodeProductPhoto(product.photoBase64)
+    val decodedPhoto by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = product.id,
+        key2 = product.hasPhoto,
+        key3 = product.photoBase64
+    ) {
+        value = if (onLoadProductPhoto != null) {
+            onLoadProductPhoto(product)
+        } else if (product.photoBase64.isNotBlank()) {
+            withContext(Dispatchers.IO) { decodeProductPhoto(product.photoBase64) }
+        } else {
+            null
+        }
     }
     val bookQty = summary?.closingQty ?: product.stockQty
     val pendingDoQty = summary?.pendingDeferredDeliveryQty ?: 0.0
@@ -722,9 +742,10 @@ private fun StoreProductCard(
                     .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.Center
             ) {
-                if (decodedPhoto != null) {
+                val photoBitmap = decodedPhoto
+                if (photoBitmap != null) {
                     Image(
-                        bitmap = decodedPhoto.asImageBitmap(),
+                        bitmap = photoBitmap.asImageBitmap(),
                         contentDescription = product.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -827,6 +848,7 @@ private fun StoreProductFormDialog(
     initial: StoreProduct?,
     currentClosingQty: Double?,
     availableUnits: List<String> = UNIT_SUGGESTIONS,
+    onLoadProductPhotoBase64: (suspend (StoreProduct) -> String)? = null,
     onOpenManageUnits: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onRequestEditOpeningStockWithPin: (StoreProduct) -> Unit,
@@ -851,13 +873,24 @@ private fun StoreProductFormDialog(
         mutableStateOf(initial?.referenceSellPrice?.takeIf { it > 0 }?.roundToLong()?.toString().orEmpty())
     }
     var photoBase64 by remember { mutableStateOf(initial?.photoBase64.orEmpty()) }
+    var photoTouched by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initial?.id, initial?.hasPhoto) {
+        if (initial != null && photoBase64.isEmpty() && initial.hasPhoto && !photoTouched && onLoadProductPhotoBase64 != null) {
+            val loaded = onLoadProductPhotoBase64(initial)
+            if (!photoTouched && loaded.isNotBlank()) {
+                photoBase64 = loaded
+            }
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             encodeCompressedProductPhoto(context, uri)?.let { encoded ->
+                photoTouched = true
                 photoBase64 = encoded
             }
         }
@@ -916,7 +949,10 @@ private fun StoreProductFormDialog(
                             modifier = Modifier.testTag("store_product_pick_photo_btn")
                         ) { Text(if (photoBase64.isEmpty()) "Pilih Foto" else "Ganti Foto") }
                         if (photoBase64.isNotEmpty()) {
-                            TextButton(onClick = { photoBase64 = "" }) {
+                            TextButton(onClick = {
+                                photoTouched = true
+                                photoBase64 = ""
+                            }) {
                                 Text("Hapus Foto", color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -1079,7 +1115,8 @@ private fun StoreProductFormDialog(
                             unit = cleanUnit,
                             referenceBuyPrice = buyVal,
                             referenceSellPrice = sellVal,
-                            photoBase64 = photoBase64
+                            photoBase64 = photoBase64,
+                            hasPhoto = photoBase64.isNotBlank() || (initial.hasPhoto && !photoTouched)
                         )
                     }
                     onSave(nextProduct)
@@ -1655,22 +1692,51 @@ internal fun decodeProductPhoto(base64: String): Bitmap? {
     }.getOrNull()
 }
 
+private const val MAX_PRODUCT_PHOTO_BASE64_CHARS = 65_000
+
 private fun encodeCompressedProductPhoto(context: Context, uri: Uri): String? = runCatching {
     val input = context.contentResolver.openInputStream(uri) ?: return null
     val original = input.use { BitmapFactory.decodeStream(it) } ?: return null
-    val maxDim = 360
-    val scale = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
-    val scaled = if (scale < 1f) {
-        Bitmap.createScaledBitmap(
-            original,
-            (original.width * scale).roundToInt().coerceAtLeast(1),
-            (original.height * scale).roundToInt().coerceAtLeast(1),
-            true
-        )
-    } else {
-        original
+
+    fun downscale(source: Bitmap, maxDim: Int): Bitmap {
+        val scale = minOf(maxDim.toFloat() / source.width, maxDim.toFloat() / source.height, 1f)
+        return if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                source,
+                (source.width * scale).roundToInt().coerceAtLeast(1),
+                (source.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            source
+        }
     }
-    val baos = ByteArrayOutputStream()
-    scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-    Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP).take(310_000)
+
+    fun tryEncodeWithinLimit(bitmap: Bitmap, qualities: List<Int>): String? {
+        val baos = ByteArrayOutputStream()
+        for (quality in qualities) {
+            baos.reset()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            if (encoded.length <= MAX_PRODUCT_PHOTO_BASE64_CHARS) {
+                return encoded
+            }
+        }
+        return null
+    }
+
+    val scaled256 = downscale(original, 256)
+    val primaryResult = tryEncodeWithinLimit(scaled256, listOf(72, 60, 50, 40, 32))
+    if (primaryResult != null) {
+        if (scaled256 !== original) scaled256.recycle()
+        original.recycle()
+        return@runCatching primaryResult
+    }
+
+    val scaled160 = downscale(scaled256, 160)
+    val fallbackResult = tryEncodeWithinLimit(scaled160, listOf(55, 42, 32))
+    if (scaled160 !== scaled256 && scaled160 !== original) scaled160.recycle()
+    if (scaled256 !== original) scaled256.recycle()
+    original.recycle()
+    fallbackResult
 }.getOrNull()

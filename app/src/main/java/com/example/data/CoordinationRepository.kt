@@ -18,6 +18,7 @@ import com.example.data.model.WeighingRecord
 import com.example.data.model.WorkspaceDirectoryEntry
 import com.example.data.model.WorkspacePublicInfo
 import com.example.util.PinSecurityHelper
+import com.example.util.SyncCollectionKeys
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -464,9 +465,23 @@ class CoordinationRepository(
         )
     }
 
+    suspend fun fetchWeighingRecordsDelta(
+        adminUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<WeighingRecord>> {
+        if (adminUid.isBlank()) return Result.success(DeltaFetchResult(emptyList(), sinceMillis))
+        return fetchCollectionDelta(
+            colRef = db.collection("users").document(adminUid).collection(SyncCollectionKeys.WEIGHING_RECORDS),
+            sinceMillis = sinceMillis
+        ) { doc ->
+            doc.toObject(WeighingRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
     suspend fun saveWeighingRecord(
         record: WeighingRecord,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<WeighingRecord> {
         return try {
             val uid = requireUserId()
@@ -506,7 +521,11 @@ class CoordinationRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val task = docRef.set(payload)
-            if (isOnline) task.await()
+            if (isOnline) {
+                task.await()
+            } else {
+                task.addOnSuccessListener { onCloudCommitted() }
+            }
 
             Result.success(
                 record.copy(
@@ -533,6 +552,7 @@ class CoordinationRepository(
                 .collection("weighingRecords").document(recordId)
                 .delete()
             if (isOnline) task.await()
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.WEIGHING_RECORDS, recordId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

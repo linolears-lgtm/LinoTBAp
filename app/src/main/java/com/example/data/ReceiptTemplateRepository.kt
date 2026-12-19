@@ -136,6 +136,37 @@ class ReceiptTemplateRepository(
         )
     }
 
+    suspend fun fetchTemplatesOnce(workspaceUid: String): List<ReceiptDesignPreset> {
+        if (workspaceUid.isBlank()) return emptyList()
+        val path = "users/$workspaceUid/receiptTemplates"
+        return try {
+            val snapshot = db.collection("users")
+                .document(workspaceUid)
+                .collection("receiptTemplates")
+                .orderBy("sortOrder", Query.Direction.ASCENDING)
+                .get()
+                .await()
+            snapshot.documents.mapNotNull { doc ->
+                val parsed = doc.toObject(
+                    ReceiptTemplateDocument::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@mapNotNull null
+                ReceiptDesignPreset.fromDocument(parsed.copy(id = doc.id))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val firestoreError = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val ex: Exception = firestoreError ?: e
+            if (auth.currentUser?.uid == workspaceUid) {
+                handleFirestoreError(ex, OperationType.LIST, path)
+            }
+            emptyList()
+        }
+    }
+
     suspend fun saveTemplate(
         preset: ReceiptDesignPreset,
         isOnline: Boolean

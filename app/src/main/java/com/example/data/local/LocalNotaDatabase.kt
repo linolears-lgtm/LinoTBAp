@@ -11,6 +11,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 object LocalCollectionType {
@@ -25,6 +27,14 @@ object LocalCollectionType {
     const val EXPENSES = "expenses"
     const val CASH_JOURNALS = "cash_journals"
     const val DEVICES = "devices"
+    const val FINANCIAL_ACCOUNTS = "financial_accounts"
+    const val NON_OPERATIONAL = "non_operational"
+    const val WEIGHING_RECORDS = "weighing_records"
+    const val STORE_PRODUCTS = "store_products"
+    const val STORE_PURCHASES = "store_purchases"
+    const val STORE_SALES = "store_sales"
+    const val DELIVERY_NOTES = "delivery_notes"
+    const val STORE_STOCK_ADJUSTMENTS = "store_stock_adjustments"
 }
 
 @Entity(
@@ -38,7 +48,8 @@ data class LocalRecordEntity(
     val recordId: String,
     val payloadJson: String,
     val sortTimestamp: Long,
-    val updatedAtMillis: Long
+    val updatedAtMillis: Long,
+    val pendingSync: Boolean = false
 )
 
 data class CollectionCountRow(
@@ -78,6 +89,15 @@ interface LocalRecordDao {
     @Query("DELETE FROM local_records WHERE userId = :userId AND collectionType = :collectionType AND recordId = :recordId")
     suspend fun deleteById(userId: String, collectionType: String, recordId: String)
 
+    @Query("DELETE FROM local_records WHERE userId = :userId AND collectionType = :collectionType AND recordId IN (:recordIds)")
+    suspend fun deleteByIds(userId: String, collectionType: String, recordIds: List<String>)
+
+    @Query("UPDATE local_records SET pendingSync = 0 WHERE userId = :userId AND collectionType = :collectionType AND recordId = :recordId")
+    suspend fun markSynced(userId: String, collectionType: String, recordId: String)
+
+    @Query("SELECT COUNT(*) FROM local_records WHERE userId = :userId AND collectionType != 'business_profile' AND collectionType != 'devices'")
+    suspend fun countDataRecordsForUser(userId: String): Int
+
     @Transaction
     suspend fun replaceCollection(
         userId: String,
@@ -93,7 +113,7 @@ interface LocalRecordDao {
 
 @Database(
     entities = [LocalRecordEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class LocalNotaDatabase : RoomDatabase() {
@@ -101,6 +121,12 @@ abstract class LocalNotaDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "nota_timbang_local.db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_records ADD COLUMN pendingSync INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         @Volatile
         private var INSTANCE: LocalNotaDatabase? = null
@@ -112,6 +138,7 @@ abstract class LocalNotaDatabase : RoomDatabase() {
                     LocalNotaDatabase::class.java,
                     DATABASE_NAME
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

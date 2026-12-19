@@ -57,6 +57,15 @@ class SubscriptionManager(
     private var currentUid: String? = null
 
     @Volatile
+    private var lastValidatedUid: String? = null
+
+    @Volatile
+    private var lastValidatedAtMillis: Long = 0L
+
+    @Volatile
+    private var isValidationInFlight: Boolean = false
+
+    @Volatile
     private var monthlyProductDetails: ProductDetails? = null
 
     @Volatile
@@ -299,11 +308,22 @@ class SubscriptionManager(
 
     /**
      * Called on sign-in AND on every `MainActivity.onResume()` to validate trial/subscription
-     * against authoritative Firestore server time and `registered_devices/{deviceId}`.
+     * against authoritative Firestore server time and `registered_devices/{deviceId}`,
+     * throttled to at most once every 30 minutes per user to conserve Firestore reads.
      */
-    fun validateOnResume(uid: String) {
+    fun validateOnResume(uid: String, force: Boolean = false) {
         if (uid.isBlank()) return
+        val nowMs = System.currentTimeMillis()
+        if (isValidationInFlight && currentUid == uid) return
+        if (!force &&
+            lastValidatedUid == uid &&
+            (nowMs - lastValidatedAtMillis) < VALIDATE_COOLDOWN_MILLIS &&
+            _uiState.value.status != SubscriptionStatus.EXPIRED
+        ) {
+            return
+        }
         currentUid = uid
+        isValidationInFlight = true
         scope.launch {
             _uiState.update { it.copy(isValidating = true) }
             try {
@@ -311,21 +331,36 @@ class SubscriptionManager(
                 val userRef = db.collection("users").document(uid)
                 val deviceRef = db.collection("registered_devices").document(deviceId)
 
-                // 1. Fetch authoritative server timestamp by touching updatedAt (or server read)
-                val serverNowMillis = fetchAuthoritativeServerTimeMillis(uid)
-
-                // 2. Read user doc from server (fallback to default if offline)
+                // 1. Read user doc once from server (fallback to cache if offline)
                 val userSnap = runCatching { userRef.get(Source.SERVER).await() }
                     .getOrElse { userRef.get().await() }
 
-                val deviceSnap = runCatching { deviceRef.get(Source.SERVER).await() }
-                    .getOrElse { deviceRef.get().await() }
+                val existingProfile = userSnap.toObject(BusinessProfile::class.java)
+                val existingStatusRaw = userSnap.getString("subscriptionStatus")
+                val existingTrialEndsAt = userSnap.getTimestamp("trialEndsAt")
+                val existingSubExpiry = userSnap.getTimestamp("subscriptionExpiryDate")
+                val existingProductId = userSnap.getString("activeProductId").orEmpty()
+                val existingUpdatedAtMillis = userSnap.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
 
-                val deviceFirstUid = deviceSnap.getString("firstUid").orEmpty()
-                val isDeviceAbuse = deviceSnap.exists() && deviceFirstUid.isNotBlank() && deviceFirstUid != uid
+                val isAlreadyVerifiedActiveSubscriber = existingTrialEndsAt != null &&
+                    existingProfile?.deviceId == deviceId &&
+                    existingStatusRaw == SubscriptionStatus.ACTIVE.raw
+
+                val deviceSnap = if (isAlreadyVerifiedActiveSubscriber) {
+                    null
+                } else {
+                    runCatching { deviceRef.get(Source.SERVER).await() }
+                        .getOrElse { deviceRef.get().await() }
+                }
+
+                val deviceFirstUid = deviceSnap?.getString("firstUid").orEmpty()
+                val isDeviceAbuse = deviceSnap != null &&
+                    deviceSnap.exists() &&
+                    deviceFirstUid.isNotBlank() &&
+                    deviceFirstUid != uid
 
                 // Register device if unclaimed
-                if (!deviceSnap.exists()) {
+                if (deviceSnap != null && !deviceSnap.exists()) {
                     runCatching {
                         deviceRef.set(
                             mapOf(
@@ -337,11 +372,14 @@ class SubscriptionManager(
                     }
                 }
 
-                val existingProfile = userSnap.toObject(BusinessProfile::class.java)
-                val existingStatusRaw = userSnap.getString("subscriptionStatus")
-                val existingTrialEndsAt = userSnap.getTimestamp("trialEndsAt")
-                val existingSubExpiry = userSnap.getTimestamp("subscriptionExpiryDate")
-                val existingProductId = userSnap.getString("activeProductId").orEmpty()
+                val localClockNow = System.currentTimeMillis()
+                val needsServerClockProbe = existingTrialEndsAt == null ||
+                    (existingUpdatedAtMillis - localClockNow) > CLOCK_ROLLBACK_TOLERANCE_MILLIS
+                val serverNowMillis = if (needsServerClockProbe) {
+                    fetchAuthoritativeServerTimeMillis(uid)
+                } else {
+                    maxOf(localClockNow, existingUpdatedAtMillis)
+                }
 
                 // First-time trial initialization on user document
                 if (existingTrialEndsAt == null) {
@@ -427,10 +465,15 @@ class SubscriptionManager(
                     }
                 }
 
+                lastValidatedUid = uid
+                lastValidatedAtMillis = System.currentTimeMillis()
+
                 // Also sync Play Billing active purchases in background
                 queryActivePurchasesAndSync(userTriggered = false)
             } catch (_: Exception) {
                 _uiState.update { it.copy(isValidating = false) }
+            } finally {
+                isValidationInFlight = false
             }
         }
     }
@@ -463,6 +506,8 @@ class SubscriptionManager(
     }
 
     companion object {
+        private const val VALIDATE_COOLDOWN_MILLIS: Long = 30L * 60L * 1000L
+        private const val CLOCK_ROLLBACK_TOLERANCE_MILLIS: Long = 10L * 60L * 1000L
         /** Easily adjustable constant for testing (e.g. change to 0 or short window during QA). */
         const val TRIAL_DURATION_DAYS: Long = 90L
         const val PRODUCT_ID_MONTHLY = "premium_monthly"

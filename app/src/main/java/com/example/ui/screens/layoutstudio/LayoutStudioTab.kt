@@ -86,8 +86,13 @@ fun LayoutStudioTab(
     val activeSlotId by appViewModel.activeLayoutPresetId.collectAsStateWithLifecycle()
     val activeConfig by appViewModel.activeLayoutConfig.collectAsStateWithLifecycle()
     val communityPresets by appViewModel.communityLayoutPresets.collectAsStateWithLifecycle()
+    val isLoadingCommunityGallery by appViewModel.isLoadingCommunityGallery.collectAsStateWithLifecycle()
     val unseenAddOnWidgets by appViewModel.unseenAddOnWidgets.collectAsStateWithLifecycle()
     val businessProfile by appViewModel.businessProfile.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        appViewModel.refreshUserLayoutPresets()
+    }
 
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var activeDashboardHost by remember { mutableStateOf(WidgetHostTarget.DASHBOARD_HASIL_BUMI) }
@@ -99,6 +104,12 @@ fun LayoutStudioTab(
 
     var showSaveDialog by remember { mutableStateOf(false) }
     var showDeleteSlotDialog by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedSubTab) {
+        if (LayoutStudioSubTab.entries[selectedSubTab] == LayoutStudioSubTab.GALLERY) {
+            appViewModel.loadCommunityGalleryIfNeeded()
+        }
+    }
 
     LaunchedEffect(activeConfig, activeSlotId) {
         if (!hasLocalDraftChanges) {
@@ -438,6 +449,8 @@ fun LayoutStudioTab(
                         LayoutStudioSubTab.GALLERY -> LayoutCommunityGalleryPanel(
                             communityPresets = communityPresets,
                             userPresets = userPresets,
+                            isLoading = isLoadingCommunityGallery,
+                            onRefresh = { appViewModel.loadCommunityGalleryIfNeeded(force = true) },
                             onInstallPreset = { publicPreset, targetSlot ->
                                 hasLocalDraftChanges = false
                                 appViewModel.installCommunityLayoutPreset(

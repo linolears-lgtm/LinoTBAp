@@ -28,9 +28,12 @@ import com.example.data.model.SyncedWeighingDraft
 import com.example.data.model.WeighingDraft
 import com.example.data.model.WeighingTransaction
 import com.example.domain.CrossNoteOffsetPlan
+import com.example.util.SyncCollectionKeys
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import java.util.Locale
 
 class NotaRepository(
@@ -92,6 +96,16 @@ class NotaRepository(
         )
     }
 
+    private suspend fun resolveProfileExists(
+        docRef: DocumentReference,
+        existingProfile: BusinessProfile?,
+        isOnline: Boolean
+    ): Boolean {
+        if (existingProfile?.createdAt != null) return true
+        if (!isOnline) return false
+        return runCatching { docRef.get().await().exists() }.getOrDefault(false)
+    }
+
     suspend fun saveBusinessProfile(
         businessName: String,
         businessAddress: String,
@@ -110,7 +124,7 @@ class NotaRepository(
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
 
-            val exists = existingProfile?.createdAt != null
+            val exists = resolveProfileExists(docRef, existingProfile, isOnline = true)
             if (exists) {
                 docRef.update(
                     mapOf(
@@ -159,7 +173,7 @@ class NotaRepository(
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
 
-            val exists = existingProfile?.createdAt != null
+            val exists = resolveProfileExists(docRef, existingProfile, isOnline)
             val task = if (exists) {
                 docRef.update(
                     mapOf(
@@ -215,7 +229,7 @@ class NotaRepository(
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
 
-            val exists = existingProfile?.createdAt != null
+            val exists = resolveProfileExists(docRef, existingProfile, isOnline)
             val task = if (exists) {
                 docRef.update(
                     mapOf(
@@ -268,7 +282,7 @@ class NotaRepository(
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
-            val exists = existingProfile?.createdAt != null
+            val exists = resolveProfileExists(docRef, existingProfile, isOnline)
             val task = if (exists) {
                 docRef.update(
                     mapOf(
@@ -471,6 +485,9 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            if (seedRemainingIfEmpty.isEmpty() && commodityId.isNotBlank() && !commodityId.startsWith("default_")) {
+                writeTombstoneBestEffort(db, uid, SyncCollectionKeys.COMMODITIES, commodityId, isOnline)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -582,7 +599,8 @@ class NotaRepository(
         transaction: WeighingTransaction,
         knownSellers: Set<String>,
         knownCommodities: Set<String>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<WeighingTransaction> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/transactions"
         return try {
@@ -696,6 +714,7 @@ class NotaRepository(
             if (isOnline) {
                 commitTask.await()
             } else {
+                commitTask.addOnSuccessListener { onCloudCommitted() }
                 commitTask.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.CREATE, docPath)
                 }
@@ -733,6 +752,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.TRANSACTIONS, transactionId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -745,7 +765,8 @@ class NotaRepository(
     suspend fun saveSale(
         sale: SalesTransaction,
         knownBuyers: Set<String>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<SalesTransaction> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/sales"
         return try {
@@ -842,6 +863,7 @@ class NotaRepository(
             if (isOnline) {
                 commitTask.await()
             } else {
+                commitTask.addOnSuccessListener { onCloudCommitted() }
                 commitTask.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.CREATE, docPath)
                 }
@@ -879,6 +901,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.SALES, saleId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1093,6 +1116,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.CONTACTS, contactId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1399,6 +1423,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.DEBT_ENTRIES, entryId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1838,7 +1863,8 @@ class NotaRepository(
     suspend fun saveExpense(
         entry: ExpenseEntry,
         knownCategories: Set<String>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<ExpenseEntry> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/expenses"
         return try {
@@ -1892,6 +1918,7 @@ class NotaRepository(
             if (isOnline) {
                 commitTask.await()
             } else {
+                commitTask.addOnSuccessListener { onCloudCommitted() }
                 commitTask.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.CREATE, docPath)
                 }
@@ -1919,7 +1946,8 @@ class NotaRepository(
     suspend fun updateExpense(
         entry: ExpenseEntry,
         knownCategories: Set<String>,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<ExpenseEntry> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/expenses/${entry.id}"
         return try {
@@ -1972,6 +2000,7 @@ class NotaRepository(
             if (isOnline) {
                 commitTask.await()
             } else {
+                commitTask.addOnSuccessListener { onCloudCommitted() }
                 commitTask.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.UPDATE, docPath)
                 }
@@ -2009,6 +2038,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.EXPENSES, expenseId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2052,7 +2082,8 @@ class NotaRepository(
 
     suspend fun saveCashJournal(
         entry: CashJournalEntry,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<CashJournalEntry> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cashJournals"
         return try {
@@ -2103,6 +2134,7 @@ class NotaRepository(
             if (isOnline) {
                 task.await()
             } else {
+                task.addOnSuccessListener { onCloudCommitted() }
                 task.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.CREATE, docPath)
                 }
@@ -2133,7 +2165,8 @@ class NotaRepository(
 
     suspend fun updateCashJournal(
         entry: CashJournalEntry,
-        isOnline: Boolean
+        isOnline: Boolean,
+        onCloudCommitted: () -> Unit = {}
     ): Result<CashJournalEntry> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cashJournals/${entry.id}"
         return try {
@@ -2183,6 +2216,7 @@ class NotaRepository(
             if (isOnline) {
                 task.await()
             } else {
+                task.addOnSuccessListener { onCloudCommitted() }
                 task.addOnFailureListener { err ->
                     handleFirestoreError(err, OperationType.UPDATE, docPath)
                 }
@@ -2226,6 +2260,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.CASH_JOURNALS, entryId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2557,6 +2592,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.FINANCIAL_ACCOUNTS, accountId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2669,6 +2705,7 @@ class NotaRepository(
                     handleFirestoreError(err, OperationType.DELETE, docPath)
                 }
             }
+            writeTombstoneBestEffort(db, uid, SyncCollectionKeys.NON_OPERATIONAL, entryId, isOnline)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2756,6 +2793,7 @@ class NotaRepository(
             val batch = db.batch()
             val idLocale = Locale("id", "ID")
 
+            val deletedOldIds = mutableListOf<String>()
             if (existingUnitCatalogEntries.isEmpty()) {
                 val replacedList = currentEffectiveUnits
                     .map { unit ->
@@ -2781,6 +2819,7 @@ class NotaRepository(
                     .filter { it.name.trim().equals(cleanOld, ignoreCase = true) && it.id.isNotBlank() }
                     .forEach { oldEntry ->
                         batch.delete(colRef.document(oldEntry.id))
+                        deletedOldIds += oldEntry.id
                     }
                 val newDocId = buildCatalogDocId(CatalogType.STORE_UNIT, cleanNew)
                 docPath = "users/$ownerUid/catalog/$newDocId"
@@ -2798,6 +2837,9 @@ class NotaRepository(
 
             val task = batch.commit()
             if (isOnline) task.await()
+            deletedOldIds.forEach { oldId ->
+                writeTombstoneBestEffort(db, ownerUid, SyncCollectionKeys.CATALOG, oldId, isOnline)
+            }
             Result.success(cleanNew)
         } catch (e: CancellationException) {
             throw e
@@ -2807,32 +2849,185 @@ class NotaRepository(
         }
     }
 
-    private fun buildCatalogDocId(type: CatalogType, rawName: String): String {
-        val prefix = when (type) {
-            CatalogType.SELLER -> "seller_"
-            CatalogType.BUYER -> "buyer_"
-            CatalogType.COMMODITY -> "commodity_"
-            CatalogType.EXPENSE_CATEGORY -> "expense_cat_"
-            CatalogType.STORE_UNIT -> "store_unit_"
-        }
-        val slug = rawName.trim()
-            .lowercase(Locale("id", "ID"))
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(64)
-            .ifEmpty { "item" }
-        val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
-        return "${prefix}${slug}_${hash}".take(120)
+    // ==================== DELTA SYNC QUERIES (ROOM-FIRST) ====================
+
+    suspend fun fetchCommoditiesDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<CommodityConfig>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.COMMODITIES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(CommodityConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
     }
 
-    private fun buildCommodityDocId(rawName: String): String {
-        val slug = rawName.trim()
-            .lowercase(Locale("id", "ID"))
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
-            .take(64)
-            .ifEmpty { "barang" }
-        val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
-        return "cmd_${slug}_${hash}".take(120)
+    suspend fun fetchTransactionsDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<WeighingTransaction>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.TRANSACTIONS),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(WeighingTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchSalesDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<SalesTransaction>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.SALES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(SalesTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchCatalogDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<CatalogEntry>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.CATALOG),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(CatalogEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchContactsDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<CustomerContact>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.CONTACTS),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(CustomerContact::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchDebtEntriesDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<DebtLedgerEntry>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.DEBT_ENTRIES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(DebtLedgerEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchExpensesDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<ExpenseEntry>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.EXPENSES),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(ExpenseEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchCashJournalsDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<CashJournalEntry>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.CASH_JOURNALS),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        runCatching {
+            doc.toObject(CashJournalEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.copy(id = doc.id)
+        }.getOrNull()
+    }
+
+    suspend fun fetchFinancialAccountsDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<FinancialAccount>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.FINANCIAL_ACCOUNTS),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(FinancialAccount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchNonOperationalDelta(
+        userId: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<com.example.data.model.NonOperationalEntry>> = fetchCollectionDelta(
+        colRef = db.collection("users").document(userId).collection(SyncCollectionKeys.NON_OPERATIONAL),
+        sinceMillis = sinceMillis
+    ) { doc ->
+        doc.toObject(com.example.data.model.NonOperationalEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    suspend fun fetchTombstonesDelta(
+        workspaceUid: String,
+        sinceMillis: Long
+    ): Result<DeltaFetchResult<TombstoneRecord>> {
+        if (workspaceUid.isBlank()) {
+            return Result.success(DeltaFetchResult(emptyList(), 0L))
+        }
+        if (sinceMillis <= 0L) {
+            return Result.success(DeltaFetchResult(emptyList(), System.currentTimeMillis()))
+        }
+        return try {
+            val colRef = db.collection("users").document(workspaceUid).collection("tombstones")
+            val safeSince = Timestamp(Date((sinceMillis - 2_000L).coerceAtLeast(0L)))
+            val snap = colRef.whereGreaterThan("deletedAt", safeSince).get().await()
+            var maxTs = sinceMillis
+            val items = snap.documents.mapNotNull { doc ->
+                val collection = doc.getString("collection").orEmpty().trim()
+                val recordId = doc.getString("recordId").orEmpty().trim()
+                if (collection.isEmpty() || recordId.isEmpty()) return@mapNotNull null
+                val ts = doc.getTimestamp("deletedAt")?.toDate()?.time ?: System.currentTimeMillis()
+                if (ts > maxTs) maxTs = ts
+                TombstoneRecord(
+                    id = doc.id,
+                    collection = collection,
+                    recordId = recordId,
+                    deletedAtMillis = ts
+                )
+            }
+            if (snap.documents.isNotEmpty() && maxTs <= sinceMillis) {
+                maxTs = System.currentTimeMillis()
+            }
+            Result.success(DeltaFetchResult(items = items, maxUpdatedAtMillis = maxTs))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val fsEx = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                Result.success(DeltaFetchResult(emptyList(), sinceMillis))
+            } else {
+                Result.failure(e)
+            }
+        }
+    }
+
+    internal companion object {
+        internal fun buildCatalogDocId(type: CatalogType, rawName: String): String {
+            val prefix = when (type) {
+                CatalogType.SELLER -> "seller_"
+                CatalogType.BUYER -> "buyer_"
+                CatalogType.COMMODITY -> "commodity_"
+                CatalogType.EXPENSE_CATEGORY -> "expense_cat_"
+                CatalogType.STORE_UNIT -> "store_unit_"
+            }
+            val slug = rawName.trim()
+                .lowercase(Locale("id", "ID"))
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .take(64)
+                .ifEmpty { "item" }
+            val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
+            return "${prefix}${slug}_${hash}".take(120)
+        }
+
+        internal fun buildCommodityDocId(rawName: String): String {
+            val slug = rawName.trim()
+                .lowercase(Locale("id", "ID"))
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .take(64)
+                .ifEmpty { "barang" }
+            val hash = rawName.trim().lowercase(Locale("id", "ID")).hashCode().toUInt().toString(16)
+            return "cmd_${slug}_${hash}".take(120)
+        }
     }
 }

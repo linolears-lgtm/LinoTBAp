@@ -228,6 +228,10 @@ fun ReceiptDesignStudioTab(
     val activeStoreId by appViewModel.activeStoreReceiptTemplateId.collectAsStateWithLifecycle()
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
 
+    LaunchedEffect(Unit) {
+        appViewModel.refreshReceiptPresets()
+    }
+
     var studioSubTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var editingPreset by remember { mutableStateOf(activeHasilBumiPreset) }
     var hasUnsavedChanges by remember { mutableStateOf(false) }

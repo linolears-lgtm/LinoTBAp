@@ -575,7 +575,9 @@ fun StoreWorkspaceHost(
                                 targetQty = tgtQty,
                                 reason = note
                             )
-                        }
+                        },
+                        onLoadProductPhoto = { storeViewModel.loadProductPhotoBitmap(it) },
+                        onLoadProductPhotoBase64 = { storeViewModel.loadProductPhotoBase64(it) }
                     )
 
                     StoreRoute.STOCK_HISTORY -> {

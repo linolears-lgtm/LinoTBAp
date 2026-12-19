@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -115,7 +116,8 @@ fun DataBackupScreen(
     onNavigateBack: () -> Unit,
     embedded: Boolean = false,
     canImportRestore: Boolean = true,
-    onRequireActiveSubscription: ((String) -> Unit)? = null
+    onRequireActiveSubscription: ((String) -> Unit)? = null,
+    onSyncDeltaNow: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -125,6 +127,9 @@ fun DataBackupScreen(
     val driveConfig by appViewModel.driveSyncConfig.collectAsStateWithLifecycle()
     val isDriveSyncing by appViewModel.isDriveSyncing.collectAsStateWithLifecycle()
     val driveSyncError by appViewModel.driveSyncError.collectAsStateWithLifecycle()
+    val isDeltaSyncing by appViewModel.isDeltaSyncing.collectAsStateWithLifecycle()
+    val lastDeltaSyncMillis by appViewModel.lastDeltaSyncMillis.collectAsStateWithLifecycle()
+    val driveBootstrapSummary by appViewModel.driveBootstrapSummary.collectAsStateWithLifecycle()
     val isOnline by appViewModel.isOnline.collectAsStateWithLifecycle()
     val partySummaries by appViewModel.partySummaries.collectAsStateWithLifecycle()
     val statusBanner by appViewModel.statusBanner.collectAsStateWithLifecycle()
@@ -400,7 +405,16 @@ fun DataBackupScreen(
 
                 // 1. Local On-Device Room SQLite Status Card
                 item(key = "local_storage_card", contentType = "local_card") {
-                    LocalDeviceStorageCard(stats = localStats)
+                    LocalDeviceStorageCard(
+                        stats = localStats,
+                        isDeltaSyncing = isDeltaSyncing,
+                        lastDeltaSyncMillis = lastDeltaSyncMillis,
+                        isOnline = isOnline,
+                        bootstrapSummary = driveBootstrapSummary,
+                        onSyncDeltaNow = {
+                            if (onSyncDeltaNow != null) onSyncDeltaNow() else appViewModel.syncAllDeltaNow(force = true)
+                        }
+                    )
                 }
 
                 // 2. Google Drive & Google Sheets Sync Card (Personal 15 GB Quota)
@@ -823,7 +837,14 @@ fun DataBackupScreen(
 }
 
 @Composable
-private fun LocalDeviceStorageCard(stats: LocalStorageStats) {
+private fun LocalDeviceStorageCard(
+    stats: LocalStorageStats,
+    isDeltaSyncing: Boolean,
+    lastDeltaSyncMillis: Long,
+    isOnline: Boolean,
+    bootstrapSummary: String?,
+    onSyncDeltaNow: () -> Unit
+) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -919,6 +940,68 @@ private fun LocalDeviceStorageCard(stats: LocalStorageStats) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Mode Hemat Kuota Aktif • Baca Lokal + Delta Cloud",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (lastDeltaSyncMillis > 0L) {
+                            "Sinkron delta terakhir: ${Formatters.formatDateTime(lastDeltaSyncMillis)}"
+                        } else {
+                            "Menunggu sinkronisasi delta awal"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSyncDeltaNow,
+                    enabled = !isDeltaSyncing && isOnline,
+                    modifier = Modifier.testTag("sync_delta_now_button")
+                ) {
+                    if (isDeltaSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sync...", fontSize = 12.sp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Sync,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sinkron Delta Sekarang", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            if (!bootstrapSummary.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = bootstrapSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
     }

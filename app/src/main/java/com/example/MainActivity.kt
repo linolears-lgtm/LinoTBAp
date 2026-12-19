@@ -71,7 +71,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -145,6 +148,7 @@ import com.example.util.DeviceIdentityStore
 import com.example.util.DriveSyncPrefsStore
 import com.example.util.NetworkMonitor
 import com.example.util.SecureKeyStore
+import com.example.util.SyncCursorStore
 import com.example.util.configureAppCheck
 import com.example.viewmodel.AppViewModel
 import com.example.viewmodel.CoordinationViewModel
@@ -332,7 +336,8 @@ private fun AuthenticatedAppNav(
                     cloudSyncRepository = CloudSyncRepository(),
                     deviceIdentityStore = DeviceIdentityStore(app),
                     currentUserId = currentUserId,
-                    coordinationRepository = CoordinationRepository(db)
+                    coordinationRepository = CoordinationRepository(db),
+                    syncCursorStore = SyncCursorStore(app)
                 )
             }
         }
@@ -349,11 +354,27 @@ private fun AuthenticatedAppNav(
                 StoreViewModel(
                     appContext = app,
                     notaRepository = NotaRepository(db),
-                    appViewModel = appViewModel
+                    appViewModel = appViewModel,
+                    localMirrorRepository = LocalMirrorRepository(app),
+                    syncCursorStore = SyncCursorStore(app)
                 )
             }
         }
     )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appViewModel, storeViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                appViewModel.syncAllDeltaNow(force = false)
+                storeViewModel.syncStoreDelta(force = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val deviceAccessState by appViewModel.deviceAccessState.collectAsStateWithLifecycle()
     val workspaceAccessMode by appViewModel.workspaceAccessMode.collectAsStateWithLifecycle()
@@ -1214,7 +1235,11 @@ private fun AuthenticatedAppNav(
                                 appViewModel = appViewModel,
                                 onNavigateBack = { navController.popBackStack() },
                                 canImportRestore = subscriptionState.canImportRestore,
-                                onRequireActiveSubscription = openPaywall
+                                onRequireActiveSubscription = openPaywall,
+                                onSyncDeltaNow = {
+                                    appViewModel.syncAllDeltaNow(force = true)
+                                    storeViewModel.syncStoreDelta(force = true)
+                                }
                             )
                         }
 
@@ -1239,6 +1264,10 @@ private fun AuthenticatedAppNav(
                                             WorkspaceDisplayMode.HASIL_BUMI_ONLY
                                         }
                                     }
+                                },
+                                onSyncDeltaNow = {
+                                    appViewModel.syncAllDeltaNow(force = true)
+                                    storeViewModel.syncStoreDelta(force = true)
                                 },
                                 onNavigateBack = { navController.popBackStack() }
                             )

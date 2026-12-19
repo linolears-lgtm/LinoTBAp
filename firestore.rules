@@ -590,9 +590,42 @@ service cloud.firestore {
         data.referenceSellPrice is number &&
         data.referenceSellPrice >= 0 &&
         (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 320000)) &&
+        (!('hasPhoto' in data) || data.hasPhoto is bool) &&
         (!('archived' in data) || data.archived is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStoreProductPhoto(data, userId, productId) {
+      return data.keys().hasAll(['userId', 'productId', 'photoBase64', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'productId', 'photoBase64', 'updatedAt']) &&
+        data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.productId is string &&
+        data.productId == productId &&
+        data.photoBase64 is string &&
+        data.photoBase64.size() <= 320000 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTombstone(data, userId) {
+      return data.keys().hasAll(['userId', 'collection', 'recordId', 'deletedAt']) &&
+        data.keys().hasOnly(['userId', 'collection', 'recordId', 'deletedAt']) &&
+        data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.collection is string &&
+        data.collection in [
+          'transactions', 'sales', 'expenses', 'cashJournals', 'contacts',
+          'debtEntries', 'catalog', 'commodities', 'financialAccounts',
+          'nonOperationalEntries', 'weighingRecords', 'storeProducts',
+          'storePurchases', 'storeSales', 'deliveryNotes', 'storeStockAdjustments'
+        ] &&
+        data.recordId is string &&
+        data.recordId.size() >= 1 &&
+        data.recordId.size() <= 128 &&
+        isValidTimestamp(data.deletedAt);
     }
 
     function isValidStorePurchase(data, userId) {
@@ -1507,6 +1540,16 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(productId);
       }
 
+      // Module 3: On-demand Store Product Photos — Owner CRUD/List, Active Staff Get-Only
+      match /storeProductPhotos/{productId} {
+        allow get: if isOwnerOrStaff(userId) && isValidId(productId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) &&
+          isValidId(productId) &&
+          isValidStoreProductPhoto(incoming(), userId, productId);
+        allow delete: if isOwner(userId) && isValidId(productId);
+      }
+
       // Module 3: Store Stock Purchasing — OWNER ONLY
       match /storePurchases/{purchaseId} {
         allow get: if isOwner(userId) && isValidId(purchaseId);
@@ -1604,6 +1647,15 @@ service cloud.firestore {
             'publishedToGallery', 'sourceGalleryId', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidLayoutSlotId(slotId);
+      }
+
+      // Deletion Tombstones — Owner writes/deletes, Owner & Active Staff read for clean device sync
+      match /tombstones/{tombstoneId} {
+        allow get, list: if isOwnerOrStaff(userId);
+        allow create, update: if isOwner(userId) &&
+          isValidId(tombstoneId) &&
+          isValidTombstone(incoming(), userId);
+        allow delete: if isOwner(userId) && isValidId(tombstoneId);
       }
     }
   }

@@ -102,6 +102,7 @@ fun UnifiedSettingsScreen(
     onRequireActiveSubscription: (String) -> Unit = {},
     onVoiceEnabledChanged: (Boolean) -> Unit = {},
     onDefaultStartupViewChanged: (DefaultStartupView) -> Unit = {},
+    onSyncDeltaNow: (() -> Unit)? = null,
     onNavigateBack: () -> Unit
 ) {
     val adaptive = LocalAdaptiveLayout.current
@@ -240,7 +241,8 @@ fun UnifiedSettingsScreen(
                         onNavigateBack = onNavigateBack,
                         embedded = true,
                         canImportRestore = canImportRestore,
-                        onRequireActiveSubscription = onRequireActiveSubscription
+                        onRequireActiveSubscription = onRequireActiveSubscription,
+                        onSyncDeltaNow = onSyncDeltaNow
                     )
                     SettingsTab.UPLINE_DOWNLINE -> UplineDownlineScreen(
                         appViewModel = appViewModel,

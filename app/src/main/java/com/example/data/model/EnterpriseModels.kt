@@ -154,6 +154,7 @@ data class StoreProduct(
     val referenceBuyPrice: Double = 0.0,
     val referenceSellPrice: Double = 0.0,
     val photoBase64: String = "",
+    val hasPhoto: Boolean = false,
     val archived: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
